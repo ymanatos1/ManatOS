@@ -7,20 +7,20 @@ const expected: Readonly<Record<string, readonly string[]>> = {
   date: ['copy', 'revert', 'today', 'clear'],
   datetime: ['copy', 'revert', 'today', 'now', 'clear'],
   duration: ['copy', 'revert', 'duration-zero', 'clear'],
-  email: ['copy', 'revert', 'trim', 'clear'],
+  email: ['copy', 'revert', 'clear'],
   enum: ['copy', 'revert', 'clear'],
-  guid: [],
+  guid: ['copy'],
   number: ['copy', 'revert', 'zero', 'clear'],
   picture: [],
   pictures: [],
   reference: ['copy', 'revert', 'view', 'add', 'select', 'clear'],
   richText: [],
   string: ['copy', 'revert', 'trim', 'clear'],
-  telephone: ['copy', 'revert', 'trim', 'clear'],
+  telephone: ['copy', 'revert', 'clear'],
   version: ['copy', 'revert', 'clear'],
 };
 
-describe('EJS0 Entry Field Tools and Greek case parity', () => {
+describe('Canonical Entry Field Tools and Greek case presentation', () => {
   it('uses the Principal nominative, plural, and genitive forms correctly', () => {
     expect(resolveMetadataText('@EN.manatos.principals.principals.label.Principal', 'EL')).toBe(
       'Οντότητα',
@@ -33,7 +33,7 @@ describe('EJS0 Entry Field Tools and Greek case parity', () => {
     );
   });
 
-  it('matches the EJS0 menu actions for all 15 canonical Field kinds', () => {
+  it('matches the approved tool actions for all 15 canonical Field kinds', () => {
     const seen = new Set<string>();
     for (const [entityKey, entity] of Object.entries(allSysBOMetadata)) {
       for (const [fieldKey, definition] of Object.entries(entity.fieldDefinition)) {
@@ -85,6 +85,21 @@ describe('EJS0 Entry Field Tools and Greek case parity', () => {
     expect(denied.find((action) => action.id === 'add')?.visible).toBe(false);
     expect(denied.find((action) => action.id === 'view')?.enabled).toBe(false);
     expect(denied.find((action) => action.id === 'select')?.enabled).toBe(false);
+  });
+
+  it('offers Inspect for specialized Fields only behind the existing debugger gate', () => {
+    for (const [entityKey, fieldName] of [
+      ['sys-principals', 'photo'],
+      ['sys-users', 'photo'],
+    ] as const) {
+      const model = uiEntryFieldPresentation(entityKey, fieldName, null, 'EN');
+      expect(model).not.toBeNull();
+      expect(uiEntryFieldTools(model!).some((item) => item.id === 'inspect-ctx')).toBe(false);
+      expect(
+        uiEntryFieldTools(model!, { inspectCtx: true }).find((item) => item.id === 'inspect-ctx')
+          ?.enabled,
+      ).toBe(true);
+    }
   });
 
   it('only displays CTX inspection with developer tools enabled', () => {

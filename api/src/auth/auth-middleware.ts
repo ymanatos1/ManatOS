@@ -5,68 +5,108 @@ import {
   ForbiddenAppError,
   InvalidAccessTokenError,
   SysBOUserRole,
-} from '@manatos/shared';
+  MANATOS_COMPANY,
+  COMMON_PLATFORM_SELECTION,
+  isAuthorizedPlatformSelection,
+} from '@manatos/shared/modern';
 
 import { operationMiddleware } from '../http/middleware/operation-middleware.js';
 
 import { accessTokenStore } from './access-token-store.js';
+import { AuthorizationService } from './authorization-service.js';
 import { apiContextRuntime } from '../context/api-context-runtime.js';
 
 /**
  * Require a valid API Bearer session.
  */
-const requireAuthenticatedCore: RequestHandler = (req, _res, next) => {
-  const authorization = req.header('authorization');
+function authenticationMiddleware(sessionOnly: boolean): RequestHandler {
+  const core: RequestHandler = (req, _res, next) => {
+    const authorization = req.header('authorization');
 
-  /*
-   * No credentials were supplied.
-   */
-  if (!authorization) {
-    next(new AuthenticationRequiredError());
+    /*
+     * No credentials were supplied.
+     */
+    if (!authorization) {
+      next(new AuthenticationRequiredError());
 
-    return;
-  }
+      return;
+    }
 
-  /*
-   * An Authorization header exists, but it is not a valid Bearer header.
-   */
-  const match = authorization.match(/^Bearer\s+(.+)$/i);
+    /*
+     * An Authorization header exists, but it is not a valid Bearer header.
+     */
+    const match = authorization.match(/^Bearer\s+(.+)$/i);
 
-  if (!match) {
-    next(new InvalidAccessTokenError());
+    if (!match) {
+      next(new InvalidAccessTokenError());
 
-    return;
-  }
+      return;
+    }
 
-  const token = match[1]?.trim();
+    const token = match[1]?.trim();
 
-  if (!token) {
-    next(new InvalidAccessTokenError());
+    if (!token) {
+      next(new InvalidAccessTokenError());
 
-    return;
-  }
+      return;
+    }
 
-  const auth = accessTokenStore.validate(token);
+    const session = accessTokenStore.validate(token);
 
-  if (!auth) {
-    next(new InvalidAccessTokenError());
+    if (!session) {
+      next(new InvalidAccessTokenError());
 
-    return;
-  }
+      return;
+    }
 
-  req.auth = auth;
-  apiContextRuntime.setUser({ userId: auth.userId, userName: auth.userName, role: auth.role });
+    // The token retains immutable defaults. Refresh only platform policy deltas
+    // from committed facts for this request, without modifying the token store.
+    const authorizationService = req.app.locals.authorization;
+    if (!authorizationService) throw new Error('API authorization service is not configured');
+    // Capture before the authenticated projection. Read handlers check this
+    // same revision at publication, including any intervening middleware awaits.
+    req.assertCommittedRead = authorizationService.beginCommittedRead();
+    const auth = {
+      ...session,
+      permissions: authorizationService.refreshSessionPermissions(
+        session,
+        session.permissions,
+        sessionOnly ? 'session' : 'request',
+      ),
+    };
+    req.auth = auth;
+    apiContextRuntime.setUser({
+      userId: auth.userId,
+      userName: auth.userName,
+      role: auth.role,
+      permissions: auth.permissions,
+      authenticationMethod: auth.authenticationMethod,
+    });
 
-  req.accessToken = token;
+    req.accessToken = token;
 
-  next();
-};
+    // Explicit Common selection is distinct from a missing legacy-client header.
+    const requested = req.header('x-manatos-platform-id');
+    const authorized = AuthorizationService.allowedPlatformIds(auth);
+    const fallback = authorized[0] ?? MANATOS_COMPANY.defaultPlatformId;
+    const common =
+      requested === COMMON_PLATFORM_SELECTION && isAuthorizedPlatformSelection(authorized, null);
+    const allowed = requested !== undefined && isAuthorizedPlatformSelection(authorized, requested);
+    const legacyAccountDefault = authorized.length === 0 && requested === fallback;
+    if (!sessionOnly && requested && !common && !allowed && !legacyAccountDefault) {
+      next(new ForbiddenAppError('Platform access denied.'));
+      return;
+    }
+    apiContextRuntime.setPlatform(common ? null : allowed ? requested! : fallback);
+    next();
+  };
+  return operationMiddleware('Authenticate API session', core, 'Authenticating request');
+}
 
-export const requireAuthenticated = operationMiddleware(
-  'Authenticate API session',
-  requireAuthenticatedCore,
-  'Authenticating request',
-);
+export const requireAuthenticated = authenticationMiddleware(false);
+
+/** Authentication and capability discovery must not depend on a stale UI platform selector. */
+export const requireAuthenticatedSession = authenticationMiddleware(true);
 
 /**
  * Restrict an authenticated endpoint to specified roles.

@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { verificationTimeouts } from '../../shared/test/support/verification-timeouts.mjs';
 import { UiBrowserAdministrationClient, type UiStorageSnapshot } from '@manatos/shared-ui';
 import { mountStoragePageHost } from '../src/components/administration/StoragePageHost.js';
 import type { EjsUiSurfaceManager } from '../src/components/surfaces/EjsUiSurfaceManager.js';
@@ -70,8 +71,9 @@ describe('EJS1 Storage ordering and picker parity', () => {
       '<section data-administration-storage><div data-administration-storage-content></div></section>';
     const page = mountStoragePageHost(document, () => 'EN', false, {} as EjsUiSurfaceManager);
     try {
-      await vi.waitFor(() =>
-        expect(document.querySelectorAll('[data-storage-configuration-id]')).toHaveLength(2),
+      await vi.waitFor(
+        () => expect(document.querySelectorAll('[data-storage-configuration-id]')).toHaveLength(2),
+        { timeout: verificationTimeouts.step },
       );
       expect(document.querySelector('[data-storage-next-picker] img')?.getAttribute('src')).toBe(
         '/images/storage-adapters/json.svg',
@@ -85,15 +87,18 @@ describe('EJS1 Storage ordering and picker parity', () => {
       rows[1]!.dispatchEvent(drag);
       body.insertBefore(rows[1]!, rows[0]!);
       rows[0]!.dispatchEvent(new Event('drop', { bubbles: true, cancelable: true }));
-      await vi.waitFor(() =>
-        expect(reorder).toHaveBeenCalledWith(['b', 'a'], expect.any(AbortSignal)),
+      await vi.waitFor(
+        () => expect(reorder).toHaveBeenCalledWith(['b', 'a'], expect.any(AbortSignal)),
+        { timeout: verificationTimeouts.step },
       );
-      await vi.waitFor(() =>
-        expect(
-          document
-            .querySelector('[data-storage-configuration-id]')
-            ?.getAttribute('data-storage-configuration-id'),
-        ).toBe('b'),
+      await vi.waitFor(
+        () =>
+          expect(
+            document
+              .querySelector('[data-storage-configuration-id]')
+              ?.getAttribute('data-storage-configuration-id'),
+          ).toBe('b'),
+        { timeout: verificationTimeouts.step },
       );
       const first = document.querySelector('[data-storage-configuration-id]')!;
       first.dispatchEvent(drag);

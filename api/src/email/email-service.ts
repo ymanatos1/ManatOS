@@ -1,7 +1,7 @@
 import nodemailer, { type Transporter } from 'nodemailer';
 import type SMTPTransport from 'nodemailer/lib/smtp-transport/index.js';
 
-import { EmailDeliveryError, type SysBOUser } from '@manatos/shared';
+import { EmailDeliveryError, parsePublicUiEmailUrl, type SysBOUser } from '@manatos/shared/modern';
 import { operationContext } from '@manatos/shared/node';
 
 import { logger } from '../logging/logger.js';
@@ -22,8 +22,8 @@ export interface MailRuntimeConfiguration {
 export interface IEmailService {
   verifyConnection(): Promise<void>;
   sendWelcomeAndVerificationEmail(user: SysBOUser, verificationUrl?: string): Promise<void>;
-  sendPasswordResetEmail(user: SysBOUser, resetUrl: string): Promise<void>;
-  sendPasswordChangedEmail(user: SysBOUser): Promise<void>;
+  sendPasswordResetEmail(user: SysBOUser, resetUrl: string, invitation?: boolean): Promise<void>;
+  sendPasswordChangedEmail(user: SysBOUser, signInUrl?: string): Promise<void>;
 }
 
 class DisabledEmailService implements IEmailService {
@@ -95,6 +95,8 @@ class SmtpEmailService implements IEmailService {
   }
 
   async sendWelcomeAndVerificationEmail(user: SysBOUser, verificationUrl?: string): Promise<void> {
+    if (verificationUrl !== undefined && !parsePublicUiEmailUrl(verificationUrl))
+      throw new EmailDeliveryError('Invalid public UI verification URL.');
     const safeName = escapeHtml(displayName(user));
     const safeUrl = verificationUrl ? escapeHtml(verificationUrl) : null;
     const textAction = verificationUrl ? `\n\nVerify your email address:\n${verificationUrl}` : '';
@@ -122,19 +124,33 @@ class SmtpEmailService implements IEmailService {
     );
   }
 
-  async sendPasswordResetEmail(user: SysBOUser, resetUrl: string): Promise<void> {
+  async sendPasswordResetEmail(
+    user: SysBOUser,
+    resetUrl: string,
+    invitation = false,
+  ): Promise<void> {
+    if (!parsePublicUiEmailUrl(resetUrl))
+      throw new EmailDeliveryError('Invalid public UI password reset URL.');
     // The API owns the recovery URL. Escape it for HTML attributes and visible fallback text.
     const safeUrl = escapeHtml(resetUrl);
     const safeName = escapeHtml(displayName(user));
-    const text = `Hello ${displayName(user)},\n\nWe received a request to set or reset your ManatOS password.\n\nThis secure, single-use link expires in 30 minutes:\n${resetUrl}\n\nIf you did not request this, you may ignore this email.`;
+    const title = invitation ? 'Welcome to ManatOS' : 'Set or reset your password';
+    const intro = invitation
+      ? 'You have been invited to ManatOS. Your account is ready. Set your password to get started.'
+      : 'We received a request to set or reset your ManatOS password.';
+    const action = invitation ? 'Set your password' : 'Set or reset password';
+    const warning = invitation
+      ? 'If you were not expecting this invitation, you can safely ignore this email.'
+      : 'If you did not request this change, you can safely ignore this email.';
+    const text = `Hello ${displayName(user)},\n\n${intro}\n\nThis single-use link expires in 30 minutes:\n${resetUrl}\n\n${warning}`;
     const html = transactionalEmail(
-      'Set or reset your password',
+      title,
       `<tr><td style="padding:0 0 18px;font-size:15px;line-height:24px;color:#34445a">Hello <strong>${safeName}</strong>,</td></tr>
-      <tr><td style="padding:0 0 8px;font-size:15px;line-height:24px;color:#34445a">We received a request to set or reset your ManatOS account password.</td></tr>
+      <tr><td style="padding:0 0 8px;font-size:15px;line-height:24px;color:#34445a">${intro}</td></tr>
       <tr><td align="center" style="padding:24px 0 22px">
         <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
           <td align="center" bgcolor="#1769D2" style="background-color:#1769d2;border-radius:6px">
-            <a href="${safeUrl}" style="display:inline-block;padding:14px 28px;border:1px solid #1769d2;border-radius:6px;color:#ffffff;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:20px;font-weight:bold;text-decoration:none">Set or reset password</a>
+            <a href="${safeUrl}" style="display:inline-block;padding:14px 28px;border:1px solid #1769d2;border-radius:6px;color:#ffffff;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:20px;font-weight:bold;text-decoration:none">${action}</a>
           </td>
         </tr></table>
       </td></tr>
@@ -143,26 +159,42 @@ class SmtpEmailService implements IEmailService {
       </td></tr>
       <tr><td style="padding:22px 0 6px;font-size:13px;line-height:20px;color:#64758b">If the button does not work, copy this link into your browser:</td></tr>
       <tr><td style="padding:0 0 18px;font-size:12px;line-height:19px;word-break:break-all;overflow-wrap:anywhere"><a href="${safeUrl}" style="color:#1769d2;text-decoration:underline;word-break:break-all">${safeUrl}</a></td></tr>
-      <tr><td style="padding:0;font-size:13px;line-height:21px;color:#64758b">If you did not request this change, you can safely ignore this email.</td></tr>`,
+      <tr><td style="padding:0;font-size:13px;line-height:21px;color:#64758b">${warning}</td></tr>`,
     );
     await this.send(
       user.email,
-      'ManatOS — Set or reset your password',
+      invitation
+        ? 'Welcome to ManatOS — Set your password'
+        : 'ManatOS — Set or reset your password',
       text,
       html,
-      'password-reset',
+      invitation ? 'user-invitation' : 'password-reset',
       user.id,
     );
   }
 
-  async sendPasswordChangedEmail(user: SysBOUser): Promise<void> {
+  async sendPasswordChangedEmail(user: SysBOUser, signInUrl?: string): Promise<void> {
+    // Keep the security notification even if an optional sign-in destination is invalid.
+    if (!parsePublicUiEmailUrl(signInUrl, true)) signInUrl = undefined;
     const safeName = escapeHtml(displayName(user));
-    const text = `Hello ${displayName(user)},\n\nYour ManatOS account password was updated successfully.\n\nIf you did not make this change, please use account recovery immediately.`;
+    const safeUrl = signInUrl ? escapeHtml(signInUrl) : null;
+    const textAction = signInUrl
+      ? `\n\nYou can now sign in to ManatOS using your new password:\n${signInUrl}`
+      : '';
+    const text = `Hello ${displayName(user)},\n\nYour ManatOS account password was updated successfully.${textAction}\n\nIf you did not make this change, please use account recovery immediately.`;
     const html = transactionalEmail(
       'Your password was changed',
       `<tr><td style="padding:0 0 16px;font-size:15px;line-height:24px;color:#34445a">Hello <strong>${safeName}</strong>,</td></tr>
       <tr><td style="padding:0 0 18px;font-size:15px;line-height:24px;color:#34445a">Your ManatOS account password has been <strong>updated successfully</strong>.</td></tr>
       <tr><td style="padding:15px 18px;background-color:#edf9f2;border-left:3px solid #198754;color:#196442;font-size:14px;line-height:22px">&#10003; &nbsp; Your account password has been changed.</td></tr>
+      ${
+        safeUrl
+          ? `<tr><td style="padding:22px 0 8px;font-size:15px;line-height:24px;color:#34445a">You can now sign in to ManatOS using your new password.</td></tr>
+      <tr><td align="center" style="padding:16px 0 8px"><table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+        <td bgcolor="#1769d2" style="background-color:#1769d2;border-radius:6px"><a href="${safeUrl}" style="display:inline-block;padding:14px 28px;border:1px solid #1769d2;border-radius:6px;color:#ffffff;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:20px;font-weight:bold;text-decoration:none">Sign in to ManatOS</a></td>
+      </tr></table></td></tr>`
+          : ''
+      }
       <tr><td style="padding:22px 0 0;font-size:13px;line-height:21px;color:#64758b">If you did not make this change, please use account recovery immediately to protect your account.</td></tr>`,
     );
     await this.send(

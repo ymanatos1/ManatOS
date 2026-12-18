@@ -18,7 +18,7 @@ export class TelephoneField extends EntryFieldComponent {
     const text = this.displayText(field);
     const display = text || '—';
     if (control instanceof HTMLInputElement) {
-      if (control.value !== text) control.value = text;
+      this.reconcileInput(control, text, field);
     } else if (control.textContent !== display) control.textContent = display;
   }
 }

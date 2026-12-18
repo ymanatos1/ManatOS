@@ -87,7 +87,9 @@ describe('canonical field type / value-source architecture', () => {
 
     expect(service).toContain('materializePersistedCalculations');
     expect(persistedCalculation).toContain('field.calculation?.persisted === true');
-    expect(persistedCalculation).toContain('fieldDefinition.${key}.calculation');
+    expect(persistedCalculation).toContain(
+      'sourcePath: `fieldDefinition.${field.key}.calculation`',
+    );
     expect(persistedCalculation).not.toContain('metadata.derivedFields');
   });
   it('enforces metadata string lengths in the UI component and canonical CTX field mutation path', async () => {
@@ -128,7 +130,9 @@ describe('canonical field type / value-source architecture', () => {
     expect(supplemental).toContain('const entryRepresentation = isNew');
     expect(supplemental).toContain('? null');
     expect(supplemental).toContain('rawPrimaryValue ?? definition.boMetadata.label');
-    expect(business).toContain("lastName != null && lastName !== '' ? lastName : '') : name");
+    expect(business).toContain(
+      "principalType === 'Person' ? Concatenate([firstName, lastName], ' ') : name",
+    );
   });
 });
 

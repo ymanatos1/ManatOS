@@ -1,26 +1,17 @@
-/**
- * Canonical UI-to-API resource mapping for SysBO transport contracts.
- *
- * This mapping is transport identity only; it contains no authorization or
- * presentation policy. Data access and capability projection deliberately
- * share this one registry so they cannot drift to different API resources.
- */
-const pathByKey: Readonly<Record<string, string>> = Object.freeze({
-  'sys-users': 'SysUsers',
-  'sys-principals': 'SysPrincipals',
-  'sys-email-addresses': 'SysEmailAddresses',
-  'sys-principal-email-addresses': 'SysPrincipalEmailAddresses',
-  'sys-telephone-numbers': 'SysTelephoneNumbers',
-  'sys-principal-telephone-numbers': 'SysPrincipalTelephoneNumbers',
-  'sys-addresses': 'SysAddresses',
-  'sys-principal-addresses': 'SysPrincipalAddresses',
-  'sys-applications': 'SysApplications',
-  'sys-guards': 'SysGuards',
-  'sys-projects': 'SysProjects',
-  'sys-posts': 'SysPosts',
-  'sys-licenses': 'SysLicenses',
-  'sys-ext-auth-providers': 'SysExtAuthProviders',
-});
+import { allManatOSEntityDeclarations } from './subsystems/object-catalogue.js';
+
+/** Canonical UI-to-API resource names, derived from subsystem-owned Entity declarations. */
+
+// Transport identity follows the canonical symbolic Entity name. Existing
+// sysUsers -> SysUsers URLs retain their exact historical capitalization.
+const pathByKey: Readonly<Record<string, string>> = Object.freeze(
+  Object.fromEntries(
+    Object.values(allManatOSEntityDeclarations).map((entity) => [
+      entity.key,
+      entity.name[0]!.toUpperCase() + entity.name.slice(1),
+    ]),
+  ),
+);
 
 /** Resolve one configured API resource name. */
 export function apiPathFor(key: string): string {

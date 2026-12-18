@@ -5,10 +5,13 @@ export interface PlatformSelectorOptions {
   current: UiPlatformIdentity | null;
   platforms: readonly UiPlatformIdentity[];
   navigation: UiNavigationItem | null;
+  allowNone?: boolean;
+  disabled?: boolean;
 }
 
 export function renderPlatformSelector(options: PlatformSelectorOptions): string {
-  const { current, navigation } = options;
+  const { current, navigation, allowNone = true } = options;
+  const locked = options.disabled === true || (!allowNone && options.platforms.length <= 1);
 
   const currentContent = current
     ? `<i class="platform-icon bi ${safeIconClass(current.icon)}" aria-hidden="true"></i><span>${escapeHtml(current.shortName)}</span>`
@@ -20,20 +23,8 @@ export function renderPlatformSelector(options: PlatformSelectorOptions): string
     ? `<a class="platform-current" href="${escapeHtml(navigation.url)}" title="${escapeHtml(currentTitle)}">${currentContent}</a>`
     : `<span class="platform-current${current === null ? ' platform-none' : ''}" title="${escapeHtml(currentTitle)}">${currentContent}</span>`;
 
-  return `
-    <div class="platform-selector" data-platform-selector>
-      ${currentControl}
-
-      <button
-        type="button"
-        class="platform-toggle"
-        aria-label="Select platform"
-        title="Select platform"
-        aria-expanded="false"
-        data-platform-toggle
-      >▾</button>
-
-      <div class="platform-menu" hidden data-platform-menu>
+  const noneOption = allowNone
+    ? `
         <button
           type="button"
           class="platform-option${current === null ? ' selected' : ''}"
@@ -42,8 +33,14 @@ export function renderPlatformSelector(options: PlatformSelectorOptions): string
         >
           <span class="check">${current === null ? '✓' : ''}</span>
           <span>None</span>
-        </button>
+        </button>`
+    : '';
 
+  const menu = locked
+    ? ''
+    : `
+      <div class="platform-menu" hidden data-platform-menu>
+        ${noneOption}
         ${options.platforms
           .map(
             (platform) => `
@@ -60,7 +57,23 @@ export function renderPlatformSelector(options: PlatformSelectorOptions): string
             `,
           )
           .join('')}
-      </div>
+      </div>`;
+
+  return `
+    <div class="platform-selector" data-platform-selector>
+      ${currentControl}
+
+      <button
+        type="button"
+        class="platform-toggle"
+        aria-label="Select platform"
+        title="Select platform"
+        aria-expanded="false"
+        ${locked ? 'disabled' : ''}
+        data-platform-toggle
+      >▾</button>
+
+      ${menu}
     </div>
   `;
 }

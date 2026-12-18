@@ -4,8 +4,7 @@
   <manatos-storage-tab-status [wizard]="state" [popup]="popup()" [step]="step" />
   <manatos-storage-metadata-fields [wizard]="wizard()" [step]="step" />
   <div class="alert alert-secondary mt-3" data-popup-layout-id="storage-data-operations">
-    {{ wizard().t('Data migration is not implemented in this version.', 'Η μετεγκατάσταση δεδομένων
-    δεν έχει υλοποιηθεί.') }}
+    {{ wizard().t('@SETTINGS.StorageDataMigrationNotImplementedVersion') }}
   </div>
   <manatos-storage-tab-status [wizard]="state" [popup]="popup()" [step]="step" [footer]="true" />
   }

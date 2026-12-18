@@ -1,5 +1,11 @@
+import { resolveMetadataText } from '@manatos/shared/modern';
 import { uiEntryUIViewOptions, type UiEntryUIViewOption } from '@manatos/shared-ui';
-import type { MetadataLanguage } from '@manatos/shared';
+import type { MetadataLanguage } from '@manatos/shared/modern';
+import {
+  reconcileChoiceItems,
+  updateChoiceLabel,
+  revealChoiceLabels,
+} from '../common/ChoicePresentation.js';
 
 export interface MountedEntryUIViewSelector {
   readonly element: HTMLElement;
@@ -32,8 +38,8 @@ export function mountEntryUIViewSelector(
   chevron.setAttribute('aria-hidden', 'true');
   trigger.append(icon, label, chevron);
   const menu = doc.createElement('div');
-  menu.className = 'manatos-entry-ui-view-menu';
-  menu.setAttribute('role', 'group');
+  menu.className = 'manatos-entry-ui-view-menu manatos-uis-view-menu';
+  menu.setAttribute('role', 'menu');
   const errorNode = doc.createElement('span');
   errorNode.className = 'manatos-entry-ui-view-error';
   errorNode.setAttribute('role', 'alert');
@@ -62,40 +68,58 @@ export function mountEntryUIViewSelector(
     const signature = JSON.stringify([current.key, views, current.busy === true, language()]);
     if (signature === renderedSignature) return;
     renderedSignature = signature;
-    const name = views.find((view) => view.key === current.key)?.label ?? current.key;
-    label.textContent = `${language() === 'EL' ? 'Προβολή' : 'View'} (${name})`;
-    menu.replaceChildren();
-    for (const view of views) {
-      const button = doc.createElement('button');
-      button.type = 'button';
-      button.textContent = view.label;
-      button.disabled = current.busy === true || !view.available;
-      button.setAttribute('aria-pressed', String(view.key === current.key));
-      button.addEventListener('click', () => {
-        dismiss();
-        // Acknowledgment may be asynchronous (Angular); do not clear a pending
-        // error or claim success before the shared transition Promise settles.
-        void (async () => {
-          try {
-            await select(view.key);
-            errorNode.hidden = true;
-            errorNode.textContent = '';
-          } catch (error) {
-            errorNode.textContent = error instanceof Error ? error.message : String(error);
-            errorNode.hidden = false;
-          } finally {
-            refresh();
-          }
-        })();
-      });
-      menu.append(button);
-    }
+    label.textContent = resolveMetadataText('@UIS.EntryView', language());
+    reconcileChoiceItems(
+      menu,
+      views,
+      (view) => view.key,
+      (view, previous) => {
+        const button = (previous as HTMLButtonElement | undefined) ?? doc.createElement('button');
+        if (!previous) {
+          button.type = 'button';
+          button.className = 'manatos-uis-view-option';
+          button.setAttribute('role', 'menuitemradio');
+          const check = doc.createElement('i');
+          check.className = 'bi bi-check-lg manatos-uis-view-check';
+          check.setAttribute('aria-hidden', 'true');
+          const optionLabel = doc.createElement('span');
+          optionLabel.textContent = view.label;
+          button.append(check, optionLabel);
+          button.addEventListener('click', () => {
+            if (button.disabled || selection().busy) return;
+            dismiss();
+            // Report the shared transition result, not a local speculative selection.
+            void (async () => {
+              try {
+                await select(view.key);
+                errorNode.hidden = true;
+                errorNode.textContent = '';
+              } catch (error) {
+                errorNode.textContent = error instanceof Error ? error.message : String(error);
+                errorNode.hidden = false;
+              } finally {
+                refresh();
+              }
+            })();
+          });
+        }
+        const optionLabel = button.querySelector<HTMLElement>('span');
+        if (optionLabel) updateChoiceLabel(optionLabel, view.label, !menu.hidden || !previous);
+        button.setAttribute('aria-checked', String(view.key === current.key));
+        button.disabled = current.busy === true || !view.available;
+        return button;
+      },
+    );
   };
   trigger.addEventListener('click', () => {
     if (selection().busy) return;
-    if (menu.hidden) refresh();
-    menu.hidden = !menu.hidden;
-    trigger.setAttribute('aria-expanded', String(!menu.hidden));
+    if (menu.hidden) {
+      refresh();
+      if (selection().busy) return;
+      revealChoiceLabels(menu);
+      menu.hidden = false;
+      trigger.setAttribute('aria-expanded', 'true');
+    } else dismiss();
   });
   const outside = (event: MouseEvent): void => {
     if (event.target instanceof Node && !element.contains(event.target)) dismiss();

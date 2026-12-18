@@ -1,0 +1,18 @@
+<!-- The Entry declares the action; the application host launches its registered Flow. -->
+<div
+  class="manatos-entry-layout-action"
+  [attr.data-entry-layout-id]="item().layoutId"
+  [style.--manatos-entry-span]="item().span"
+>
+  <button
+    [class]="'btn btn-sm btn-' + (item().emphasis === 'solid' ? '' : 'outline-') + (item().tone ?? 'primary')"
+    type="button"
+    [attr.data-entry-auth-flow]="item().flow"
+    [attr.data-entry-action]="item().action"
+    [disabled]="!item().enabled"
+  >
+    @if (item().icon) {
+    <i [class]="'bi bi-' + item().icon + ' me-1'" aria-hidden="true"></i>
+    } {{ item().label }}
+  </button>
+</div>

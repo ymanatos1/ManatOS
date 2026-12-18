@@ -1,12 +1,13 @@
 import { ApplicationRef, ComponentRef, EnvironmentInjector, createComponent } from '@angular/core';
 
 import {
-  type ApplicationState,
   PopupWindowHost,
   type DocumentationLocation,
   type DocumentationPopupState,
   type UiWindowPlacement,
 } from '@manatos/shared-ui';
+
+import type { NgApplicationOwner } from '../../runtime/ng-debugger-context';
 
 import { DocumentationPopup } from './DocumentationPopup';
 
@@ -15,7 +16,7 @@ export interface DocumentationPopupManagerOptions {
   readonly applicationRef: ApplicationRef;
   readonly environmentInjector: EnvironmentInjector;
   readonly windowNamePrefix: string;
-  readonly state: ApplicationState;
+  readonly state: NgApplicationOwner;
   readonly attachRequested: (location: DocumentationLocation) => void;
 }
 

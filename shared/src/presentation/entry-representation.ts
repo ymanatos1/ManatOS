@@ -3,10 +3,12 @@ import { relationshipForField } from '../metadata/bo/relationships.js';
 import type {
   ManatOSEntryValueSourceMetadata,
   ManatOSObjectMetadata,
+  SysBOEnumItemMetadata,
 } from '../metadata/bo/types.js';
 import type { SysBOUIMetadata } from '../metadata/ui/types.js';
 import { MANATOS_COMPANY } from '../domain/company-platform.js';
-import { evaluateExpression } from '../expressions/index.js';
+import { evaluateExpression } from '../expressions/evaluator-core.js';
+import { recordEvalEnvironment } from '../expressions/record-eval-environment.js';
 import { resolveMetadataText, type MetadataLanguage } from '../multilingual/metadata/index.js';
 
 /** Reference rows are supplied by the owner; representation resolution never performs I/O. */
@@ -44,11 +46,11 @@ export function entryNameSource<T>(
   );
 }
 
-/** Default entry-type source: explicit metadata, then an exact canonical `type` field. */
+/** Only an explicitly declared Entry type contributes a classification icon. */
 export function entryTypeSource<T>(
   metadata: ManatOSObjectMetadata<T>,
 ): ManatOSEntryValueSourceMetadata | null {
-  return metadata.entry?.type ?? (metadata.fieldDefinition.type ? { field: 'type' } : null);
+  return metadata.entry?.type ?? null;
 }
 
 function buildEntryScope(
@@ -91,12 +93,18 @@ function resolveSource<T>(
   }
 
   const scope = buildEntryScope(entry, relations, scopeDefaults);
-  return evaluateExpression(source.expression, scope, scope, {
-    source: 'renderer',
-    sourcePath: `entry.${purpose}`,
-    targetPath: `entry.${purpose}`,
-    purpose: `resolve entry ${purpose}`,
-  });
+  return evaluateExpression(
+    source.expression,
+    scope,
+    scope,
+    {
+      source: 'renderer',
+      sourcePath: `entry.${purpose}`,
+      targetPath: `entry.${purpose}`,
+      purpose: `resolve entry ${purpose}`,
+    },
+    { environment: recordEvalEnvironment },
+  );
 }
 
 function directSourceField<T>(
@@ -228,12 +236,17 @@ export type PreparedEntryRepresentation = (
 export function prepareEntryRepresentation<T>(
   metadata: ManatOSObjectMetadata<T>,
   uiMetadata: SysBOUIMetadata | null | undefined,
+  runtimeEnumItems?: (enumKey: string) => readonly SysBOEnumItemMetadata[] | null,
 ): PreparedEntryRepresentation {
   const nameSource = entryNameSource(metadata);
   const typeSource = entryTypeSource(metadata);
   const typeFieldKey = directSourceField(metadata, typeSource);
   const typeField = typeFieldKey ? metadata.fieldDefinition[typeFieldKey] : undefined;
-  const enumItems = new Map(enumItemsForField(typeField).map((item) => [String(item.value), item]));
+  const items =
+    runtimeEnumItems && typeField?.enum
+      ? (runtimeEnumItems(typeField.enum) ?? [])
+      : enumItemsForField(typeField);
+  const enumItems = new Map(items.map((item) => [String(item.value), item]));
   const relationTypeKey = relationKeyFromExpression(typeSource);
   void uiMetadata; // Compatibility argument: identity and imagery come from canonical BO metadata.
   const photoField = entryPhotoField(metadata);
@@ -332,7 +345,7 @@ export function entryRepresentationRuntime(
   referenceData: Readonly<Record<string, unknown>> = {},
 ): Readonly<Record<string, unknown>> {
   void metadataUI;
-  const sourceFor = (source: NonNullable<typeof metadata.entry>['name'] | undefined) => {
+  const sourceFor = (source: NonNullable<typeof metadata.entry>['name'] | null | undefined) => {
     if (!source) return null;
     return { ...source };
   };
@@ -340,9 +353,7 @@ export function entryRepresentationRuntime(
   return {
     image: metadata.entry?.image ? { ...metadata.entry.image } : null,
     name: sourceFor(entryNameSource(metadata)),
-    type: sourceFor(
-      metadata.entry?.type ?? (metadata.fieldDefinition.type ? { field: 'type' } : undefined),
-    ),
+    type: sourceFor(entryTypeSource(metadata)),
     description: sourceFor(metadata.entry?.description),
     status: sourceFor(metadata.entry?.status),
     calculations: Object.fromEntries(

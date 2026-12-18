@@ -53,3 +53,69 @@ export function reconcileRestrictedOptionValue(
     return current;
   return allowed[0] ?? null;
 }
+
+export interface EntryPolicySubject {
+  readonly platformId: string;
+  readonly role: string;
+  readonly userId: string;
+}
+
+export type EntryPolicyMode = 'create' | 'edit' | 'view';
+export type EntryPolicyRecord = Readonly<Record<string, unknown>>;
+
+export interface EntryReferenceRestriction {
+  readonly field: string;
+  readonly values: readonly string[];
+}
+
+export interface EntryFieldRestriction {
+  /** Operation-local restrictions, never changes to canonical BO metadata. */
+  readonly visible?: boolean;
+  readonly editable?: boolean;
+  readonly required?: boolean;
+  /** Optional value on an editable -> read-only transition; locking alone preserves the value. */
+  readonly readOnlyValue?: string | number | boolean | null;
+  readonly allowedValues?: readonly string[];
+  readonly reference?: EntryReferenceRestriction;
+}
+
+/** The operation-local requiredness takes precedence over the ordinary Field rule. */
+export function entryPolicyRequired(
+  field: Pick<SysBOFieldMetadata, 'required'>,
+  restriction: EntryFieldRestriction | undefined,
+): boolean {
+  return restriction?.required ?? field.required === true;
+}
+
+/** Locking preserves the baseline except for an explicit transition value. */
+export function entryPolicyLockedValue(
+  original: EntryFieldRestriction | undefined,
+  current: EntryFieldRestriction,
+  value: unknown,
+): unknown {
+  return original?.editable !== false && current.readOnlyValue !== undefined
+    ? current.readOnlyValue
+    : value;
+}
+
+/** Additional contextual value constraints; canonical type/protection checks still apply. */
+export function entryPolicyValueMatches(
+  restriction: EntryFieldRestriction | undefined,
+  value: unknown,
+): boolean {
+  if (!restriction) return true;
+  if (isEmptyEntryFieldValue(value)) return restriction.required !== true;
+  return (
+    restriction.allowedValues === undefined ||
+    (typeof value === 'string' && restriction.allowedValues.includes(value))
+  );
+}
+
+export function entryPolicyReferenceMatches(
+  restriction: EntryReferenceRestriction | undefined,
+  candidate: EntryPolicyRecord,
+): boolean {
+  if (!restriction) return true;
+  const value = candidate[restriction.field];
+  return typeof value === 'string' && restriction.values.includes(value);
+}

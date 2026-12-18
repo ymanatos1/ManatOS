@@ -6,5 +6,7 @@
     <span>{{ entry.status ?? '…' }}</span>
     <span>{{ entry.durationMs === null ? '…' : entry.durationMs + ' ms' }}</span>
   </div>
+  } @if (logs().length) {
+  <manatos-api-traffic-logs-tab [language]="language()" [logs]="logs()" />
   }
 </div>

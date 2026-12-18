@@ -1,6 +1,6 @@
 import { Component, computed, input } from '@angular/core';
 import { multilingual, type UiPopupFieldDefinition } from '@manatos/shared-ui';
-import type { MetadataLanguage } from '@manatos/shared';
+import type { MetadataLanguage } from '@manatos/shared/modern';
 import { PopupContext } from '../../surfaces/PopupContext';
 
 /**

@@ -1,4 +1,4 @@
-import type { ExpressionDiagnostic, ExpressionDiagnosticSink } from '@manatos/shared';
+import type { ExpressionDiagnostic, ExpressionDiagnosticSink } from '@manatos/shared/modern';
 
 import type { UiStateRuntime } from '../state/ui-state-runtime.js';
 

@@ -1,3 +1,5 @@
+import { resolveMetadataText } from '@manatos/shared/modern';
+import { uiPictureCollectionCount, uiPlatformImageUrl } from '@manatos/shared-ui';
 import { EntryFieldComponent } from '../EntryFieldComponent.js';
 import type { UiEntryFieldPresentation } from '@manatos/shared-ui';
 
@@ -8,6 +10,8 @@ export class PicturesField extends EntryFieldComponent {
   private editable = false;
   private fieldName = '';
   private current: readonly Record<string, unknown>[] = [];
+  private dragged: HTMLElement | null = null;
+  private dragFrom: number | null = null;
   private releasePicker: ReturnType<typeof setTimeout> | null = null;
   private pickerOpen = false;
   private choosing = false;
@@ -22,6 +26,7 @@ export class PicturesField extends EntryFieldComponent {
     this.root.addEventListener('dragstart', this.onDragStart);
     this.root.addEventListener('dragover', this.onDragOver);
     this.root.addEventListener('drop', this.onDrop);
+    this.root.addEventListener('dragend', this.onDragEnd);
     this.root.querySelector('[data-picture-input]')?.addEventListener('change', this.onChange);
     this.root.querySelector('[data-picture-input]')?.addEventListener('cancel', this.onCancel);
     window.addEventListener('focus', this.onFocusReturned);
@@ -36,7 +41,18 @@ export class PicturesField extends EntryFieldComponent {
         )
       : [];
     const list = this.root.querySelector<HTMLElement>('[data-pictures-items]');
-    if (list) {
+    const recordId = this.root
+      .closest<HTMLElement>('[data-entry-page-host]')
+      ?.getAttribute('data-entry-record-id');
+    const signature = JSON.stringify([
+      field.entityKey,
+      field.field,
+      recordId,
+      this.editable,
+      this.current,
+    ]);
+    if (list && list.dataset['pictureSignature'] !== signature) {
+      list.dataset['pictureSignature'] = signature;
       list.replaceChildren();
       this.current.forEach((picture, index) => {
         const item = document.createElement('div');
@@ -47,34 +63,49 @@ export class PicturesField extends EntryFieldComponent {
         preview.dataset.pictureItemImage = String(index);
         preview.alt = field.label;
         preview.loading = 'lazy';
-        const recordId = this.root
-          .closest<HTMLElement>('[data-entry-page-host]')
-          ?.getAttribute('data-entry-record-id');
         if (!picture.pending && picture.id && recordId) {
-          preview.src = `/_manatos/auth/resources/pictures/${encodeURIComponent(field.entityKey)}/${encodeURIComponent(recordId)}/${encodeURIComponent(field.field)}/${encodeURIComponent(String(picture.id))}?revision=${encodeURIComponent(String(picture.revision ?? ''))}`;
+          preview.src = uiPlatformImageUrl(
+            `/_manatos/auth/resources/pictures/${encodeURIComponent(field.entityKey)}/${encodeURIComponent(recordId)}/${encodeURIComponent(field.field)}/${encodeURIComponent(String(picture.id))}?revision=${encodeURIComponent(String(picture.revision ?? ''))}`,
+          );
         }
         item.append(preview);
         if (this.editable) {
-          for (const [action, icon, label, disabled] of [
-            ['remove', 'bi-trash', 'Remove picture', false],
-            ['left', 'bi-arrow-left', 'Move picture left', index === 0],
-            ['right', 'bi-arrow-right', 'Move picture right', index === this.current.length - 1],
-          ] as const) {
-            const button = document.createElement('button');
-            button.type = 'button';
-            button.dataset.pictureAction = action;
-            button.title = label;
-            button.setAttribute('aria-label', label);
-            button.disabled = disabled;
-            button.innerHTML = `<i class="bi ${icon}" aria-hidden="true"></i>`;
-            item.append(button);
-          }
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.dataset.pictureAction = 'remove';
+          button.innerHTML = '<i class="bi bi-trash" aria-hidden="true"></i>';
+          item.append(button);
         }
         list.append(item);
       });
     }
+    const text = (key: string) => resolveMetadataText(`@UIS.${key}`, field.language);
+    for (const item of list?.querySelectorAll<HTMLElement>('[data-picture-index]') ?? []) {
+      item.title = this.editable ? text('PictureDragToReorder') : '';
+      const image = item.querySelector<HTMLImageElement>('[data-picture-item-image]');
+      if (image) image.alt = field.label;
+      const remove = item.querySelector<HTMLButtonElement>('[data-picture-action="remove"]');
+      if (remove) {
+        remove.title = text('PictureDeletePictureItem');
+        remove.setAttribute('aria-label', remove.title);
+      }
+    }
     const add = this.root.querySelector<HTMLButtonElement>('[data-picture-choose]');
-    if (add) add.hidden = !this.editable;
+    if (add) {
+      add.hidden = !this.editable;
+      add.title = text('PictureAddPictures');
+      add.setAttribute('aria-label', add.title);
+    }
+    this.root
+      .querySelector('[data-picture-loading]')
+      ?.setAttribute('aria-label', text('PictureOpeningFileChooser'));
+    this.root.querySelector('[data-entry-control]')?.setAttribute('aria-label', field.label);
+    const count = this.root.querySelector<HTMLElement>('[data-pictures-count]');
+    const countLabel = uiPictureCollectionCount(this.current.length, field.language);
+    if (count && count.textContent !== countLabel) count.textContent = countLabel;
+    const help = this.root.querySelector<HTMLElement>('[data-pictures-help]');
+    const helpLabel = text('PictureCollectionHelp');
+    if (help && help.textContent !== helpLabel) help.textContent = helpLabel;
   }
   private emit(action: string, detail: Record<string, unknown> = {}): void {
     this.root.dispatchEvent(
@@ -125,28 +156,46 @@ export class PicturesField extends EntryFieldComponent {
     const index = Number(item.dataset.pictureIndex);
     if (!Number.isInteger(index)) return;
     if (button.dataset.pictureAction === 'remove') this.emit('remove', { index });
-    else
-      this.emit('move', {
-        from: index,
-        to: index + (button.dataset.pictureAction === 'left' ? -1 : 1),
-      });
   };
   private readonly onDragStart = (event: DragEvent): void => {
     const item = (event.target as Element)?.closest<HTMLElement>('[data-picture-index]');
     if (!this.editable || !item || !event.dataTransfer) return;
-    event.dataTransfer.setData('text/plain', item.dataset.pictureIndex ?? '');
+    const from = Number(item.dataset.pictureIndex);
+    if (!Number.isInteger(from)) return;
+    this.dragFrom = from;
+    this.dragged = item;
+    item.classList.add('is-dragging');
     event.dataTransfer.effectAllowed = 'move';
   };
   private readonly onDragOver = (event: DragEvent): void => {
-    if (this.editable) event.preventDefault();
+    const item = (event.target as Element)?.closest<HTMLElement>('[data-picture-index]');
+    if (
+      !this.editable ||
+      !item ||
+      !this.dragged ||
+      item === this.dragged ||
+      item.parentElement !== this.dragged.parentElement
+    )
+      return;
+    event.preventDefault();
+    const rect = item.getBoundingClientRect();
+    item.parentElement?.insertBefore(
+      this.dragged,
+      event.clientX < rect.left + rect.width / 2 ? item : item.nextSibling,
+    );
   };
   private readonly onDrop = (event: DragEvent): void => {
-    if (!this.editable) return;
-    event.preventDefault();
-    const item = (event.target as Element)?.closest<HTMLElement>('[data-picture-index]');
-    const from = Number(event.dataTransfer?.getData('text/plain'));
-    const to = Number(item?.dataset.pictureIndex);
-    if (item && Number.isInteger(from) && Number.isInteger(to)) this.emit('move', { from, to });
+    if (this.dragged) event.preventDefault();
+  };
+  private readonly onDragEnd = (): void => {
+    const item = this.dragged;
+    const from = this.dragFrom;
+    this.dragged = null;
+    this.dragFrom = null;
+    item?.classList.remove('is-dragging');
+    if (!item || from === null) return;
+    const to = Array.from(item.parentElement?.children ?? []).indexOf(item);
+    if (to >= 0 && from !== to) this.emit('move', { from, to });
   };
   private readonly onChange = (event: Event): void => {
     const input = event.target as HTMLInputElement;
@@ -178,6 +227,9 @@ export class PicturesField extends EntryFieldComponent {
     this.root.removeEventListener('dragstart', this.onDragStart);
     this.root.removeEventListener('dragover', this.onDragOver);
     this.root.removeEventListener('drop', this.onDrop);
+    this.root.removeEventListener('dragend', this.onDragEnd);
+    this.dragged = null;
+    this.dragFrom = null;
     this.root.querySelector('[data-picture-input]')?.removeEventListener('change', this.onChange);
     this.root.querySelector('[data-picture-input]')?.removeEventListener('cancel', this.onCancel);
     window.removeEventListener('focus', this.onFocusReturned);

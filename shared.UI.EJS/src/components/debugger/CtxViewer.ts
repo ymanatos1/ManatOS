@@ -6,13 +6,14 @@ import {
   formatCtxValue,
   nearestExistingCtxPath,
   searchCtx,
-  type ApplicationState,
   type CtxCliCommandInput,
+  type CtxDebuggerContext,
   type CtxSearchMode,
   type CtxSearchSyntax,
 } from '@manatos/shared-ui';
 
 import { createCli, type CliController } from './Cli.js';
+import type { EjsDebuggerApplicationState } from './Debugger.js';
 import { createCtxCaption } from './ctxViewer/CtxCaption.js';
 import { createCtxFind, type CtxFindController } from './ctxViewer/CtxFind.js';
 import { createCtxToolbar } from './ctxViewer/CtxToolbar.js';
@@ -25,8 +26,8 @@ import {
 const CTX_FIND_HISTORY_LIMIT = 30;
 
 export interface CtxViewerOptions {
-  readonly state: ApplicationState;
-  readonly context: ApplicationState['context'];
+  readonly state: EjsDebuggerApplicationState;
+  readonly context: CtxDebuggerContext;
   readonly rootPath?: string;
   readonly closeable?: boolean;
   readonly expressionCapabilityDelegate?: CtxCliCommandInput['expressionCapabilityDelegate'];
@@ -541,7 +542,8 @@ export function createCtxViewer(
 
   const unsubscribeContext = context.subscribe(
     (mutation) => {
-      revision = mutation.revision;
+      // Reentrant subscribers may deliver an earlier event after a newer one.
+      revision = Math.max(revision, mutation.revision, context.revision);
       // NG1-equivalent incremental tree update: never reconstruct all open rows
       // just because one visible CTX member changed.
       tree.applyMutation(mutation);

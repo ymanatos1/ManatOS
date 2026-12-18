@@ -66,6 +66,11 @@
   cursor: pointer;
 }
 
+.platform-toggle:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
 .platform-menu {
   position: absolute;
   z-index: 1000;
@@ -117,6 +122,6 @@
   line-height: 1;
 }
 
-.platform-option:first-child {
+.platform-option.platform-option-none {
   grid-template-columns: 1rem 1fr;
 }

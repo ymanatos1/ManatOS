@@ -2,7 +2,7 @@ import { multilingual } from '@manatos/shared-ui';
 import { Component, ElementRef, effect, input, signal, viewChild, computed } from '@angular/core';
 
 import { type UiBusySnapshot, UiBusyRuntime } from '@manatos/shared-ui';
-import { type MetadataLanguage } from '@manatos/shared';
+import { type MetadataLanguage } from '@manatos/shared/modern';
 
 /** Presents shared foreground-operation state without owning any requests. */
 @Component({

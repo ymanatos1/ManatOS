@@ -1,4 +1,4 @@
-import { ValidationAppError } from '@manatos/shared';
+import { ValidationAppError } from '@manatos/shared/modern';
 
 import type {
   StorageAdapterDefinition,

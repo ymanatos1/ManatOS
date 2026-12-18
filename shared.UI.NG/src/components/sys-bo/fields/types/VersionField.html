@@ -1,4 +1,4 @@
-<!-- VersionField: Major/minor/patch display parts without invented partial-version commits. -->
+<!-- One canonical version value edited through three numeric parts. -->
 <manatos-field-control-shell [field]="field()">
   <span class="manatos-form-leading"><span aria-hidden="true">v</span></span>
   <div
@@ -11,8 +11,10 @@
       class="manatos-form-part"
       type="number"
       min="0"
+      step="1"
       [value]="parts().major"
-      readonly
+      [readOnly]="field().readOnly"
+      (input)="onPartInput($event)"
       aria-label="Major"
     /><span>.</span
     ><input
@@ -20,8 +22,10 @@
       class="manatos-form-part"
       type="number"
       min="0"
+      step="1"
       [value]="parts().minor"
-      readonly
+      [readOnly]="field().readOnly"
+      (input)="onPartInput($event)"
       aria-label="Minor"
     /><span>.</span
     ><input
@@ -29,9 +33,14 @@
       class="manatos-form-part"
       type="number"
       min="0"
+      step="1"
       [value]="parts().patch"
-      readonly
+      [readOnly]="field().readOnly"
+      (input)="onPartInput($event)"
       aria-label="Patch"
     />
   </div>
+  @if (unrepresentedValue()) {
+  <span class="text-body-secondary small" role="status">{{ unrepresentedValue() }}</span>
+  }
 </manatos-field-control-shell>

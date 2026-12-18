@@ -1,7 +1,15 @@
 <!-- List template: the header, columns, keyed rows, pagination and optional actions; only row children are replaced when record identities change. -->
 <section class="manatos-list" data-list data-list-layout="List">
+  <div class="manatos-list-notice" data-list-notice role="note" hidden>
+    <i data-list-notice-icon aria-hidden="true" hidden></i>
+    <div><strong data-list-notice-title hidden></strong> <span data-list-notice-text></span></div>
+  </div>
   <!-- UIS:Header -->
   <div data-list-status role="status" hidden></div>
+  <div class="manatos-list-opening-overlay" data-list-opening-overlay role="status" hidden>
+    <span class="manatos-list-opening-spinner" aria-hidden="true"></span>
+    <span data-list-opening-label></span>
+  </div>
   <div class="manatos-list-table" role="table" aria-label="" data-list-table>
     <div data-list-table-heading data-list-child-slot="ListColumnsRow"></div>
     <div class="manatos-list-rows" role="rowgroup" data-list-child-slot="ListRow"></div>

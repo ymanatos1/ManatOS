@@ -1,6 +1,13 @@
 import { PopupFooterActions } from '../common/popups/PopupFooterActions';
 import { Component } from '@angular/core';
-import { RESET_PASSWORD_POPUP, type UiPopupDefinition } from '@manatos/shared-ui';
+import {
+  RESET_PASSWORD_POPUP,
+  createResetPasswordPopupDefinition,
+  type UiPopupDefinition,
+  type UiSurfaceOpenOptions,
+  type UiPopupLevel,
+  type UiSurfaceEventListener,
+} from '@manatos/shared-ui';
 import { PopupTitle } from '../surfaces/PopupTitle';
 import { AuthPopupActions } from './AuthPopupActions';
 import { PopupBase } from '../common/popups/PopupBase';
@@ -17,5 +24,13 @@ import { PopupBodyOutlet } from '../common/popups/PopupBodyOutlet';
   styleUrls: ['./AuthPopup.css', './RegisterPopup.css'],
 })
 export class ResetPasswordPopup extends PopupBase {
-  protected readonly definition: UiPopupDefinition = RESET_PASSWORD_POPUP;
+  protected definition: UiPopupDefinition = RESET_PASSWORD_POPUP;
+
+  override open(
+    invocation: UiSurfaceOpenOptions = {},
+    onSurfaceEvent?: UiSurfaceEventListener<UiPopupLevel>,
+  ) {
+    this.definition = createResetPasswordPopupDefinition(invocation.params?.['accountIdentity']);
+    return super.open(invocation, onSurfaceEvent);
+  }
 }

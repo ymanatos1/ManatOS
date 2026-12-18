@@ -49,9 +49,9 @@ describe('canonical shared field option sources', () => {
   it('retains canonical enum-option policy traits used by metadata field editability', () => {
     const options = entryFieldOptions('sys-principals', 'principalType', 'EN');
     expect(options.map((option) => [option.value, Reflect.get(option, 'canHaveParent')])).toEqual([
-      ['Person', true],
       ['Company', false],
       ['Group', true],
+      ['Person', true],
       ['System', true],
     ]);
     expect(

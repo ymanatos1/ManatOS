@@ -14,7 +14,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "dev": "tsc -p tsconfig.json --watch --preserveWatchOutput",
-    "test": "vitest run"
+    "test": "vitest run && npm run test:ctx2-ejs:node",
+    "test:ctx2-ejs:node": "npm run build && node --test test/ctx2-ejs-list.contract.mjs test/ctx2-ejs-popup.contract.mjs test/ctx2-ejs-manager.contract.mjs test/ctx2-ejs-child-list.contract.mjs test/ctx2-ejs-entry-presentation.contract.mjs test/ctx2-ejs-warning-owner.contract.mjs test/ctx2-ejs-picture-owner.contract.mjs test/ctx2-ejs-entry-interactive.contract.mjs test/ctx2-ejs-entry-popup.contract.mjs test/ctx2-ejs-debugger-owner.contract.mjs test/ctx2-ejs-documentation-owner.contract.mjs test/ctx2-ejs-entry-save-dispatch.contract.mjs test/ctx2-ejs-live-cutover.contract.mjs test/ctx2-phase4b2-native-popup-owner.contract.mjs test/ctx2-phase4b3-list-presentation-boundary.contract.mjs"
   },
   "dependencies": {
     "@manatos/shared-ui": "0.1.0"

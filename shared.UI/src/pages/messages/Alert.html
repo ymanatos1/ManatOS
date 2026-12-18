@@ -1,3 +1,15 @@
 <div class="message-display-copy">
-  <p>{{ $message.text }}</p>
+  <p>
+    {{ $message.text }}{{#each $message.textParts as part}}{{#if part.plain}}{{ part.text
+    }}{{/if}}{{#if part.bold}}<strong>{{ part.text }}</strong>{{/if}}{{#if part.italic}}<em
+      >{{ part.text }}</em
+    >{{/if}}{{/each}}
+  </p>
+  {{#if $message.accountIdentity}}
+  <p>
+    {{#each $message.accountIdentity as part}}{{#if part.plain}}{{ part.text }}{{/if}}{{#if
+    part.bold}}<strong>{{ part.text }}</strong>{{/if}}{{#if part.italic}}<em>{{ part.text }}</em
+    >{{/if}}{{/each}}
+  </p>
+  {{/if}}
 </div>

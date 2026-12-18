@@ -8,6 +8,7 @@
     [class.is-retrying]="effectiveApiStatus() === 'retrying'"
     [class.is-checking]="effectiveApiStatus() === 'checking'"
     [class.is-offline]="effectiveApiStatus() === 'offline'"
+    [title]="statusLabel()"
     role="status"
     aria-live="polite"
   >

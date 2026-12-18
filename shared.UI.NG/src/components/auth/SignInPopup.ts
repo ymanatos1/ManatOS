@@ -1,7 +1,12 @@
 import { PopupFooterActions } from '../common/popups/PopupFooterActions';
 import { Component } from '@angular/core';
 
-import { SIGN_IN_POPUP, type UiPopupDefinition } from '@manatos/shared-ui';
+import {
+  SIGN_IN_POPUP,
+  signInPopupDefinition,
+  type UiPopupDefinition,
+  type UiSurfaceOpenOptions,
+} from '@manatos/shared-ui';
 
 import { PopupTitle } from '../surfaces/PopupTitle';
 import { AuthPopupActions } from './AuthPopupActions';
@@ -28,10 +33,18 @@ import { PopupBodyOutlet } from '../common/popups/PopupBodyOutlet';
   styleUrls: ['./AuthPopup.css', './RegisterPopup.css'],
 })
 export class SignInPopup extends PopupBase {
-  protected readonly definition: UiPopupDefinition = SIGN_IN_POPUP;
+  protected definition: UiPopupDefinition = SIGN_IN_POPUP;
+  override open(invocation: UiSurfaceOpenOptions = {}) {
+    this.definition = signInPopupDefinition(invocation);
+    return super.open(invocation);
+  }
   /** Flow-mapped submission stays with the caller; only legacy local sign-in runs here. */
   protected override onPopupAction(popup: PopupContext, actionId: string): void {
-    if (actionId === 'signin' && !popup.level().control.flow?.events.signin)
+    if (
+      actionId === 'signin' &&
+      !popup.level().control.flow?.events.signin &&
+      !popup.level().control.invocation.events.signin
+    )
       void this.performLocalSignIn(popup);
     if (actionId === 'sendInstructions' && !popup.level().control.flow?.events.sendInstructions)
       popup.setNotice(
@@ -44,7 +57,7 @@ export class SignInPopup extends PopupBase {
     const signIn = this.signInHandler();
     const values = this.readSignInCredentials();
     if (!signIn || !values) {
-      popup.setNotice('Enter your user name/email and password.');
+      popup.setNotice('Enter your user name/email and password.', 'danger');
       return;
     }
     popup.setNotice(null);
@@ -57,7 +70,10 @@ export class SignInPopup extends PopupBase {
       }
     } catch (error) {
       if (this.popupContext() === popup)
-        popup.setNotice(error instanceof Error ? error.message : 'Sign in was not completed.');
+        popup.setNotice(
+          error instanceof Error ? error.message : 'Sign in was not completed.',
+          'danger',
+        );
     } finally {
       if (this.popupContext() === popup) popup.setBusy(false);
     }

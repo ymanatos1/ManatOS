@@ -1,13 +1,5 @@
-/**
- * UIS SOURCE NAVIGATION — ChangeReportPopup.
- * Angular native adapter: renders the shared semantic component; does not own canonical #layout/data.
- * Breakpoints here: constructor/registration; follow inherited hooks below.
- * Follow: common/popups/PopupBase.ts -> shared.UI/src/popups/embedded.
- * Cross-layer: Semantic owner: shared.UI/src/popups/embedded; EJS: shared.UI.EJS/src/components/common.
- * Source tracing: setUiComponentSourceTraceSink() in shared.UI/src/runtime/source-trace.ts.
- */
 import { Component, computed } from '@angular/core';
-import { resolveMetadataText, type MetadataLanguage } from '@manatos/shared';
+import { resolveMetadataText, type MetadataLanguage } from '@manatos/shared/modern';
 import {
   CHANGE_REPORT_POPUP,
   localizedChangeReport,

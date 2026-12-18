@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { resolveMetadataText } from '@manatos/shared';
+// Historical owner behavior is deliberately tested through the explicit oracle, never the modern barrel.
+import { ApplicationState } from '../src/legacy-oracle.js';
 import {
-  ApplicationState,
   DEFAULT_UI_THEME,
   MAX_UI_FONT_SCALE_PERCENT,
   MIN_UI_FONT_SCALE_PERCENT,
@@ -226,9 +227,9 @@ describe('@manatos/shared-ui', () => {
     expect(administration?.children.map((item) => item.id)).toEqual([
       'users',
       'principals',
-      'guards',
       'projects',
       'posts',
+      'guards',
       'licenses',
     ]);
     expect(state.workspaceNavigation.map((item) => item.id).slice(0, 4)).toEqual([
@@ -293,7 +294,7 @@ describe('@manatos/shared-ui', () => {
       state.workspaceNavigation
         .find((item) => item.id === 'administration')
         ?.children.map((item) => item.id),
-    ).toEqual(['users', 'guards', 'projects', 'posts']);
+    ).toEqual(['users', 'projects', 'posts', 'guards']);
 
     state.setRuntimeUser(null);
     expect(state.primaryNavigation.map((item) => item.id)).not.toContain('guard-tracker');

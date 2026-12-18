@@ -1,7 +1,16 @@
-import type { MetadataLanguage } from '@manatos/shared';
-import { entryChangeReportLocalized } from '../common/change-report/change-report.js';
-import type { UiEntryLevel } from './EntryRuntime.js';
+import type { MetadataLanguage } from '@manatos/shared/modern';
+import { entryChangeReportForLevel } from '../common/change-report/change-report.js';
+import type { UiEntryLevel } from './EntryContentRuntime.js';
 import type { UiDirtyClosePresentation } from '../../runtime/surface/dirty-close-coordinator.js';
+import type { UiRuntimeCatalogue } from '../../runtime/ctx2-ui-root.js';
+
+/** An in-flight or uncertain write cannot be discarded as an ordinary draft. */
+export function entrySaveBlocksClose(state?: {
+  readonly saving?: unknown;
+  readonly saveRecoveryAction?: unknown;
+}): boolean {
+  return state?.saving === true || state?.saveRecoveryAction === 'recover';
+}
 
 /**
  * Derive decision presentation from the owning Entry Surface. The caller owns
@@ -10,27 +19,14 @@ import type { UiDirtyClosePresentation } from '../../runtime/surface/dirty-close
 export function entryDirtyClosePresentation(
   level: UiEntryLevel | null | undefined,
   language: MetadataLanguage,
+  runtime: UiRuntimeCatalogue,
+  currentLevel: () => UiEntryLevel | null | undefined = () => level,
 ): UiDirtyClosePresentation {
   if (!level || level.control.kind !== 'entry') return {};
-  const entityKey = level.control.invocation.params['entityKey'];
   return {
     ownerLabel: level.control.entityName,
-    reviewChanges: () => {
-      if (
-        typeof entityKey !== 'string' ||
-        !level.state.entry.dirty ||
-        !level.data.original ||
-        !level.data.current
-      )
-        return null;
-      return entryChangeReportLocalized({
-        entityKey,
-        original: level.data.original,
-        current: level.data.current,
-        caption: level.state.entry.caption,
-        references: level.data.references,
-        language,
-      });
-    },
+    canExit: () => !entrySaveBlocksClose(currentLevel()?.state.entry),
+    allowSaving: level.state.entry.saveReady && !level.state.entry.calcsPending,
+    reviewChanges: () => entryChangeReportForLevel(currentLevel(), language, runtime),
   };
 }

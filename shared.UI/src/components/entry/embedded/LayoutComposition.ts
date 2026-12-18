@@ -1,4 +1,5 @@
-import { allSysBOMetadata } from '@manatos/shared';
+import { allSysBOMetadata } from '@manatos/shared/modern';
+import type { UiRuntimeCatalogue } from '../../../runtime/ctx2-ui-root.js';
 /**
  * ENTRY METADATA COMPOSITION — declarative per-kind factories, never host switches.
  *
@@ -20,6 +21,7 @@ type ItemFactory = (
   context: EntryDefinition,
   selector: string,
   id: string,
+  runtime?: UiRuntimeCatalogue,
 ) => EntryLayoutDefinition;
 
 /** Extension registry: metadata interpretation is independent of Page/Popup hosts. */
@@ -34,13 +36,18 @@ export function registerEntryLayoutKind(
   factories.set(kind, factory);
 }
 
-registerEntryLayoutKind('field', (item, context, selector) => {
+registerEntryLayoutKind('field', (item, context, selector, id, runtime) => {
   if (item.kind !== 'field') throw new Error('Invalid Entry field declaration.');
-  const entity = allSysBOMetadata[context.entityKey as keyof typeof allSysBOMetadata];
+  const entity = runtime
+    ? runtime.entityMetadata(context.entityKey)
+    : allSysBOMetadata[context.entityKey as keyof typeof allSysBOMetadata];
   const type = entity?.fieldDefinition[item.field]?.type;
   if (!type) throw new Error(`Unregistered Entry Field: ${item.field}`);
   return {
-    id: item.field,
+    // Repeated occurrences reference the same canonical Field but own distinct layout nodes.
+    // The first occurrence retains its legacy CTX name; subsequent occurrences use
+    // the declared layout position, not a second canonical data owner.
+    id,
     kind: `field-${type}`,
     entityKey: context.entityKey,
     field: item.field,
@@ -48,10 +55,6 @@ registerEntryLayoutKind('field', (item, context, selector) => {
     // Exactly one CTX layout node per entire Field, including its Tools and control.
     selector,
   };
-});
-registerEntryLayoutKind('summary', (item, context, selector, id) => {
-  void item;
-  return { id: `Summary${id}`, kind: 'entry-summary', entityKey: context.entityKey, selector };
 });
 registerEntryLayoutKind('collection', (item, context, selector, id) => {
   void item;
@@ -62,6 +65,10 @@ registerEntryLayoutKind('collection', (item, context, selector, id) => {
     collectionReference: item.kind === 'collection' ? item.reference : undefined,
     selector,
   };
+});
+registerEntryLayoutKind('action', (item, context, selector, id) => {
+  if (item.kind !== 'action') throw new Error('Invalid Entry action declaration.');
+  return { id: `Action${id}`, kind: 'entry-layout-slot', entityKey: context.entityKey, selector };
 });
 registerEntryLayoutKind('deferred', (item, context, selector, id) => {
   void item;
@@ -82,6 +89,29 @@ const group: ItemFactory = (item, context, selector, id) => {
 };
 registerEntryLayoutKind('column', group);
 registerEntryLayoutKind('inline', group);
+registerEntryLayoutKind('component', (item, context, selector, id) => {
+  if (item.kind !== 'component') throw new Error('Invalid Entry component declaration.');
+  if (item.component.key === 'collection-editor') {
+    const source = item.component.options?.['sourceKey'];
+    if (typeof source !== 'string' || !source) throw new Error('Invalid collection editor source.');
+    return {
+      id: `Component${id}`,
+      kind: 'entry-collection-editor',
+      entityKey: context.entityKey,
+      collectionReference: source,
+      collectionLayoutId: item.layoutId,
+      collectionComponent: item.component,
+      tabIndex: context.tabIndex,
+      selector,
+    };
+  }
+  return {
+    id: `Component${id}`,
+    kind: 'entry-layout-slot',
+    entityKey: context.entityKey,
+    selector,
+  };
+});
 const slot: ItemFactory = (item, context, selector, id) => {
   void item;
   return { id: `Layout${id}`, kind: 'entry-layout-slot', entityKey: context.entityKey, selector };
@@ -97,12 +127,32 @@ export function mountEntryLayoutItems(
   context: EntryDefinition,
   items: readonly UiEntryLayoutItem[],
   path: readonly string[] = [],
+  runtime?: UiRuntimeCatalogue,
 ): void {
+  const seenFields = new Set<string>();
+  const declaredFields = new Set(
+    items.filter((item) => item.kind === 'field').map((item) => item.field),
+  );
+  const usedIds = new Set<string>();
   for (const item of items) {
     const factory = factories.get(item.kind);
     if (!factory) throw new Error(`Unregistered Entry layout kind: ${item.kind}`);
     const id = item.layoutId.replace(/-/g, '_');
     const selector = `[data-entry-layout-id="${item.layoutId}"]`;
-    writer.mount(parent, factory(item, context, selector, id), path);
+    let occurrenceId = id;
+    if (item.kind === 'field') {
+      occurrenceId = seenFields.has(item.field) ? `${item.field}At${id}` : item.field;
+      while (
+        usedIds.has(occurrenceId) ||
+        (occurrenceId !== item.field && declaredFields.has(occurrenceId))
+      ) {
+        occurrenceId += '_';
+      }
+      seenFields.add(item.field);
+    }
+    if (usedIds.has(occurrenceId))
+      throw new Error(`Duplicate Entry layout identity: ${occurrenceId}`);
+    usedIds.add(occurrenceId);
+    writer.mount(parent, factory(item, context, selector, occurrenceId, runtime), path);
   }
 }

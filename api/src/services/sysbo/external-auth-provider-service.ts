@@ -1,11 +1,12 @@
 import {
   ConflictError,
+  PROVIDER_CREDENTIAL_SAVING_OPERATION,
   SysBOExtAuthProviderType,
   ValidationAppError,
   sysBOExtAuthProvidersMetadata,
   type SysBOCreateInput,
   type SysBOExtAuthProvider,
-} from '@manatos/shared';
+} from '@manatos/shared/modern';
 
 import type { AuditActor } from '../../audit/audit-service.js';
 import {
@@ -16,6 +17,7 @@ import {
 import type { SecretsEncryptionService } from '../../security/secrets-encryption-service.js';
 import type { InMemoryDataStore } from '../../storage/in-memory-data-store.js';
 import { GenericSysBOService } from './generic-service.js';
+import type { RecordSavingOperationHandler } from './record-saving.js';
 
 export interface SaveSysBOExtAuthProviderInput {
   provider?: unknown;
@@ -85,6 +87,63 @@ export class SysBOExtAuthProviderService extends GenericSysBOService<SysBOExtAut
     super(store, store.sysExtAuthProviders, sysBOExtAuthProvidersMetadata);
   }
 
+  /** The generic Save selects this trusted domain capability through BO metadata. */
+  protected override recordSavingOperationHandlers(): Readonly<
+    Record<string, RecordSavingOperationHandler<SysBOExtAuthProvider>>
+  > {
+    return {
+      [PROVIDER_CREDENTIAL_SAVING_OPERATION]: async (record, input, actor) => {
+        const valid = (keys: readonly string[]) =>
+          Object.keys(input).every((key) => keys.includes(key));
+        let result: SysBOExtAuthProvider;
+        if (input.action === 'remove' && valid(['action'])) {
+          result = await this.removeCredentials(record.id, actor);
+        } else if (
+          input.action === 'verify' &&
+          valid(['action', 'proofId', 'provider', 'clientId', 'secretUpdatedAt', 'tenant']) &&
+          typeof input.proofId === 'string' &&
+          typeof input.clientId === 'string' &&
+          typeof input.secretUpdatedAt === 'string' &&
+          input.provider === record.provider &&
+          (input.tenant ?? undefined) === (record.tenant ?? undefined)
+        ) {
+          result = await this.markStoredCredentialsVerified(
+            record.id,
+            input.clientId,
+            input.secretUpdatedAt,
+            actor,
+          );
+        } else if (
+          (input.action === 'replace' || input.action === 'store') &&
+          valid(['action', 'proofId', 'provider', 'clientId', 'clientSecret', 'tenant']) &&
+          (input.action === 'replace'
+            ? typeof input.proofId === 'string'
+            : input.proofId === undefined) &&
+          typeof input.clientId === 'string' &&
+          !!input.clientId.trim() &&
+          input.clientId.length <= 500 &&
+          typeof input.clientSecret === 'string' &&
+          input.provider === record.provider &&
+          (input.tenant ?? undefined) === (record.tenant ?? undefined)
+        ) {
+          const values = { ...input, id: record.id, enabled: record.enabled };
+          result =
+            input.action === 'replace'
+              ? await this.saveVerifiedCredentials(values, actor)
+              : await this.saveStoredCredentials(values, actor);
+        } else throw new ValidationAppError('Invalid protected credential operation.');
+        return {
+          clientId: result.clientId,
+          clientSecretEncrypted: result.clientSecretEncrypted ?? null,
+          secretUpdatedAt: result.secretUpdatedAt ?? null,
+          credentialsVerified: result.credentialsVerified,
+          credentialsVerifiedAt: result.credentialsVerifiedAt ?? null,
+          ...(input.action === 'remove' ? { enabled: false } : {}),
+        };
+      },
+    };
+  }
+
   /**
    * Generic creation deliberately cannot accept provider credentials.
    * Plaintext credentials are committed only through the trusted internal
@@ -94,10 +153,10 @@ export class SysBOExtAuthProviderService extends GenericSysBOService<SysBOExtAut
   async createProvider(
     input: SaveSysBOExtAuthProviderInput,
     actor: AuditActor,
+    preparedValues = false,
   ): Promise<SysBOExtAuthProvider> {
-    const initialized = this.applyCreateDefaults(
-      input as unknown as SysBOCreateInput<SysBOExtAuthProvider>,
-    );
+    const values = input as unknown as SysBOCreateInput<SysBOExtAuthProvider>;
+    const initialized = preparedValues ? values : this.applyCreateDefaults(values);
     const provider = parseProvider(initialized.provider);
 
     if (await this.repository.findByUnique('provider', provider)) {
@@ -127,6 +186,7 @@ export class SysBOExtAuthProviderService extends GenericSysBOService<SysBOExtAut
           : {}),
       },
       actor,
+      preparedValues,
     );
   }
 
@@ -140,6 +200,8 @@ export class SysBOExtAuthProviderService extends GenericSysBOService<SysBOExtAut
     id: string,
     input: SaveSysBOExtAuthProviderInput,
     actor: AuditActor,
+    skipUnchangedWrite = false,
+    preparedValues = false,
   ): Promise<SysBOExtAuthProvider> {
     const existing = await this.get(id);
 
@@ -171,6 +233,8 @@ export class SysBOExtAuthProviderService extends GenericSysBOService<SysBOExtAut
           : {}),
       },
       actor,
+      skipUnchangedWrite,
+      preparedValues,
     );
   }
 
@@ -190,7 +254,7 @@ export class SysBOExtAuthProviderService extends GenericSysBOService<SysBOExtAut
     );
     const provider = parseProvider(initialized.provider);
     const clientId = requiredText(input.clientId, 'Client ID');
-    const clientSecret = requiredText(input.clientSecret, 'Client secret');
+    const clientSecret = requiredOpaqueSecret(input.clientSecret);
     const definition = externalAuthProviderDefinitionFor(provider);
     const verifiedAt = new Date().toISOString();
     const requestedId = optionalText(input.id);
@@ -273,7 +337,7 @@ export class SysBOExtAuthProviderService extends GenericSysBOService<SysBOExtAut
     );
     const provider = parseProvider(initialized.provider);
     const clientId = requiredText(input.clientId, 'Client ID');
-    const clientSecret = requiredText(input.clientSecret, 'Client secret');
+    const clientSecret = requiredOpaqueSecret(input.clientSecret);
     const definition = externalAuthProviderDefinitionFor(provider);
     const updatedAt = new Date().toISOString();
     const requestedId = optionalText(input.id);
@@ -561,6 +625,12 @@ function normalizeMicrosoftTenant(value: unknown): string {
   }
 
   return 'common';
+}
+
+function requiredOpaqueSecret(value: unknown): string {
+  if (typeof value !== 'string' || !value.length || value.length > 2000)
+    throw new ValidationAppError('A complete Client secret is required.');
+  return value;
 }
 
 function requiredText(value: unknown, label: string): string {

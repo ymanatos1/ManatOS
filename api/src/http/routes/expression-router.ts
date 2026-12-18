@@ -3,9 +3,10 @@ import {
   ExpressionEvaluationError,
   ValidationAppError,
   expressionFunctions,
-} from '@manatos/shared';
+} from '@manatos/shared/modern';
 
 import { AuthorizationService } from '../../auth/authorization-service.js';
+import { activePlatformDerivedExpression } from '../../auth/platform-policy.js';
 import { DataStoreEntityResolver } from '../../services/relationships/entity-resolver.js';
 import type { InMemoryDataStore } from '../../storage/in-memory-data-store.js';
 import { requireAuthenticated } from '../../auth/auth-middleware.js';
@@ -23,6 +24,7 @@ export function createExpressionRouter(
   const router = Router();
 
   router.post('/evaluate-function', requireAuthenticated, async (req, res) => {
+    const assertCurrent = req.assertCommittedRead ?? authorization.beginCommittedRead();
     const functionName = String(req.body?.functionName ?? '');
     const definition = expressionFunctions[functionName];
     if (!definition) throw new ValidationAppError(`Unknown expression function ${functionName}.`);
@@ -37,11 +39,14 @@ export function createExpressionRouter(
     const entityResolver = new DataStoreEntityResolver(store, authorization, subject);
 
     try {
-      const value = await definition.evaluateAsync(args, {
-        now: () => new Date(),
-        owner: 'api-capability-provider',
-        entityResolver,
-      });
+      const value =
+        activePlatformDerivedExpression(store, functionName, args) ??
+        (await definition.evaluateAsync(args, {
+          now: () => new Date(),
+          owner: 'api-capability-provider',
+          entityResolver,
+        }));
+      assertCurrent();
       res.set('Cache-Control', 'no-store');
       sendQuery(res, { value });
     } catch (error) {

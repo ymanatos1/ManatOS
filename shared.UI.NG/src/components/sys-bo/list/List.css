@@ -31,6 +31,9 @@
   white-space: nowrap;
   font-size: calc(13px * var(--manatos-font-scale, 1));
 }
+manatos-list-super-filters {
+  display: contents;
+}
 .manatos-list-controls {
   display: flex;
   align-items: center;
@@ -38,33 +41,6 @@
   gap: 8px;
   flex-wrap: wrap;
   margin-left: auto;
-}
-.manatos-list-btn {
-  display: inline-flex;
-  gap: 7px;
-  align-items: center;
-  justify-content: center;
-  background: #fff;
-  color: #33465f;
-  border: 1px solid #bac9da;
-  border-radius: 6px;
-  padding: 7px 12px;
-  font-size: calc(13px * var(--manatos-font-scale, 1));
-  cursor: pointer;
-  min-height: max(36px, calc(36px * var(--manatos-font-scale, 1)));
-}
-.manatos-list-btn:hover:not(:disabled) {
-  background: #edf4ff;
-  border-color: #85ade2;
-}
-.manatos-list-btn:disabled {
-  opacity: 0.65;
-  cursor: not-allowed;
-}
-.manatos-list-primary {
-  border-color: #146ef5;
-  background: #146ef5;
-  color: #fff;
 }
 .manatos-list-search input,
 .manatos-list-filters input,
@@ -79,7 +55,6 @@
   color: #243044;
 }
 .manatos-list-search input:focus-visible,
-.manatos-list-btn:focus-visible,
 .manatos-list-filters input:focus-visible,
 .manatos-list-filters select:focus-visible {
   outline: 2px solid #4386f7;
@@ -120,12 +95,15 @@
   min-width: 0;
   background: #fff;
 }
-.manatos-list-table-heading,
-.manatos-list-row {
+.manatos-list[data-list]:not(.manatos-list-panel-layout) .manatos-list-table-heading,
+.manatos-list[data-list]:not(.manatos-list-panel-layout) .manatos-list-row {
   display: grid;
-  grid-template-columns: repeat(var(--manatos-list-column-count, 5), minmax(120px, 1fr));
+  grid-template-columns: var(
+    --manatos-list-column-tracks,
+    repeat(var(--manatos-list-column-count, 5), minmax(120px, 1fr))
+  );
   align-items: stretch;
-  min-width: calc(var(--manatos-list-column-count, 5) * 120px);
+  min-width: calc(var(--manatos-list-column-minimum, 600px) * var(--manatos-font-scale, 1));
 }
 .manatos-list-table-heading {
   background: #f2f6fb;
@@ -213,37 +191,9 @@
   position: relative;
 }
 .manatos-list-view-menu {
-  position: absolute;
-  top: calc(100% + 3px);
   left: 0;
   right: auto;
-  z-index: 20;
-  background: white;
-  border: 1px solid #dae3ef;
-  border-radius: 6px;
-  padding: 4px;
-  min-width: 130px;
-  box-shadow: 0 4px 12px rgb(25 52 80 / 12%);
-}
-.manatos-list-view-menu[hidden] {
-  display: none !important;
-}
-.manatos-list-view-menu button {
-  font: inherit;
-  color: inherit;
-  border-radius: 4px;
-  display: block;
-  width: 100%;
-  text-align: start;
-  background: transparent;
-  border: 0;
-  padding: 7px 9px;
-  cursor: pointer;
-}
-.manatos-list-view-menu button:hover:not(:disabled),
-.manatos-list-view-menu button:focus-visible,
-.manatos-list-view-menu button[aria-checked='true'] {
-  background: #edf4ff;
+  top: calc(100% + 3px);
 }
 .manatos-list-filter .manatos-list-filters {
   position: absolute;
@@ -329,28 +279,6 @@
 .manatos-list-pagination [hidden] {
   display: none !important;
 }
-.manatos-surface-action {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 12px;
-  border: 1px solid #d2dce7;
-  border-radius: 5px;
-  text-decoration: none;
-  color: inherit;
-  background: #fff;
-  font-size: calc(13px * var(--manatos-font-scale, 1));
-  cursor: pointer;
-}
-.manatos-surface-action.is-primary {
-  background: #256ac2;
-  border-color: #256ac2;
-  color: white;
-}
-.manatos-surface-action:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
 .manatos-surface-actions {
   display: flex;
   justify-content: flex-end;
@@ -365,6 +293,10 @@
   margin-inline-start: auto;
 }
 /* A visible space between the caption and sort direction, across both renderers. */
+/* Sort affordance follows the canonical result count (not visible page length). */
+.manatos-list-sort-icon[hidden] {
+  display: none !important;
+}
 .manatos-list-sort-icon {
   margin-inline-start: 10px;
 }
@@ -428,5 +360,150 @@
 }
 .manatos-list-view-menu button:disabled {
   opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Surface-local initial List presentation; embedded related Lists are unaffected. */
+.manatos-list {
+  position: relative;
+}
+.manatos-list-opening > .manatos-list-header,
+.manatos-list-opening > .manatos-list-table,
+.manatos-list-opening > manatos-list-header,
+.manatos-list-opening > manatos-list-pagination,
+.manatos-list-opening > [data-list-status] {
+  visibility: hidden;
+  pointer-events: none;
+}
+.manatos-list-opening-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  min-height: 110px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: center;
+  justify-content: center;
+  background: #fff;
+  color: #56647a;
+}
+.manatos-list-opening-overlay[hidden] {
+  display: none;
+}
+/* Retain the List's rows beneath a refresh indicator instead of remounting them. */
+.manatos-list-opening-overlay.manatos-list-activity-overlay {
+  background: rgb(255 255 255 / 72%);
+  pointer-events: none;
+}
+/* The Entry readiness overlay has precedence over descendant List activity. */
+.manatos-entry-page-host.manatos-entry-initializing
+  .manatos-list-embedded
+  .manatos-list-activity-overlay {
+  display: none;
+}
+.manatos-list-opening-spinner {
+  width: 28px;
+  height: 28px;
+  border: 3px solid #d9e5f4;
+  border-top-color: #256ac2;
+  border-radius: 50%;
+  animation: manatos-list-loading-spin 800ms linear infinite;
+}
+@keyframes manatos-list-loading-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .manatos-list-opening-spinner {
+    animation: none;
+  }
+}
+
+/* Hidden View actions must not be restored by author display rules. */
+.manatos-list [data-list-toggle-views][hidden] {
+  display: none;
+}
+
+/* One metadata-defined List notice, shared by page presentations only. */
+.manatos-list-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid #bedfe9;
+  border-radius: 5px;
+  background: #d0f2fa;
+  color: #13495a;
+}
+.manatos-list-notice[hidden] {
+  display: none;
+}
+.manatos-list-notice[data-tone='success'] {
+  background: #d4e9df;
+  border-color: #b9dacc;
+  color: #124737;
+}
+.manatos-list-notice[data-tone='warning'] {
+  background: #fff3d6;
+  border-color: #f1dea7;
+  color: #6e4c10;
+}
+.manatos-list-notice[data-tone='danger'] {
+  background: #fce8e8;
+  border-color: #e9b6b6;
+  color: #842f31;
+}
+.manatos-list-notice[data-tone='secondary'] {
+  background: #eef1f5;
+  border-color: #d8dfe8;
+  color: #425572;
+}
+.manatos-list-notice[data-tone='primary'] {
+  background: #e5f0ff;
+  border-color: #c6dafa;
+  color: #284d81;
+}
+.manatos-list-notice > i {
+  margin-top: 2px;
+}
+
+/* Expandable embedded rows: independent child table, ordinary rows untouched. */
+.manatos-expandable-parent {
+  position: relative;
+}
+.manatos-expandable-parent > .manatos-list-cell:first-child,
+.manatos-expandable-parent > .manatos-list-row > manatos-list-cell:first-child .manatos-list-cell {
+  padding-inline-start: calc(28px * var(--manatos-font-scale, 1));
+}
+.manatos-list-btn.manatos-expandable-toggle {
+  box-sizing: border-box;
+  width: calc(16px * var(--manatos-font-scale, 1));
+  height: calc(16px * var(--manatos-font-scale, 1));
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  gap: 0;
+  border-radius: 3px;
+  font-size: calc(10px * var(--manatos-font-scale, 1));
+  line-height: 1;
+  position: absolute;
+  inset-inline-start: calc(5px * var(--manatos-font-scale, 1));
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 1;
+}
+.manatos-expandable-detail {
+  padding: 8px 12px 12px 24px;
+  background: #f2f6fb;
+  border-bottom: 1px solid #e5ebf3;
+}
+.manatos-expandable-detail .manatos-list {
+  margin: 0;
+}
+
+.manatos-list-row[aria-disabled='true'] {
+  opacity: 0.55;
   cursor: not-allowed;
 }

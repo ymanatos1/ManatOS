@@ -1,23 +1,43 @@
 import {
   createUiSurfaceResponseTrace,
+  uiSurfaceResponseEnvelope,
   requestAuthenticatedSysBOList,
+  requestAuthenticatedProviderDefinitions,
+  fetchAuthenticatedProviderDefinitions,
   requestAuthenticatedSysBOEntry,
+  requestAuthenticatedRelatedCollection,
   requestAuthenticatedSysBOEntryDraft,
-  requestAuthenticatedSysBOEntryCreate,
+  requestAuthenticatedSysBOEntrySave,
+  requestAuthenticatedSysBOEntryAction,
   requestAuthenticatedSysBOReferenceChoice,
   requestAuthenticatedSysBOReferences,
   requestAuthenticatedExpressionFunction,
   requestAuthenticatedSysBOPicture,
   requestAuthenticatedSysBOPictureItem,
+  imageResourcePlatform,
+  uiPictureResourceFailure,
   UiSysBOResourceFailure,
 } from '@manatos/shared-ui/node';
 import { createHash, timingSafeEqual } from 'node:crypto';
 
 import express, { Router, type Request, type RequestHandler, type Response } from 'express';
 
-import { AUTH_RATE_LIMITS, InMemoryRateLimiter, type RateLimitDecision } from '@manatos/shared';
+import {
+  AUTH_RATE_LIMITS,
+  RECORD_SAVING_MAX_BYTES,
+  InMemoryRateLimiter,
+  EXTERNAL_PROVIDER_KEYS,
+  type RateLimitDecision,
+} from '@manatos/shared/modern';
 
-import { AuthActionTokens, AuthApiFailure, AuthWorkflows } from '@manatos/shared-ui/node';
+import {
+  AuthActionTokens,
+  AuthApiFailure,
+  AuthWorkflows,
+  ProviderCredentialTests,
+  createProtectedRecordSavingAuthority,
+  resolveUiEmailOrigin,
+} from '@manatos/shared-ui/node';
 
 import { Ejs1AuthApi } from './auth-api.js';
 import { createEjs1OAuthRouter } from './oauth-router.js';
@@ -72,11 +92,38 @@ function sameToken(actual: string, expected: string): boolean {
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
-function fail(res: Response, status: number, code: string, message: string): void {
-  res.status(status).json({
-    success: false,
-    error: { code, message },
-  });
+function fail(
+  res: Response,
+  status: number,
+  code: string,
+  message: string,
+  execution?: 'rejected-before-dispatch' | 'rejected' | 'unknown',
+  deletionConfirmation?: import('@manatos/shared/modern').RecordSavingDeletionConfirmation,
+): void {
+  res.status(status).json(
+    uiSurfaceResponseEnvelope(res.locals, {
+      success: false,
+      error: {
+        code,
+        message,
+        ...(execution ? { execution } : {}),
+        ...(deletionConfirmation ? { deletionConfirmation } : {}),
+      },
+    }),
+  );
+}
+
+/** A browser tab must never receive projections belonging to a different account. */
+function resourceOwnerMatches(
+  req: Request,
+  res: Response,
+  userId: string | null,
+  code = 'ENTRY_OWNER_CHANGED',
+): boolean {
+  const expectedUserId = req.get('x-manatos-expected-user-id');
+  if (!expectedUserId || expectedUserId === userId) return true;
+  fail(res, 403, code, 'The signed-in account has changed.', 'rejected-before-dispatch');
+  return false;
 }
 
 /** EJS1-specific HTTP adapter over the reusable Auth service. */
@@ -85,16 +132,31 @@ export function createEjs1AuthRouter(
   registerPublicOAuth?: (router: Router) => void,
 ): Router & { requireProtectedPage: RequestHandler } {
   const router = Router() as Router & { requireProtectedPage: RequestHandler };
+  const saveJson = express.json({ limit: RECORD_SAVING_MAX_BYTES, strict: true });
+  const parseSaveJson: RequestHandler = (req, res, next) => {
+    saveJson(req, res, (error?: unknown) => {
+      if (!error) return next();
+      const tooLarge = (error as { type?: string }).type === 'entity.too.large';
+      fail(
+        res,
+        tooLarge ? 413 : 400,
+        tooLarge ? 'REQUEST_ENTITY_TOO_LARGE' : 'VALIDATION_ERROR',
+        tooLarge ? 'Record Saving payload exceeds limit.' : 'Invalid Record Saving JSON.',
+        'rejected-before-dispatch',
+      );
+    });
+  };
   const api = new Ejs1AuthApi(
     config.apiBaseUrl,
     config.authDelegationSecret,
     config.internalApiKey,
   );
   const workflows = new AuthWorkflows(api);
+  const credentialTests = new ProviderCredentialTests();
   /** EJS0-equivalent authenticated-route gate using this router's *same* session store. */
   router.requireProtectedPage = async (req, res, next) => {
     try {
-      const result = await workflows.restore(cookieValue(req));
+      const result = await workflows.restore(cookieValue(req), true);
       if (result.status === 'authenticated') {
         next();
         return;
@@ -110,9 +172,11 @@ export function createEjs1AuthRouter(
     }
   };
   const verificationTokens = new AuthActionTokens();
+  const emailOriginFor = (req: Request) =>
+    resolveUiEmailOrigin(req, config.uiPort, config.publicBaseUrl);
   // Mount the SAME OAuth router at the old internal path (availability compatibility)
   // and the new public path. Both share one challenge store and Auth sessions.
-  const oauthRouter = createEjs1OAuthRouter(config, api, workflows);
+  const oauthRouter = createEjs1OAuthRouter(config, api, workflows, credentialTests);
   router.use('/oauth', oauthRouter);
   registerPublicOAuth?.(oauthRouter);
 
@@ -162,7 +226,7 @@ export function createEjs1AuthRouter(
       config,
       async (req) => {
         const cookie = cookieValue(req);
-        const restored = await workflows.restore(cookie);
+        const restored = await workflows.restore(cookie, true);
         const session = cookie ? workflows.sessions.read(cookie) : null;
         return restored.status === 'authenticated' && session?.apiAccessToken
           ? { accessToken: session.apiAccessToken, csrfToken: session.csrfToken }
@@ -184,6 +248,163 @@ export function createEjs1AuthRouter(
   const clearLegacyCookie = (res: Response) => {
     res.clearCookie(COOKIE, { ...cookieSettings, path: LEGACY_COOKIE_PATH });
   };
+
+  /** Credential tests are trusted, session-bound, and NEVER persist a proposed pair. */
+  async function adminTestSession(req: Request): Promise<{
+    sessionId: string;
+    accessToken: string;
+    csrfToken: string;
+  } | null> {
+    const cookie = cookieValue(req);
+    const restored = await workflows.restore(cookie, true);
+    const session = cookie ? workflows.sessions.read(cookie) : null;
+    if (
+      restored.status !== 'authenticated' ||
+      restored.user.role !== 'Admin' ||
+      !session?.apiAccessToken
+    )
+      return null;
+    return {
+      sessionId: session.id,
+      accessToken: session.apiAccessToken,
+      csrfToken: session.csrfToken,
+    };
+  }
+
+  router.post(
+    '/credential-tests',
+    express.json({ limit: '8kb', strict: true }),
+    async (req, res) => {
+      try {
+        if (!checkOrigin(req))
+          return fail(res, 403, 'ORIGIN_REQUIRED', 'Request origin is not allowed.');
+        const session = await adminTestSession(req);
+        if (!session) return fail(res, 403, 'ADMIN_REQUIRED', 'Administrator session required.');
+        if (!sameToken(req.get('x-manatos-csrf') ?? '', session.csrfToken))
+          return fail(res, 403, 'CSRF_INVALID', 'Your session has changed. Please retry.');
+        if (!config.publicBaseUrl || !config.internalApiKey)
+          return fail(res, 503, 'OAUTH_NOT_CONFIGURED', 'Credential testing unavailable.');
+        const provider = String(req.body?.provider ?? '')
+          .trim()
+          .toLowerCase();
+        const recordId = String(req.body?.recordId ?? '').trim();
+        if (
+          !EXTERNAL_PROVIDER_KEYS.includes(provider as (typeof EXTERNAL_PROVIDER_KEYS)[number]) ||
+          (recordId && !/^[0-9a-f-]{36}$/i.test(recordId))
+        )
+          return fail(res, 400, 'INVALID_PROVIDER', 'Invalid credential test target.');
+        const platformId = req.get('x-manatos-platform-id') || undefined;
+        const definitions = await fetchAuthenticatedProviderDefinitions(
+          config.apiBaseUrl,
+          session.accessToken,
+          undefined,
+          platformId,
+        );
+        const definition = definitions.providers.find((item) => item.provider === provider);
+        if (!definition)
+          return fail(res, 400, 'INVALID_PROVIDER', 'Unsupported authentication provider.');
+        const stored = req.body?.useStoredCredentials === true;
+        if (stored && !recordId)
+          return fail(res, 400, 'MISSING_RECORD', 'A saved provider record is required.');
+        const pair = stored
+          ? await api.storedCredentialMaterial(session.accessToken, recordId, platformId)
+          : { clientId: req.body?.clientId, clientSecret: req.body?.clientSecret };
+        if (
+          stored &&
+          (!('secretUpdatedAt' in pair) ||
+            typeof pair.secretUpdatedAt !== 'string' ||
+            !pair.secretUpdatedAt)
+        )
+          return fail(
+            res,
+            503,
+            'CREDENTIAL_TEST_UNAVAILABLE',
+            'Stored credential version unavailable.',
+          );
+        if (stored && 'provider' in pair && pair.provider !== provider)
+          return fail(
+            res,
+            400,
+            'PROVIDER_MISMATCH',
+            'The stored credentials belong to another provider.',
+          );
+        // Tenant is a nonsecret Entry configuration field. It changes the Microsoft
+        // OAuth endpoint, but never permits a caller-supplied URL or host.
+        const tenant = stored && 'tenant' in pair ? pair.tenant : req.body?.tenant;
+        if (
+          provider === 'microsoft' &&
+          tenant != null &&
+          (typeof tenant !== 'string' ||
+            !/^(?:common|organizations|consumers|[a-zA-Z0-9-]{1,80})$/.test(tenant))
+        )
+          return fail(res, 400, 'INVALID_TENANT', 'Invalid Microsoft tenant.');
+        if (
+          typeof pair.clientId !== 'string' ||
+          pair.clientId.trim().length > 500 ||
+          typeof pair.clientSecret !== 'string' ||
+          !pair.clientSecret ||
+          pair.clientSecret.length > 2000
+        )
+          return fail(res, 400, 'INVALID_CREDENTIALS', 'Enter a complete credential pair.');
+        const test = credentialTests.begin({
+          sessionId: session.sessionId,
+          recordId,
+          provider,
+          clientId: pair.clientId,
+          clientSecret: pair.clientSecret,
+          scope: definition.scope,
+          ...(stored && 'secretUpdatedAt' in pair && typeof pair.secretUpdatedAt === 'string'
+            ? { storedSecretUpdatedAt: pair.secretUpdatedAt }
+            : {}),
+          ...(provider === 'microsoft' ? { tenant: tenant || definition.tenant || 'common' } : {}),
+        });
+        res.json({
+          success: true,
+          data: {
+            testId: test.testId,
+            redirectUrl: `/auth/oauth/${encodeURIComponent(provider)}/credential-test?testId=${encodeURIComponent(test.testId)}`,
+          },
+        });
+      } catch (error) {
+        if (error instanceof AuthApiFailure) fail(res, error.status, error.code, error.userMessage);
+        else if (error instanceof UiSysBOResourceFailure)
+          fail(
+            res,
+            error.status,
+            error.code ?? 'CREDENTIAL_TEST_UNAVAILABLE',
+            'Credential test unavailable.',
+          );
+        else fail(res, 503, 'CREDENTIAL_TEST_UNAVAILABLE', 'Credential test unavailable.');
+      }
+    },
+  );
+
+  router.get('/credential-tests/:testId', async (req, res) => {
+    try {
+      const session = await adminTestSession(req);
+      if (!session) return fail(res, 403, 'ADMIN_REQUIRED', 'Administrator session required.');
+      const status = credentialTests.status(session.sessionId, String(req.params.testId));
+      if (!status) return fail(res, 404, 'TEST_NOT_FOUND', 'Credential test expired.');
+      res.json({ success: true, data: status });
+    } catch {
+      fail(res, 503, 'CREDENTIAL_TEST_UNAVAILABLE', 'Credential test unavailable.');
+    }
+  });
+
+  router.post('/credential-tests/:testId/cancel', async (req, res) => {
+    try {
+      if (!checkOrigin(req))
+        return fail(res, 403, 'ORIGIN_REQUIRED', 'Request origin is not allowed.');
+      const session = await adminTestSession(req);
+      if (!session) return fail(res, 403, 'ADMIN_REQUIRED', 'Administrator session required.');
+      if (!sameToken(req.get('x-manatos-csrf') ?? '', session.csrfToken))
+        return fail(res, 403, 'CSRF_INVALID', 'Your session has changed. Please retry.');
+      credentialTests.cancel(session.sessionId, String(req.params.testId));
+      res.json({ success: true, data: { cancelled: true } });
+    } catch {
+      fail(res, 503, 'CREDENTIAL_TEST_UNAVAILABLE', 'Credential test unavailable.');
+    }
+  });
 
   /** Initialize or reuse an anonymous session for CSRF protection. */
   router.get('/csrf', (req, res) => {
@@ -222,13 +443,24 @@ export function createEjs1AuthRouter(
     const cookie = cookieValue(req);
 
     try {
-      const result = await workflows.restore(cookie);
+      const result = await workflows.restore(cookie, req.query.view === 'session');
 
       if (result.status === 'anonymous' && cookie && !workflows.sessions.read(cookie)) {
         clear(res);
       }
 
-      res.json({ success: true, data: result });
+      res.json({
+        success: true,
+        data:
+          result.status === 'authenticated'
+            ? {
+                ...result,
+                clientFeatures: {
+                  allowAdminEmailVerification: config.allowAdminEmailVerification !== false,
+                },
+              }
+            : result,
+      });
     } catch (error) {
       if (error instanceof AuthApiFailure) {
         fail(res, error.status >= 500 ? 503 : error.status, error.code, error.userMessage);
@@ -238,61 +470,65 @@ export function createEjs1AuthRouter(
     }
   });
 
-  /**
-   * Authenticated authorization bridge.
-   *
-   * The API remains authoritative. Angular receives capability facts,
-   * never the server-held API Bearer token.
-   */
-  router.get('/authorization/:platformId', async (req, res) => {
-    const cookie = cookieValue(req);
-
+  /** Existing API-owned provider help, through the same authenticated UI resource boundary. */
+  router.get('/resources/provider-definitions', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const observe = createUiSurfaceResponseTrace(res.locals);
     try {
-      const restored = await workflows.restore(cookie);
+      const cookie = cookieValue(req);
+      const restored = await workflows.restore(cookie, true);
       const session = cookie ? workflows.sessions.read(cookie) : null;
-
       if (restored.status !== 'authenticated' || !session?.apiAccessToken) {
-        fail(res, 401, 'SESSION_EXPIRED', 'Please sign in again.');
+        fail(res, 401, 'SESSION_EXPIRED', 'Please sign in again.', 'rejected-before-dispatch');
         return;
       }
-
-      const projection = await api.authorization(
+      observe.diagnosticsAllowed = restored.user.role === 'Admin';
+      const data = await requestAuthenticatedProviderDefinitions(
+        config.apiBaseUrl,
         session.apiAccessToken,
-        String(req.params.platformId),
+        observe,
+        req.get('x-manatos-platform-id') || undefined,
       );
-
-      res.json({ success: true, data: projection });
+      res.json(uiSurfaceResponseEnvelope(res.locals, { success: true, data }));
     } catch (error) {
-      if (error instanceof AuthApiFailure) {
+      if (error instanceof UiSysBOResourceFailure)
+        fail(
+          res,
+          error.status,
+          error.code === 'API_UNAVAILABLE' ? error.code : 'RESOURCE_UNAVAILABLE',
+          error.message,
+        );
+      else if (error instanceof AuthApiFailure)
         fail(res, error.status >= 500 ? 503 : error.status, error.code, error.userMessage);
-      } else {
-        fail(res, 503, 'API_UNAVAILABLE', 'Authorization is temporarily unavailable.');
-      }
+      else fail(res, 503, 'RESOURCE_UNAVAILABLE', 'Provider help unavailable.');
     }
   });
 
   /** General Surface resource endpoint. Auth session and bearer token stay on this UI server. */
   router.get('/resources/list/:entityKey', async (req, res) => {
     res.set('Cache-Control', 'no-store');
-    const observe = createUiSurfaceResponseTrace((name, value) => res.setHeader(name, value));
+    const observe = createUiSurfaceResponseTrace(res.locals);
     try {
       const cookie = cookieValue(req);
-      const restored = await workflows.restore(cookie);
+      const restored = await workflows.restore(cookie, true);
       const session = cookie ? workflows.sessions.read(cookie) : null;
       if (restored.status !== 'authenticated' || !session?.apiAccessToken) {
-        fail(res, 401, 'SESSION_EXPIRED', 'Please sign in again.');
+        fail(res, 401, 'SESSION_EXPIRED', 'Please sign in again.', 'rejected-before-dispatch');
         return;
       }
+      observe.diagnosticsAllowed = restored.user.role === 'Admin';
       const preferSaved = req.query['preferSavedPageSize'] === 'true';
       const previous = cookie ? workflows.sessions.pageSize(cookie) : null;
       const query =
         preferSaved && previous !== null ? { ...req.query, pageSize: String(previous) } : req.query;
+      if (!resourceOwnerMatches(req, res, session.userId)) return;
       const data = await requestAuthenticatedSysBOList(
         config.apiBaseUrl,
         session.apiAccessToken,
         String(req.params.entityKey),
         query,
         observe,
+        req.get('x-manatos-platform-id') || undefined,
       );
       // EJS0-compatible endurance: only an explicitly selected Rows size is saved.
       if (
@@ -301,10 +537,15 @@ export function createEjs1AuthRouter(
         String(data.paging.pageSize) === String(req.query['pageSize'] ?? '')
       )
         workflows.sessions.rememberPageSize(cookie, data.paging.pageSize);
-      res.json({ success: true, data });
+      res.json(uiSurfaceResponseEnvelope(res.locals, { success: true, data }));
     } catch (error) {
       if (error instanceof UiSysBOResourceFailure)
-        fail(res, error.status, 'RESOURCE_UNAVAILABLE', error.message);
+        fail(
+          res,
+          error.status,
+          error.code === 'API_UNAVAILABLE' ? error.code : 'RESOURCE_UNAVAILABLE',
+          error.message,
+        );
       else if (error instanceof AuthApiFailure)
         fail(res, error.status >= 500 ? 503 : error.status, error.code, error.userMessage);
       else fail(res, 503, 'RESOURCE_UNAVAILABLE', 'List resource unavailable.');
@@ -316,10 +557,10 @@ export function createEjs1AuthRouter(
     res.set('Cache-Control', 'no-store');
     try {
       const cookie = cookieValue(req);
-      const restored = await workflows.restore(cookie);
+      const restored = await workflows.restorePictureSession(cookie);
       const session = cookie ? workflows.sessions.read(cookie) : null;
       if (restored.status !== 'authenticated' || !session?.apiAccessToken) {
-        fail(res, 401, 'SESSION_EXPIRED', 'Please sign in again.');
+        fail(res, 401, 'SESSION_EXPIRED', 'Please sign in again.', 'rejected-before-dispatch');
         return;
       }
       const resource = await requestAuthenticatedSysBOPicture(
@@ -329,15 +570,16 @@ export function createEjs1AuthRouter(
         String(req.params.recordId),
         String(req.params.field),
         String(req.query.variant ?? 'original'),
+        imageResourcePlatform(req.get('x-manatos-platform-id'), req.query.platformId),
       );
       res.type(resource.contentType);
       res.set('Cache-Control', 'private, max-age=300');
       res.set('X-ManatOS-Image-Variant', resource.actualVariant);
       res.send(resource.bytes);
     } catch (error) {
-      if (error instanceof UiSysBOResourceFailure)
-        fail(res, error.status, 'RESOURCE_UNAVAILABLE', error.message);
-      else fail(res, 503, 'RESOURCE_UNAVAILABLE', 'Picture resource unavailable.');
+      const failure = uiPictureResourceFailure(error);
+      if (failure.retryAfterSeconds) res.set('Retry-After', String(failure.retryAfterSeconds));
+      fail(res, failure.status, failure.code, failure.message);
     }
   });
 
@@ -346,10 +588,10 @@ export function createEjs1AuthRouter(
     res.set('Cache-Control', 'private, max-age=300');
     try {
       const cookie = cookieValue(req);
-      const restored = await workflows.restore(cookie);
+      const restored = await workflows.restorePictureSession(cookie);
       const session = cookie ? workflows.sessions.read(cookie) : null;
       if (restored.status !== 'authenticated' || !session?.apiAccessToken) {
-        fail(res, 401, 'SESSION_EXPIRED', 'Please sign in again.');
+        fail(res, 401, 'SESSION_EXPIRED', 'Please sign in again.', 'rejected-before-dispatch');
         return;
       }
       const resource = await requestAuthenticatedSysBOPictureItem(
@@ -359,80 +601,219 @@ export function createEjs1AuthRouter(
         String(req.params.recordId),
         String(req.params.field),
         String(req.params.pictureId),
+        imageResourcePlatform(req.get('x-manatos-platform-id'), req.query.platformId),
       );
       res.type(resource.contentType);
       res.send(resource.bytes);
     } catch (error) {
-      if (error instanceof UiSysBOResourceFailure)
-        fail(res, error.status, 'RESOURCE_UNAVAILABLE', error.message);
-      else fail(res, 503, 'RESOURCE_UNAVAILABLE', 'Picture resource unavailable.');
+      const failure = uiPictureResourceFailure(error);
+      if (failure.retryAfterSeconds) res.set('Retry-After', String(failure.retryAfterSeconds));
+      fail(res, failure.status, failure.code, failure.message);
     }
   });
 
   /** Authenticated Entry creation uses the same session, CSRF and API policy as other commands. */
   router.get('/resources/entry-draft/:entityKey', async (req, res) => {
     res.set('Cache-Control', 'no-store');
-    const observe = createUiSurfaceResponseTrace((name, value) => res.setHeader(name, value));
+    const observe = createUiSurfaceResponseTrace(res.locals);
     try {
       const cookie = cookieValue(req);
-      const restored = await workflows.restore(cookie);
+      const restored = await workflows.restore(cookie, true);
       const session = cookie ? workflows.sessions.read(cookie) : null;
       if (restored.status !== 'authenticated' || !session?.apiAccessToken) {
-        fail(res, 401, 'SESSION_EXPIRED', 'Please sign in again.');
+        fail(res, 401, 'SESSION_EXPIRED', 'Please sign in again.', 'rejected-before-dispatch');
         return;
       }
+      observe.diagnosticsAllowed = restored.user.role === 'Admin';
+      if (!resourceOwnerMatches(req, res, session.userId)) return;
       const data = await requestAuthenticatedSysBOEntryDraft(
         config.apiBaseUrl,
         session.apiAccessToken,
         String(req.params.entityKey),
         observe,
+        req.get('x-manatos-platform-id') || undefined,
       );
-      res.json({ success: true, data });
+      res.json(uiSurfaceResponseEnvelope(res.locals, { success: true, data }));
     } catch (error) {
       if (error instanceof UiSysBOResourceFailure)
-        fail(res, error.status, 'RESOURCE_UNAVAILABLE', error.message);
+        fail(
+          res,
+          error.status,
+          error.code === 'API_UNAVAILABLE' ? error.code : 'RESOURCE_UNAVAILABLE',
+          error.message,
+        );
       else if (error instanceof AuthApiFailure)
         fail(res, error.status >= 500 ? 503 : error.status, error.code, error.userMessage);
       else fail(res, 503, 'RESOURCE_UNAVAILABLE', 'Draft unavailable.');
     }
   });
+  router.post('/resources/entry-save/:entityKey', parseSaveJson, async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    if (!checkOrigin(req)) {
+      fail(
+        res,
+        403,
+        'ORIGIN_REQUIRED',
+        'Request origin is not allowed.',
+        'rejected-before-dispatch',
+      );
+      return;
+    }
+    const cookie = cookieValue(req);
+    const session = cookie ? workflows.sessions.read(cookie) : null;
+    if (!session) {
+      fail(res, 401, 'SESSION_EXPIRED', 'Please sign in again.', 'rejected-before-dispatch');
+      return;
+    }
+    if (!sameToken(req.get('x-manatos-csrf') ?? '', session.csrfToken)) {
+      fail(
+        res,
+        403,
+        'CSRF_INVALID',
+        'Your session has changed. Please retry.',
+        'rejected-before-dispatch',
+      );
+      return;
+    }
+    const observe = createUiSurfaceResponseTrace(res.locals);
+    try {
+      const restored = await workflows.restore(cookie, true);
+      const active = cookie ? workflows.sessions.read(cookie) : null;
+      if (restored.status !== 'authenticated' || !active?.apiAccessToken) {
+        fail(res, 401, 'SESSION_EXPIRED', 'Please sign in again.', 'rejected-before-dispatch');
+        return;
+      }
+      observe.diagnosticsAllowed = restored.user.role === 'Admin';
+      if (!resourceOwnerMatches(req, res, active.userId, 'SAVE_OWNER_CHANGED')) return;
+      const data = await requestAuthenticatedSysBOEntrySave(
+        config.apiBaseUrl,
+        active.apiAccessToken,
+        String(req.params.entityKey),
+        req.body,
+        observe,
+        req.get('x-manatos-platform-id') || undefined,
+        createProtectedRecordSavingAuthority(credentialTests, active.id, config.internalApiKey),
+        emailOriginFor(req) ?? '',
+      );
+      res.json(uiSurfaceResponseEnvelope(res.locals, { success: true, data }));
+    } catch (error) {
+      if (error instanceof UiSysBOResourceFailure)
+        fail(
+          res,
+          error.status,
+          error.code ?? 'SAVE_FAILED',
+          error.message,
+          error.execution,
+          error.deletionConfirmation,
+        );
+      else if (error instanceof AuthApiFailure)
+        fail(
+          res,
+          error.status >= 500 ? 503 : error.status,
+          error.code,
+          error.userMessage,
+          'rejected-before-dispatch',
+        );
+      else
+        fail(
+          res,
+          503,
+          'SAVE_FAILED',
+          'Save outcome uncertain. Check the server record before retrying.',
+        );
+    }
+  });
+
+  /** Generic Entry command/Delete resource, using the existing authenticated host boundary. */
   router.post(
-    '/resources/entry-draft/:entityKey',
-    express.json({ limit: '64kb', strict: true }),
+    '/resources/entry-action/:entityKey/:recordId',
+    express.json({ limit: '4kb', strict: true }),
     async (req, res) => {
       res.set('Cache-Control', 'no-store');
       if (!checkOrigin(req)) {
-        fail(res, 403, 'ORIGIN_REQUIRED', 'Request origin is not allowed.');
+        fail(
+          res,
+          403,
+          'ORIGIN_REQUIRED',
+          'Request origin is not allowed.',
+          'rejected-before-dispatch',
+        );
         return;
       }
       const cookie = cookieValue(req);
       const session = cookie ? workflows.sessions.read(cookie) : null;
-      if (!session || !sameToken(req.get('x-manatos-csrf') ?? '', session.csrfToken)) {
-        fail(res, 403, 'CSRF_INVALID', 'Your session has changed. Please retry.');
+      if (!session) {
+        fail(res, 401, 'SESSION_EXPIRED', 'Please sign in again.', 'rejected-before-dispatch');
         return;
       }
-      const observe = createUiSurfaceResponseTrace((name, value) => res.setHeader(name, value));
+      if (!sameToken(req.get('x-manatos-csrf') ?? '', session.csrfToken)) {
+        fail(
+          res,
+          403,
+          'CSRF_INVALID',
+          'Your session has changed. Please retry.',
+          'rejected-before-dispatch',
+        );
+        return;
+      }
+      const observe = createUiSurfaceResponseTrace(res.locals);
       try {
-        const restored = await workflows.restore(cookie);
+        const restored = await workflows.restore(cookie, true);
         const active = cookie ? workflows.sessions.read(cookie) : null;
-        if (restored.status !== 'authenticated' || !active?.apiAccessToken) {
-          fail(res, 401, 'SESSION_EXPIRED', 'Please sign in again.');
+        if (
+          restored.status !== 'authenticated' ||
+          !active?.apiAccessToken ||
+          active.id !== session.id
+        ) {
+          fail(res, 401, 'SESSION_EXPIRED', 'Please sign in again.', 'rejected-before-dispatch');
           return;
         }
-        const data = await requestAuthenticatedSysBOEntryCreate(
+        observe.diagnosticsAllowed = restored.user.role === 'Admin';
+        if (!active.userId || !req.get('x-manatos-expected-user-id')) {
+          fail(
+            res,
+            403,
+            'ENTRY_OWNER_CHANGED',
+            'Entry action owner is required.',
+            'rejected-before-dispatch',
+          );
+          return;
+        }
+        if (!resourceOwnerMatches(req, res, active.userId)) return;
+        const data = await requestAuthenticatedSysBOEntryAction(
           config.apiBaseUrl,
           active.apiAccessToken,
           String(req.params.entityKey),
-          req.body?.record,
+          String(req.params.recordId),
+          req.body,
+          {
+            userId: active.userId,
+            role: restored.user.role,
+            allowAdminEmailVerification: config.allowAdminEmailVerification !== false,
+            isCurrent: () => !!cookie && workflows.sessions.read(cookie)?.id === active.id,
+          },
           observe,
+          req.get('x-manatos-platform-id') || undefined,
         );
-        res.status(201).json({ success: true, data });
+        res.json(uiSurfaceResponseEnvelope(res.locals, { success: true, data }));
       } catch (error) {
         if (error instanceof UiSysBOResourceFailure)
-          fail(res, error.status, 'CREATE_FAILED', error.message);
+          fail(
+            res,
+            error.status,
+            error.code ?? 'ENTRY_ACTION_FAILED',
+            error.message,
+            error.execution,
+          );
         else if (error instanceof AuthApiFailure)
-          fail(res, error.status >= 500 ? 503 : error.status, error.code, error.userMessage);
-        else fail(res, 503, 'CREATE_FAILED', 'Create request unavailable.');
+          fail(
+            res,
+            error.status >= 500 ? 503 : error.status,
+            error.code,
+            error.userMessage,
+            'rejected-before-dispatch',
+          );
+        else fail(res, 503, 'ENTRY_ACTION_FAILED', 'Entry action outcome unavailable.', 'unknown');
       }
     },
   );
@@ -453,21 +834,24 @@ export function createEjs1AuthRouter(
         fail(res, 403, 'CSRF_INVALID', 'Your session has changed. Please retry.');
         return;
       }
-      const observe = createUiSurfaceResponseTrace((name, value) => res.setHeader(name, value));
+      const observe = createUiSurfaceResponseTrace(res.locals);
       try {
-        const restored = await workflows.restore(cookie);
+        const restored = await workflows.restore(cookie, true);
         const active = cookie ? workflows.sessions.read(cookie) : null;
         if (restored.status !== 'authenticated' || !active?.apiAccessToken) {
-          fail(res, 401, 'SESSION_EXPIRED', 'Please sign in again.');
+          fail(res, 401, 'SESSION_EXPIRED', 'Please sign in again.', 'rejected-before-dispatch');
           return;
         }
+        observe.diagnosticsAllowed = restored.user.role === 'Admin';
+        if (!resourceOwnerMatches(req, res, active.userId)) return;
         const data = await requestAuthenticatedSysBOReferenceChoice(
           config.apiBaseUrl,
           active.apiAccessToken,
           req.body,
           observe,
+          req.get('x-manatos-platform-id') || undefined,
         );
-        res.json({ success: true, data });
+        res.json(uiSurfaceResponseEnvelope(res.locals, { success: true, data }));
       } catch (error) {
         if (error instanceof UiSysBOResourceFailure)
           fail(res, error.status, 'REFERENCE_UNAVAILABLE', error.message);
@@ -478,29 +862,80 @@ export function createEjs1AuthRouter(
     },
   );
 
+  /** Authenticated continuation for one metadata-declared related collection. */
+  router.get('/resources/related/:entityKey/:recordId/:collectionKey', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const observe = createUiSurfaceResponseTrace(res.locals);
+    try {
+      const cookie = cookieValue(req);
+      const restored = await workflows.restore(cookie, true);
+      const session = cookie ? workflows.sessions.read(cookie) : null;
+      if (restored.status !== 'authenticated' || !session?.apiAccessToken) {
+        fail(res, 401, 'SESSION_EXPIRED', 'Please sign in again.', 'rejected-before-dispatch');
+        return;
+      }
+      observe.diagnosticsAllowed = restored.user.role === 'Admin';
+      if (!resourceOwnerMatches(req, res, session.userId)) return;
+      const data = await requestAuthenticatedRelatedCollection(
+        config.apiBaseUrl,
+        session.apiAccessToken,
+        String(req.params.entityKey),
+        String(req.params.recordId),
+        String(req.params.collectionKey),
+        observe,
+        req.get('x-manatos-platform-id') || undefined,
+      );
+      res.json(uiSurfaceResponseEnvelope(res.locals, { success: true, data }));
+    } catch (error) {
+      if (error instanceof UiSysBOResourceFailure)
+        fail(
+          res,
+          error.status,
+          error.code === 'API_UNAVAILABLE' ? error.code : 'RESOURCE_UNAVAILABLE',
+          error.message,
+        );
+      else if (error instanceof AuthApiFailure)
+        fail(res, error.status >= 500 ? 503 : error.status, error.code, error.userMessage);
+      else fail(res, 503, 'RESOURCE_UNAVAILABLE', 'Related collection unavailable.');
+    }
+  });
+
   /** Entry uses the same secure, authenticated UI host resource boundary as List. */
   router.get('/resources/entry/:entityKey/:recordId', async (req, res) => {
     res.set('Cache-Control', 'no-store');
-    const observe = createUiSurfaceResponseTrace((name, value) => res.setHeader(name, value));
+    const observe = createUiSurfaceResponseTrace(res.locals);
     try {
       const cookie = cookieValue(req);
-      const restored = await workflows.restore(cookie);
+      const restored = await workflows.restore(cookie, true);
       const session = cookie ? workflows.sessions.read(cookie) : null;
       if (restored.status !== 'authenticated' || !session?.apiAccessToken) {
-        fail(res, 401, 'SESSION_EXPIRED', 'Please sign in again.');
+        fail(res, 401, 'SESSION_EXPIRED', 'Please sign in again.', 'rejected-before-dispatch');
         return;
       }
+      observe.diagnosticsAllowed = restored.user.role === 'Admin';
+      if (!resourceOwnerMatches(req, res, session.userId)) return;
       const data = await requestAuthenticatedSysBOEntry(
         config.apiBaseUrl,
         session.apiAccessToken,
         String(req.params.entityKey),
         String(req.params.recordId),
         observe,
+        typeof req.query.includeRelated === 'string' && req.query.includeRelated
+          ? req.query.includeRelated === 'all'
+            ? 'all'
+            : req.query.includeRelated.split(',').filter(Boolean)
+          : undefined,
+        req.get('x-manatos-platform-id') || undefined,
       );
-      res.json({ success: true, data });
+      res.json(uiSurfaceResponseEnvelope(res.locals, { success: true, data }));
     } catch (error) {
       if (error instanceof UiSysBOResourceFailure)
-        fail(res, error.status, 'RESOURCE_UNAVAILABLE', error.message);
+        fail(
+          res,
+          error.status,
+          error.code === 'API_UNAVAILABLE' ? error.code : 'RESOURCE_UNAVAILABLE',
+          error.message,
+        );
       else if (error instanceof AuthApiFailure)
         fail(res, error.status >= 500 ? 503 : error.status, error.code, error.userMessage);
       else fail(res, 503, 'RESOURCE_UNAVAILABLE', 'Entry resource unavailable.');
@@ -523,24 +958,31 @@ export function createEjs1AuthRouter(
         fail(res, 403, 'CSRF_INVALID', 'Your session has changed. Please retry.');
         return;
       }
-      const observe = createUiSurfaceResponseTrace((name, value) => res.setHeader(name, value));
+      const observe = createUiSurfaceResponseTrace(res.locals);
       try {
-        const restored = await workflows.restore(cookie);
+        const restored = await workflows.restore(cookie, true);
         const active = cookie ? workflows.sessions.read(cookie) : null;
         if (restored.status !== 'authenticated' || !active?.apiAccessToken) {
-          fail(res, 401, 'SESSION_EXPIRED', 'Please sign in again.');
+          fail(res, 401, 'SESSION_EXPIRED', 'Please sign in again.', 'rejected-before-dispatch');
           return;
         }
+        observe.diagnosticsAllowed = restored.user.role === 'Admin';
         const data = await requestAuthenticatedExpressionFunction(
           config.apiBaseUrl,
           active.apiAccessToken,
           req.body,
           observe,
+          req.get('x-manatos-platform-id') || undefined,
         );
-        res.json({ success: true, data });
+        res.json(uiSurfaceResponseEnvelope(res.locals, { success: true, data }));
       } catch (error) {
         if (error instanceof UiSysBOResourceFailure)
-          fail(res, error.status, 'RESOURCE_UNAVAILABLE', error.message);
+          fail(
+            res,
+            error.status,
+            error.code === 'API_UNAVAILABLE' ? error.code : 'RESOURCE_UNAVAILABLE',
+            error.message,
+          );
         else if (error instanceof AuthApiFailure)
           fail(res, error.status >= 500 ? 503 : error.status, error.code, error.userMessage);
         else fail(res, 503, 'RESOURCE_UNAVAILABLE', 'Expression capability unavailable.');
@@ -554,26 +996,34 @@ export function createEjs1AuthRouter(
     express.json({ limit: '24kb', strict: true }),
     async (req, res) => {
       res.set('Cache-Control', 'no-store');
-      const observe = createUiSurfaceResponseTrace((name, value) => res.setHeader(name, value));
+      const observe = createUiSurfaceResponseTrace(res.locals);
 
       try {
         const cookie = cookieValue(req);
-        const restored = await workflows.restore(cookie);
+        const restored = await workflows.restore(cookie, true);
         const session = cookie ? workflows.sessions.read(cookie) : null;
         if (restored.status !== 'authenticated' || !session?.apiAccessToken) {
-          fail(res, 401, 'SESSION_EXPIRED', 'Please sign in again.');
+          fail(res, 401, 'SESSION_EXPIRED', 'Please sign in again.', 'rejected-before-dispatch');
           return;
         }
+        observe.diagnosticsAllowed = restored.user.role === 'Admin';
+        if (!resourceOwnerMatches(req, res, session.userId)) return;
         const data = await requestAuthenticatedSysBOReferences(
           config.apiBaseUrl,
           session.apiAccessToken,
           req.body,
           observe,
+          req.get('x-manatos-platform-id') || undefined,
         );
-        res.json({ success: true, data });
+        res.json(uiSurfaceResponseEnvelope(res.locals, { success: true, data }));
       } catch (error) {
         if (error instanceof UiSysBOResourceFailure)
-          fail(res, error.status, 'RESOURCE_UNAVAILABLE', error.message);
+          fail(
+            res,
+            error.status,
+            error.code === 'API_UNAVAILABLE' ? error.code : 'RESOURCE_UNAVAILABLE',
+            error.message,
+          );
         else if (error instanceof AuthApiFailure)
           fail(res, error.status >= 500 ? 503 : error.status, error.code, error.userMessage);
         else fail(res, 503, 'RESOURCE_UNAVAILABLE', 'Related records unavailable.');
@@ -585,31 +1035,27 @@ export function createEjs1AuthRouter(
   router.get('/photo', async (req, res) => {
     try {
       const cookie = cookieValue(req);
+      const restored = await workflows.restorePictureSession(cookie);
       const session = cookie ? workflows.sessions.read(cookie) : null;
-      if (!session?.apiAccessToken) {
+      if (restored.status !== 'authenticated' || !session?.apiAccessToken) {
         res.sendStatus(401);
         return;
       }
-
-      const user = await api.currentUser(session.apiAccessToken);
-      if (user.id !== session.userId) {
-        res.sendStatus(401);
-        return;
-      }
-      if (!user['photo']) {
-        res.sendStatus(404);
-        return;
-      }
-
-      const picture = await api.userPhoto(session.apiAccessToken, user.id);
+      const picture = await api.userPhoto(
+        session.apiAccessToken,
+        restored.user.id,
+        imageResourcePlatform(req.get('x-manatos-platform-id'), req.query.platformId),
+      );
       if (!picture) {
         res.sendStatus(404);
         return;
       }
       res.set('Cache-Control', 'private, no-store');
       res.type(picture.contentType).send(picture.bytes);
-    } catch {
-      res.sendStatus(503);
+    } catch (error) {
+      const failure = uiPictureResourceFailure(error);
+      if (failure.retryAfterSeconds) res.set('Retry-After', String(failure.retryAfterSeconds));
+      res.sendStatus(failure.status);
     }
   });
 
@@ -758,8 +1204,14 @@ export function createEjs1AuthRouter(
         fail(res, 400, 'INVALID_REGISTRATION', 'Check the registration fields and try again.');
         return;
       }
-      if (!config.publicBaseUrl) {
-        fail(res, 503, 'REGISTRATION_UNAVAILABLE', 'Email verification is not configured.');
+      const emailOrigin = emailOriginFor(req);
+      if (!emailOrigin || !config.internalApiKey) {
+        fail(
+          res,
+          503,
+          'REGISTRATION_NOT_CONFIGURED',
+          'Email registration is not configured. Contact your ManatOS administrator.',
+        );
         return;
       }
       const decision = loginLimits.record(
@@ -772,12 +1224,15 @@ export function createEjs1AuthRouter(
       }
       try {
         const user = await api.registerGuest(name, email, password, clientIp(req));
-        const token = verificationTokens.issue(user.id, 'verify-email');
         let emailSent = true;
         try {
+          if (typeof user.email !== 'string' || !user.email)
+            throw new Error('Missing registered email.');
+          const token = verificationTokens.issue(user.id, 'verify-email', user.email);
           await api.sendRegistrationEmail(
             user.id,
-            config.publicBaseUrl + '/_manatos/auth/verify-email?token=' + encodeURIComponent(token),
+            emailOrigin + '/_manatos/auth/verify-email?token=' + encodeURIComponent(token),
+            user.email,
           );
         } catch {
           // Account creation succeeded: never encourage duplicate creation on SMTP failure.
@@ -799,7 +1254,7 @@ export function createEjs1AuthRouter(
   router.get('/verify-email', async (req, res) => {
     res.set('Referrer-Policy', 'no-referrer');
     const token = typeof req.query.token === 'string' ? req.query.token : '';
-    const verified = verificationTokens.consume(token, 'verify-email');
+    const verified = verificationTokens.reserve(token, 'verify-email');
     if (verified.status === 'already-verified') {
       res.redirect(303, '/?emailVerified=already');
       return;
@@ -808,10 +1263,17 @@ export function createEjs1AuthRouter(
       res.redirect(303, '/?emailVerified=invalid');
       return;
     }
+    let committed = false;
     try {
-      await api.markEmailVerified(verified.userId);
+      if (!verified.email) throw new Error('Missing verification address.');
+      const account = await api.markEmailVerified(verified.userId, verified.email);
+      verified.finish(true);
+      committed = true;
+      if (account.id !== verified.userId || account.email !== verified.email)
+        throw new Error('Verification identity mismatch.');
       const login = await api.trustedSession(verified.userId);
-      if (login.user.id !== verified.userId) throw new Error('Account identity mismatch.');
+      if (login.user.id !== verified.userId || login.user.email !== verified.email)
+        throw new Error('Account identity mismatch.');
       const issued = workflows.establishExternal(cookieValue(req), login);
       res.cookie(COOKIE, issued.cookieValue, {
         ...cookieSettings,
@@ -819,9 +1281,19 @@ export function createEjs1AuthRouter(
       });
       clearLegacyCookie(res);
       res.redirect(303, '/?emailVerified=success');
-    } catch {
-      // A consumed verification token must never authenticate a second identity.
-      res.redirect(303, '/?emailVerified=failed');
+    } catch (error) {
+      // A stale delivery address is a definitive rejection. Transient errors
+      // release the reservation. A session failure cannot undo verification.
+      const invalid = error instanceof AuthApiFailure && error.code === 'INVALID_CREDENTIALS';
+      verified.finish(invalid);
+      res.redirect(
+        303,
+        committed
+          ? '/?emailVerified=already'
+          : invalid
+            ? '/?emailVerified=invalid'
+            : '/?emailVerified=failed',
+      );
     }
   });
 
@@ -832,8 +1304,18 @@ export function createEjs1AuthRouter(
     express.json({ limit: '8kb', strict: true }),
     async (req, res) => {
       const identity = typeof req.body?.identity === 'string' ? req.body.identity.trim() : '';
-      if (!identity || identity.length > 320 || !config.publicBaseUrl) {
+      if (!identity || identity.length > 320) {
         fail(res, 400, 'INVALID_RECOVERY_REQUEST', 'Enter your email address or user name.');
+        return;
+      }
+      const emailOrigin = emailOriginFor(req);
+      if (!emailOrigin || !config.internalApiKey) {
+        fail(
+          res,
+          503,
+          'RECOVERY_NOT_CONFIGURED',
+          'Password recovery is not configured. Contact your ManatOS administrator.',
+        );
         return;
       }
       const decision = loginLimits.record(
@@ -844,11 +1326,25 @@ export function createEjs1AuthRouter(
         rejectLimit(res, decision);
         return;
       }
-      // Hide account existence and SMTP delivery details from the browser.
+      // The API deliberately hides account existence and per-account delivery results.
+      // Host authentication and transport failures are independent of account existence.
       try {
-        await api.requestPasswordRecovery(identity, config.publicBaseUrl);
-      } catch {
-        /* neutral */
+        await api.requestPasswordRecovery(identity, emailOrigin);
+      } catch (error) {
+        if (error instanceof AuthApiFailure && (error.status === 401 || error.status === 403)) {
+          fail(
+            res,
+            503,
+            'RECOVERY_NOT_CONFIGURED',
+            'Password recovery is not configured. Contact your ManatOS administrator.',
+          );
+        } else if (error instanceof AuthApiFailure && error.status === 429) {
+          if (error.retryAfterSeconds) res.set('Retry-After', String(error.retryAfterSeconds));
+          fail(res, 429, error.code, error.userMessage);
+        } else {
+          fail(res, 503, 'RECOVERY_UNAVAILABLE', 'Recovery service is unavailable.');
+        }
+        return;
       }
       res.json({ success: true, data: { requested: true } });
     },
@@ -859,6 +1355,7 @@ export function createEjs1AuthRouter(
     requireCsrf,
     express.json({ limit: '8kb', strict: true }),
     async (req, res) => {
+      res.set('Cache-Control', 'no-store');
       try {
         const token = typeof req.body?.token === 'string' ? req.body.token : '';
         const result = await api.inspectPasswordRecovery(token);
@@ -915,7 +1412,7 @@ export function createEjs1AuthRouter(
       const cookie = cookieValue(req);
       const session = cookie ? workflows.sessions.read(cookie) : null;
       if (!cookie || !session?.apiAccessToken) {
-        fail(res, 401, 'SESSION_EXPIRED', 'Please sign in again.');
+        fail(res, 401, 'SESSION_EXPIRED', 'Please sign in again.', 'rejected-before-dispatch');
         return;
       }
       const decision = loginLimits.record(
@@ -927,15 +1424,15 @@ export function createEjs1AuthRouter(
         return;
       }
       try {
-        const restored = await workflows.restore(cookie);
+        const restored = await workflows.restore(cookie, true);
         if (restored.status !== 'authenticated') {
-          fail(res, 401, 'SESSION_EXPIRED', 'Please sign in again.');
+          fail(res, 401, 'SESSION_EXPIRED', 'Please sign in again.', 'rejected-before-dispatch');
           return;
         }
         // Restoration may refresh the server-side session; use its current token.
         const activeSession = workflows.sessions.read(cookie);
         if (!activeSession?.apiAccessToken) {
-          fail(res, 401, 'SESSION_EXPIRED', 'Please sign in again.');
+          fail(res, 401, 'SESSION_EXPIRED', 'Please sign in again.', 'rejected-before-dispatch');
           return;
         }
         await api.changePassword(activeSession.apiAccessToken, currentPassword, newPassword);
@@ -953,11 +1450,13 @@ export function createEjs1AuthRouter(
   );
 
   router.post('/signout', requireCsrf, async (req, res) => {
-    // The workflow revokes the UI session first, regardless of remote API
-    // logout availability. Clear the cookie even if an unexpected error occurs.
+    // Revoke transient credential-test secrets along with the owning UI session.
+    const cookie = cookieValue(req);
+    const sessionId = cookie ? workflows.sessions.read(cookie)?.id : null;
     try {
-      await workflows.signOut(cookieValue(req));
+      await workflows.signOut(cookie);
     } finally {
+      if (sessionId) credentialTests.revokeSession(sessionId);
       clear(res);
       clearLegacyCookie(res);
     }

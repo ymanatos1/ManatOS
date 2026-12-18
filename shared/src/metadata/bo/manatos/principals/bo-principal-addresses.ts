@@ -16,7 +16,30 @@ export const sysBOPrincipalAddressesMetadata: SysBOMetadata<SysPrincipalAddress>
       fields: ['principalId'],
       references: { objectKey: 'sys-principals', fields: ['id'] },
       cardinality: 'many-to-one',
-      policies: { delete: { action: 'cascade', confirmation: 'silent' } },
+      policies: {
+        delete: { action: 'cascade', confirmation: 'silent' },
+        collectionWrite: {
+          kind: 'junction',
+          targetRelationship: 'address',
+          linkKeyField: 'name',
+          authority: 'owner',
+          resolveOrCreate: {
+            inputFields: [
+              'recipientOrAttention',
+              'organization',
+              'addressLine1',
+              'addressLine2',
+              'addressLine3',
+              'poBox',
+              'postalCode',
+              'city',
+              'stateOrProvince',
+              'country',
+            ],
+            keyField: 'name',
+          },
+        },
+      },
     },
     address: {
       fields: ['addressId'],

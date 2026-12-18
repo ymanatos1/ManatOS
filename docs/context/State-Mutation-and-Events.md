@@ -10,7 +10,7 @@ Reactive behavior depends on **semantic changes to owned runtime state**, not me
                        │
                  CTX mutation
                        │
-                revision + paths
+                revision + paths + originPath
                        │
           ┌────────────┴──────────────┐
           ▼                           ▼
@@ -25,7 +25,7 @@ The CTX tree is not a database; it is not a second authorization service; it is 
 
 ## 2. Structural mutation contract
 
-`ContextTreeRuntime` exposes `get`, `set`, `setMembers`, `add`, `delete`, `subscribe`, semantic-kind registration and statistics. `ContextTreeMutation` includes `revision`, `kind`, `path` and `paths` (all directly affected members of an atomic mutation). `setMembers` can publish coordinated `state`/`data` changes as one revision.
+`ContextTreeRuntime` exposes `get`, `set`, `setMembers`, `add`, `delete`, `subscribe`, semantic-kind registration and statistics. `ContextTreeMutation` includes `revision`, `kind`, `path`, `paths` (the directly affected members of an atomic mutation), and `originPath` (the immutable full canonical CTX pathname of the variable that initiated the current cascade). `setMembers` can publish coordinated `state`/`data` changes as one revision. An independent atomic multi-member mutation has no single origin (`originPath: null`); each changed path becomes the source of its own reactive cascade. Every derived publication retains the original source path through synchronous and asynchronous delivery.
 
 Subscription options include a path filter, recursive descendant observation, an identifying label and optional asynchronous delivery. The default is synchronous delivery; `async: true` uses a microtask. Subscribers must tolerate registration and disposal over time and must not assume that unrelated consumers observe mutations in a browser event order.
 
@@ -47,7 +47,7 @@ The established EJS0 implementation uses a different browser-runtime field-node 
 
 ## 4. Reactive expression dependencies
 
-`shared.UI/src/runtime/reactivity.ts` compiles expression source and walks the AST for variable dependencies. Paths with explicit `#data`, `#state`, `#layout`, `#control` and `#level` selectors can be mapped to the owning surface. Dynamic paths and ambiguous lexical roots conservatively subscribe at broader scope so that a dependency is not silently ignored.
+`shared.UI/src/runtime/reactivity.ts` compiles expression source and walks the AST for variable dependencies. Paths with explicit `#data`, `#state`, `#layout`, `#control` and `#level` selectors can be mapped to the owning surface. Resolvable dynamic paths observe their closest statically known CTX parent (and selector dependencies). An unresolved lexical variable is a diagnostic error that fails the affected expression safely; it must never turn into an implicit whole-CTX dependency.
 
 ```text
 #data.current.quantity ──────┐
@@ -55,7 +55,7 @@ The established EJS0 implementation uses a different browser-runtime field-node 
 #data.current.unitPrice ─────┘
 ```
 
-Subscription filters and mutation paths determine invalidation, not whether a specific text box fired `change` or `blur`. Calculations must be evaluated in the correct owning scope, and a failed expression must be reported through its appropriate diagnostic boundary rather than implicitly committing an undefined value.
+**Settled ManatOS engineering decision:** when variable A changes, the resulting cascade carries the same full CTX pathname of A through B and C. Before computing an output with that same path A, skip the output and end the cyclic branch (A → B → C → A). No derived change reroots the cascade and no numeric execution cutoff substitutes for this decision. Subscription filters and mutation paths determine invalidation, not whether a specific text box fired `change` or `blur`. Calculations must be evaluated in the correct owning scope, and a failed expression must be reported through its appropriate diagnostic boundary rather than implicitly committing an undefined value.
 
 ## 5. Lifecycle safety
 

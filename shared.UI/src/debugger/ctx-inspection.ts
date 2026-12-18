@@ -1,35 +1,279 @@
-import { UI_LAYOUT_NODE_PROPERTIES } from '../runtime/layout/node.js';
+import { uiInvocationEntityKey } from '../runtime/surface/invocation.js';
+import {
+  isNativeUiLayoutKind,
+  readUiSemanticLayoutNodeProperties,
+} from '../runtime/layout/node.js';
+import type { Ctx2, Ctx2Node, Ctx2SubscriptionType, CtxChange } from '@manatos/shared/context2';
 
 import {
   appendContextPathMember,
   contextCollectionMemberKey,
   tokenizeContextPath,
-  type ContextTreeRuntime,
-  type ContextTreeSubscriptionInfo,
-} from '@manatos/shared';
+} from '@manatos/shared/modern';
 
-export type CtxNodeType =
-  | 'null'
-  | 'undefined'
-  | 'array'
-  | 'object'
-  | 'string'
-  | 'number'
-  | 'boolean'
-  | 'bigint'
-  | 'function'
-  | 'symbol';
+/** Neutral read-only facts used by CTX2 and detached snapshots. */
+export interface CtxViewerNodeDescription {
+  readonly path: string;
+  readonly kind: string;
+  readonly type: string;
+  readonly javascriptType: string;
+  readonly childCount: number;
+  readonly calculated: boolean;
+  readonly pointer: boolean;
+  readonly badge?: string;
+}
+export interface CtxViewerStatistics {
+  readonly nodes: number;
+  readonly bytes: number;
+}
+export interface CtxViewerMutation {
+  readonly revision: number;
+  readonly kind: 'set-root-members' | 'set' | 'add' | 'delete';
+  readonly path: string;
+  readonly paths: readonly string[];
+  readonly originPath: string | null;
+}
+export interface CtxViewerSubscriptionInfo {
+  readonly id: number;
+  readonly label: string;
+  readonly path: string | null;
+  readonly recursive: boolean;
+}
+export interface CtxViewerSubscriptionOptions {
+  readonly path?: string;
+  readonly recursive?: boolean;
+  readonly label?: string;
+  readonly async?: boolean;
+}
+
+/** A node Type may be a BO-declared type (e.g. guid, enum.Status), not JS typeof. */
+export type CtxNodeType = string;
 
 /** Minimal read-only CTX source needed by reusable tree projections. */
 export interface CtxTreeSource {
   get(path: string): unknown;
-  describe(path: string): import('@manatos/shared').ContextTreeNodeDescription | null;
+  describe(path: string): CtxViewerNodeDescription | null;
+  /** Native CTX2 is read directly. No second tree, mutable mirror or registry. */
+  readonly ctx2?: Ctx2;
+  /** Detached API diagnostics: no live owner, registry, events or subscribers. */
+  readonly snapshot?: true;
+}
+
+/** Only the operations already consumed by the existing CTX viewer/CLI.
+ * The legacy ContextTreeRuntime conforms directly; CTX2 uses the native tree below.
+ */
+export interface CtxDebuggerContext extends CtxTreeSource {
+  readonly revision: number;
+  statistics(path?: string): CtxViewerStatistics;
+  subscribe(
+    listener: (mutation: CtxViewerMutation) => void,
+    options?: CtxViewerSubscriptionOptions,
+  ): () => void;
+}
+
+/** Native CTX2 events are projected ONLY into the existing viewer mutation shape.
+ * This is a read-only facade over the same native subscription registry, not a
+ * second context or event authority. The viewer already owns incremental DOM updates.
+ */
+export function createCtx2DebuggerContext(ctx2: Ctx2): CtxDebuggerContext {
+  const inspection = createCtx2TreeSource(ctx2);
+  return Object.freeze({
+    ...inspection,
+    get revision() {
+      return ctx2.getRevision();
+    },
+    // CTX2 statistics are global logical estimates; non-root panels hide them.
+    statistics(_path = 'ctx'): CtxViewerStatistics {
+      // This facade retains the public per-path parameter; CTX2 totals are global.
+      void _path;
+      return ctx2.statistics();
+    },
+    subscribe(
+      listener: (mutation: CtxViewerMutation) => void,
+      options: CtxViewerSubscriptionOptions = {},
+    ): () => void {
+      const observed = options.path ?? null;
+      const positional = observed !== null && /\[\d+\]/.test(observed);
+      const receive = (event: CtxChange): void => {
+        if (event.action === 'deleting') return; // Render only committed state.
+        // CTX2 decides which native events match; map their physical paths to
+        // this watch's current positional address for incremental UI updates.
+        // Without this mapping every ordinary `ctx.rows.A.x` value write would
+        // incorrectly force a structural redraw of `ctx.rows[0]`.
+        const physical = positional ? ctx2.getNode(observed!)?.getPath() : null;
+        const withinPhysical = (path: string): boolean =>
+          physical !== null &&
+          physical !== undefined &&
+          (path === physical || path.startsWith(`${physical}.`) || path.startsWith(`${physical}[`));
+        const displayPath = (path: string): string =>
+          withinPhysical(path) ? observed! + path.slice(physical!.length) : path;
+        const unmatchedPosition = positional && !event.paths.some(withinPhysical);
+        const paths = new Set(event.paths.map(displayPath));
+        if (event.structure) paths.add(displayPath(event.structure.path));
+        if (event.action === 'batch') {
+          for (const change of event.changes) {
+            if (change.structure) paths.add(displayPath(change.structure.path));
+            if (change.action === 'add') {
+              const parent = ctx2.getNode(change.path)?.getParent();
+              if (parent) paths.add(displayPath(parent.getPath()));
+            }
+          }
+        }
+        // A queued old-occupant event or an ordinal rebind may no longer map
+        // to today's physical node. Refresh the selected branch in that case.
+        if (unmatchedPosition) paths.add(observed!);
+        const kind: CtxViewerMutation['kind'] =
+          event.action === 'deleted'
+            ? 'delete'
+            : event.action === 'add'
+              ? 'add'
+              : event.action === 'batch'
+                ? 'set-root-members'
+                : 'set';
+        // A collapsed Surface/Flow row still displays its control badge.
+        // Refresh the owning row for changes to its canonical badge inputs.
+        const badgeOwners = new Set<string>();
+        for (const path of paths) {
+          const ownerPath =
+            /^(.*)\.control(?:\.(?:host|kind|entityKey|name|id|status)|\.invocation(?:\.entityName)?)?$/.exec(
+              path,
+            )?.[1];
+          if (ownerPath && isNativeBadgeOwner(ctx2.getNode(ownerPath))) badgeOwners.add(ownerPath);
+        }
+        // Deleted paths have removal semantics in the viewers; do not append
+        // a surviving owner to a delete event. Reconcile opened branches instead.
+        if (kind !== 'delete') for (const owner of badgeOwners) paths.add(owner);
+        const nativeStructure =
+          Boolean(event.structure) ||
+          event.action === 'structure' ||
+          (event.action === 'batch' &&
+            event.changes.some(
+              (change) => change.action === 'structure' || Boolean(change.structure),
+            )) ||
+          unmatchedPosition ||
+          (kind === 'delete' && badgeOwners.size > 0);
+        listener(
+          Object.freeze({
+            ...(nativeStructure ? { nativeStructure: true } : {}),
+            revision: event.revision,
+            kind,
+            path: event.path,
+            paths: Object.freeze([...paths]),
+            originPath: event.originPath,
+          }),
+        );
+      };
+      const nativeOptions = {
+        ...(options.label ? { label: options.label } : {}),
+        ...(options.async ? { async: true } : {}),
+      };
+      if (observed === null) return ctx2.subscribe(receive, nativeOptions);
+      // All five committed CTX2 event types use its ONE native registry. The
+      // same listener is deduplicated per native event; no manual path matcher.
+      const types: readonly Ctx2SubscriptionType[] = [
+        'change',
+        'add',
+        'deleted',
+        'structure',
+        'batch',
+      ];
+      const stops: Array<() => void> = [];
+      try {
+        for (const type of types)
+          stops.push(
+            ctx2.subscribe(observed, type, receive, {
+              ...nativeOptions,
+              includeDescendants: options.recursive !== false,
+            }),
+          );
+      } catch (error) {
+        for (const stop of stops) stop();
+        throw error;
+      }
+      return () => {
+        for (const stop of stops) stop();
+      };
+    },
+  });
+}
+
+/** Debugger-only reflection guard. Never change CTX2's stored value or metadata. */
+function safeNativeNodeType(node: Ctx2Node): string {
+  try {
+    return node.getType();
+  } catch {
+    return 'unavailable';
+  }
+}
+function safeNativeNodeJsType(node: Ctx2Node): string {
+  try {
+    return node.getJSType();
+  } catch {
+    return 'unavailable';
+  }
+}
+
+function isNativeBadgeOwner(node: Ctx2Node | null): boolean {
+  const kind = node?.getKind();
+  return kind === 'ui-level' || kind === 'flow-context' || kind === 'flow-step';
+}
+
+/** Control badges describe the actual native Surface or Flow, never arbitrary record data. */
+function nativeControlBadge(node: Ctx2Node): string | undefined {
+  if (!isNativeBadgeOwner(node)) return undefined;
+  const control = node.getChild('control');
+  const read = (key: string) => control?.getChild(key)?.getValue();
+  const host = read('host');
+  const kind = read('kind');
+  if (typeof host !== 'string' || typeof kind !== 'string') return undefined;
+  const entityKey = uiInvocationEntityKey(
+    control?.getChild('invocation')?.getChild('entityName')?.getValue(),
+  );
+  const subject =
+    [read('entityKey'), entityKey, read('name'), read('id'), kind].find(
+      (value): value is string => typeof value === 'string' && value.length > 0,
+    ) ?? kind;
+  if (host === 'flow') {
+    const status = read('status');
+    return [
+      kind === 'step' ? 'STEP' : 'FLOW',
+      subject.toUpperCase(),
+      ...(typeof status === 'string' ? [status.toUpperCase()] : []),
+    ].join(' · ');
+  }
+  return [host.toUpperCase(), kind.toUpperCase(), subject].join(' · ');
+}
+
+/** Existing viewer projections can inspect native nodes without projecting a raw tree. */
+export function createCtx2TreeSource(ctx2: Ctx2): CtxTreeSource {
+  return Object.freeze({
+    ctx2,
+    get(path: string): unknown {
+      return ctx2.getNode(path)?.getValue();
+    },
+    describe(path: string): CtxViewerNodeDescription | null {
+      const node = ctx2.getNode(path);
+      if (!node) return null;
+      const badge = nativeControlBadge(node);
+      return {
+        path: node.getPath(),
+        kind: node.getKind() ?? 'unspecified',
+        type: safeNativeNodeType(node),
+        javascriptType: safeNativeNodeJsType(node),
+        childCount: node.getChildren().length,
+        calculated: false,
+        pointer: false,
+        ...(badge ? { badge } : {}),
+      };
+    },
+  });
 }
 
 export interface CtxNodeProjection {
   readonly key: string;
   readonly path: string;
   readonly type: CtxNodeType;
+  readonly javascriptType: string;
   readonly value: unknown;
   readonly preview: string;
   readonly childCount: number;
@@ -55,13 +299,17 @@ export interface CtxNodePropertiesProjection {
   readonly main: readonly CtxPropertyRow[];
   readonly properties: readonly CtxPropertyRow[];
   readonly attributes: readonly CtxPropertyRow[];
-  readonly subscribers: readonly ContextTreeSubscriptionInfo[];
+  readonly subscribers: readonly CtxViewerSubscriptionInfo[];
   readonly subscriberRegistrations: readonly CtxSubscriberProjection[];
 }
 
 export type CtxSubscriberMatch = 'direct' | 'dependent' | 'global';
 
-export interface CtxSubscriberProjection extends ContextTreeSubscriptionInfo {
+export interface CtxSubscriberProjection extends CtxViewerSubscriptionInfo {
+  /** Native-only registration facts; absent on legacy CTX. */
+  readonly targetType?: 'node' | 'path';
+  readonly eventType?: string;
+  readonly async?: boolean;
   readonly match: CtxSubscriberMatch;
   readonly displayPath: string;
 }
@@ -80,6 +328,16 @@ export type CtxTreeVisitor = (
 ) => CtxTreeVisitDecision | void;
 
 const ROOT_ORDER = ['company', 'system', 'runtime', 'flow', 'enums', 'entities', 'user'];
+
+/** Stable viewer-only root presentation; never reorder physical CTX2 nodes. */
+function compareCtxRootNames(left: string, right: string): number {
+  const leftIndex = ROOT_ORDER.indexOf(left);
+  const rightIndex = ROOT_ORDER.indexOf(right);
+  if (leftIndex < 0 && rightIndex < 0) return 0;
+  if (leftIndex < 0) return 1;
+  if (rightIndex < 0) return -1;
+  return leftIndex - rightIndex;
+}
 /** Display paths prefer the nearest public alias; canonical paths remain unchanged. */
 export function formatCtxPath(path: string): string {
   if (path === 'ctx') return '$';
@@ -116,7 +374,15 @@ export function nearestExistingCtxPath(
   while (members.length >= minimumMembers.length) {
     let candidate = 'ctx';
     for (const member of members) candidate = appendContextPathMember(candidate, member);
-    if (candidate === 'ctx' || runtime.get(candidate) !== undefined) return candidate;
+    if (
+      candidate === 'ctx' ||
+      (runtime.ctx2
+        ? runtime.ctx2.getNode(candidate) !== null
+        : runtime.snapshot
+          ? runtime.describe(candidate) !== null
+          : runtime.get(candidate) !== undefined)
+    )
+      return candidate;
     members.pop();
   }
 
@@ -131,7 +397,11 @@ export function ctxCliRootPath(
 ): string {
   const resolved = nearestExistingCtxPath(runtime, selectedPath, minimumPath);
   const value = runtime.get(resolved);
-  if (resolved === minimumPath || (value !== null && typeof value === 'object')) return resolved;
+  if (runtime.ctx2) {
+    const node = runtime.ctx2.getNode(resolved);
+    if (resolved === minimumPath || (node && node.getChildren().length > 0)) return resolved;
+  } else if (resolved === minimumPath || (value !== null && typeof value === 'object'))
+    return resolved;
 
   const members = [...tokenizeContextPath(resolved)];
   const minimumMembers = tokenizeContextPath(minimumPath);
@@ -143,7 +413,7 @@ export function ctxCliRootPath(
   return parent;
 }
 
-function displayValue(value: unknown, maxLength = 160): string {
+export function displayValue(value: unknown, maxLength = 160): string {
   if (value === undefined) return 'undefined';
   if (value === null) return 'null';
   if (typeof value === 'string')
@@ -152,11 +422,15 @@ function displayValue(value: unknown, maxLength = 160): string {
     return String(value);
   if (typeof value === 'function') return '[Function]';
   if (typeof value === 'symbol') return String(value);
-  if (Array.isArray(value)) return `Array(${value.length})`;
-  return `{${Object.keys(value as Record<string, unknown>).length}}`;
+  try {
+    if (Array.isArray(value)) return `Array(${value.length})`;
+    return `{${Object.keys(value as Record<string, unknown>).length}}`;
+  } catch {
+    return '[Unavailable]';
+  }
 }
 
-function propertyValue(value: unknown): string {
+export function propertyValue(value: unknown): string {
   if (value === undefined) return 'undefined';
   if (value === null) return 'null';
   if (typeof value === 'string') return value;
@@ -171,14 +445,7 @@ function childPath(parentPath: string, key: string, value: unknown, index?: numb
 function orderedObjectEntries(path: string, value: Record<string, unknown>): [string, unknown][] {
   const entries = Object.entries(value);
   if (path !== 'ctx') return entries;
-  return entries.sort(([left], [right]) => {
-    const leftIndex = ROOT_ORDER.indexOf(left);
-    const rightIndex = ROOT_ORDER.indexOf(right);
-    if (leftIndex < 0 && rightIndex < 0) return 0;
-    if (leftIndex < 0) return 1;
-    if (rightIndex < 0) return -1;
-    return leftIndex - rightIndex;
-  });
+  return entries.sort(([left], [right]) => compareCtxRootNames(left, right));
 }
 
 /** A deliberately small shared semantic description catalogue. No separate viewer registry. */
@@ -207,26 +474,41 @@ function semanticPresentation(
   if (marker < 0) return {};
   const layoutRoot = path.slice(0, marker + '.layout'.length);
   let cursor = path;
-  let properties: { rendererRef?: string } | undefined;
+  let rendererRef: string | undefined;
   while (cursor.length > layoutRoot.length) {
     const value = runtime.get(cursor);
     if (value && typeof value === 'object') {
-      properties = (value as Record<symbol, unknown>)[UI_LAYOUT_NODE_PROPERTIES] as
-        { rendererRef?: string } | undefined;
-      if (properties?.rendererRef) break;
+      // Rendering metadata is optional. An opaque/hostile value must not
+      // prevent the debugger from inspecting the actual native node.
+      try {
+        const physical = runtime.ctx2?.getNode(cursor);
+        const candidate = runtime.ctx2
+          ? physical && isNativeUiLayoutKind(physical.getKind())
+            ? readUiSemanticLayoutNodeProperties(value, true)
+            : null
+          : readUiSemanticLayoutNodeProperties(value);
+        const ref = candidate?.rendererRef;
+        if (typeof ref === 'string' && ref) {
+          rendererRef = ref;
+          break;
+        }
+      } catch {
+        /* no readable renderer metadata at this node */
+      }
     }
     cursor = cursor.slice(0, cursor.lastIndexOf('.'));
   }
-  if (!properties?.rendererRef) return {};
-  const ref = properties.rendererRef;
+  if (!rendererRef) return {};
+  const ref = rendererRef;
   const component = ref.split(':').at(-1) ?? '';
   let base = component.replace(/\d+$/, '');
-  if (ref.startsWith('entry:') && base === 'Tab') base = 'EntryTab';
   if (ref.startsWith('entry:') && base === 'Field') base = 'EntryField';
   const ownNode = cursor === path;
   const parent = path.slice(0, path.lastIndexOf('.'));
   const inColumns = /\.ListColumnsRow$/.test(parent);
   const inRows = /\.rows$/.test(parent);
+  if (ref.startsWith('entry:') && /\.EntryTabs$/.test(parent) && component.endsWith('Tab'))
+    base = 'EntryTab';
   let displayKey: string | undefined;
   if (ownNode && component === 'ListHeader') displayKey = 'header';
   else if (ownNode && component === 'ListColumnsRow') displayKey = 'columns';
@@ -236,7 +518,7 @@ function semanticPresentation(
   else if (ownNode && inRows && base === 'ListRow')
     displayKey = `[${component.slice('ListRow'.length)}]`;
   else if (ownNode && base === 'ListCell') displayKey = `cell${component.slice('ListCell'.length)}`;
-  else if (ownNode && base === 'EntryTab') displayKey = `[${component.slice('Tab'.length)}]`;
+  else if (ownNode && base === 'EntryTab') displayKey = component;
   else if (ownNode && base === 'EntryField') displayKey = `field${component.slice('Field'.length)}`;
   const role = LAYOUT_ROLE[base] ?? 'UI Surface component.';
   return {
@@ -257,9 +539,25 @@ function projectNode(
   return Object.freeze({
     key,
     path,
-    type: description.type as CtxNodeType,
+    type: description.type,
+    javascriptType: description.javascriptType,
     value,
-    preview: displayValue(value),
+    // Native CTX2 containers show PHYSICAL child count, never own-value keys/length.
+    // Legacy CTX and detached snapshots keep their existing value previews.
+    preview:
+      runtime.ctx2 &&
+      (description.childCount > 0 ||
+        description.javascriptType === 'array' ||
+        description.javascriptType === 'object' ||
+        description.type === 'array-value' ||
+        description.kind === 'context-root' ||
+        description.kind.endsWith('-context') ||
+        description.type === 'array' ||
+        description.type === 'object' ||
+        description.kind === 'array' ||
+        description.kind === 'object')
+        ? `{${description.childCount}}`
+        : displayValue(value),
     childCount: description.childCount,
     hasChildren: description.childCount > 0,
     kind: description.kind,
@@ -275,6 +573,43 @@ export function projectCtxChildren(
   runtime: CtxTreeSource,
   parentPath: string,
 ): readonly CtxNodeProjection[] {
+  if (runtime.ctx2) {
+    const parent = runtime.ctx2.getNode(parentPath);
+    if (!parent) return [];
+    // A native node's own value is independent of its structural children.
+    // Match the established legacy/snapshot root presentation in both renderers;
+    // never mutate CTX2 physical order or reorder non-root collections.
+    const physicalParentPath = parent.getPath();
+    const children = [...parent.getChildren()];
+    if (parentPath === 'ctx') {
+      children.sort((left, right) =>
+        compareCtxRootNames(String(left.getName()), String(right.getName())),
+      );
+    }
+    return children.map((child) => {
+      const name = child.getName();
+      const value = child.getValue();
+      const key = typeof name === 'number' ? `[${name}]` : String(name);
+      // Preview is best effort: even Array.isArray can throw on a revoked Proxy.
+      let isArray = false;
+      try {
+        isArray = Array.isArray(value);
+      } catch {
+        /* opaque value */
+      }
+      // An indexed parent (ctx.rows[0]) resolves to a named physical node
+      // (ctx.rows.A). Keep its descendants under the viewer's logical path,
+      // so EJS1/NG1 expansion, selection and collapse share one ancestry.
+      // Read access still resolves each live CTX2 node; ordinal rebinding is
+      // never cached or mirrored. Keep the native suffix to preserve quoting.
+      const physicalChildPath = child.getPath();
+      const path =
+        parentPath === physicalParentPath
+          ? physicalChildPath
+          : parentPath + physicalChildPath.slice(physicalParentPath.length);
+      return projectNode(runtime, path, isArray ? `${key}[]` : key, value);
+    });
+  }
   const value = runtime.get(parentPath);
   if (!value || typeof value !== 'object') return [];
 
@@ -306,15 +641,27 @@ export function projectCtxChildren(
 
 export function projectCtxNode(runtime: CtxTreeSource, path: string): CtxNodeProjection | null {
   const value = runtime.get(path);
-  if (value === undefined && path !== 'ctx') return null;
+  if (
+    runtime.ctx2
+      ? runtime.ctx2.getNode(path) === null
+      : runtime.snapshot
+        ? runtime.describe(path) === null
+        : value === undefined && path !== 'ctx'
+  )
+    return null;
+  const nativeName = runtime.ctx2?.getNode(path)?.getName();
   const key =
-    path === 'ctx'
-      ? '$'
-      : (path
-          .replace(/^ctx\.?/, '')
-          .split(/\.|\[/)
-          .filter(Boolean)
-          .at(-1) ?? '$');
+    runtime.ctx2 && path !== 'ctx' && nativeName !== null && nativeName !== undefined
+      ? typeof nativeName === 'number'
+        ? `[${nativeName}]`
+        : String(nativeName)
+      : path === 'ctx'
+        ? '$'
+        : (path
+            .replace(/^ctx\.?/, '')
+            .split(/\.|\[/)
+            .filter(Boolean)
+            .at(-1) ?? '$');
   return projectNode(runtime, path, key, value);
 }
 
@@ -341,6 +688,15 @@ export function visitCtxTree(
     if (decision === 'stop') return false;
     if (decision === 'skip' || !node.hasChildren) return true;
 
+    if (runtime.ctx2) {
+      // CTX2 ancestry is a physical tree. Own scalar/undefined values do not
+      // determine whether a node has children, nor introduce value cycles.
+      for (const child of projectCtxChildren(runtime, node.path)) {
+        if (!visit(child, depth + 1)) return false;
+      }
+      return true;
+    }
+
     const value = node.value;
     if (!value || typeof value !== 'object') return true;
     if (ancestors.has(value)) return true;
@@ -360,12 +716,10 @@ export function visitCtxTree(
   visit(root, 0);
 }
 
-export function projectCtxNodeProperties<TRoot extends object>(
-  runtime: ContextTreeRuntime<TRoot>,
-  path: string,
-): CtxNodePropertiesProjection {
-  const node = projectCtxNode(runtime, path);
-  if (!node) {
+/** Native metadata comes from the existing CTX2 registry, never inferred raw objects. */
+function projectCtx2NodeProperties(ctx2: Ctx2, path: string): CtxNodePropertiesProjection {
+  const node = ctx2.getNode(path);
+  if (!node)
     return Object.freeze({
       main: [],
       properties: [],
@@ -373,47 +727,89 @@ export function projectCtxNodeProperties<TRoot extends object>(
       subscribers: [],
       subscriberRegistrations: [],
     });
+  const value = node.getValue();
+  const children = node.getChildren();
+  const main: CtxPropertyRow[] = [
+    { name: 'Kind', value: node.getKind() ?? 'unspecified' },
+    { name: 'Type', value: safeNativeNodeType(node) },
+    { name: 'Watchable', value: 'yes' },
+    { name: 'JavaScript type', value: safeNativeNodeJsType(node) },
+    {
+      name: 'Value',
+      value: value !== null && typeof value === 'object' ? '' : propertyValue(value),
+    },
+    { name: 'Children', value: String(children.length) },
+    { name: 'Revision', value: String(ctx2.getRevision()) },
+  ];
+  if (node === ctx2.getRoot()) {
+    const totals = ctx2.statistics();
+    main.push({ name: 'Logical nodes', value: String(totals.nodes) });
+    main.push({ name: 'Logical bytes (estimate)', value: String(totals.bytes) });
   }
+  const nativeRegistrations = ctx2.subscriptionInfo(node.getPath());
+  const subscribers: CtxViewerSubscriptionInfo[] = nativeRegistrations.map((entry) =>
+    Object.freeze({
+      id: entry.id,
+      label: entry.label,
+      path: entry.target === '*' ? null : entry.target,
+      recursive: entry.includeDescendants,
+    }),
+  );
+  const registrations: CtxSubscriberProjection[] = nativeRegistrations.map((entry, i) =>
+    Object.freeze({
+      ...subscribers[i]!,
+      targetType: entry.targetType,
+      eventType: entry.eventType,
+      async: entry.async,
+      // Positional path registrations bind to the CURRENT physical node.
+      // Compare node identity, not `ctx.rows[0]` against `ctx.rows.A` text.
+      match:
+        entry.eventType === '*'
+          ? 'global'
+          : ctx2.getNode(entry.target) === node
+            ? 'direct'
+            : 'dependent',
+      displayPath: entry.target === '*' ? '*' : formatCtxPath(entry.target),
+    }),
+  );
+  return Object.freeze({
+    main: Object.freeze(main),
+    properties: Object.freeze([]),
+    attributes: Object.freeze([]),
+    subscribers: Object.freeze(subscribers),
+    subscriberRegistrations: Object.freeze(registrations),
+  });
+}
 
+/** A captured diagnostic value is not a watchable CTX node. Do not invent
+ * revisions, subscriptions, canonical root aliases or mutable metadata for it. */
+function projectSnapshotNodeProperties(
+  source: CtxTreeSource,
+  path: string,
+): CtxNodePropertiesProjection {
+  const node = projectCtxNode(source, path);
+  if (!node)
+    return Object.freeze({
+      main: [],
+      properties: [],
+      attributes: [],
+      subscribers: [],
+      subscriberRegistrations: [],
+    });
   const value = node.value;
-  const isContainer = value !== null && typeof value === 'object';
-  const javascriptType = value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
   const main: CtxPropertyRow[] = [
     { name: 'Kind', value: node.kind },
     { name: 'Type', value: node.type },
-    { name: 'Watchable', value: value === undefined ? 'no' : 'yes' },
-    { name: 'JavaScript type', value: javascriptType },
-    { name: 'Value', value: isContainer ? '' : propertyValue(value) },
+    { name: 'Watchable', value: 'no' },
+    { name: 'JavaScript type', value: node.javascriptType },
+    {
+      name: 'Value',
+      value: value !== null && typeof value === 'object' ? '' : propertyValue(value),
+    },
     { name: 'Children', value: String(node.childCount) },
   ];
-
-  /* CTX children remain data. Only genuine modern-runtime semantics belong here. */
   const properties: CtxPropertyRow[] = [];
-
-  // Expose semantic popup layout metadata as node properties,
-  // without making that metadata ordinary CTX child nodes.
-  if (path.includes('.layout') && node.value && typeof node.value === 'object') {
-    const metadata = (node.value as Record<symbol, Record<string, unknown> | undefined>)[
-      Symbol.for('manatos.ctx.node-properties')
-    ];
-
-    for (const [name, value] of Object.entries(metadata ?? {})) {
-      properties.push({ name, value: String(value) });
-    }
-  }
-
   const attributes: CtxPropertyRow[] = [];
-
-  const canonicalAlias = canonicalCompatibilityAlias(runtime, path);
-  if (canonicalAlias) {
-    properties.push({
-      name: 'Canonical path',
-      value: formatCtxPath(canonicalAlias),
-      path: canonicalAlias,
-    });
-    attributes.push({ name: 'Compatibility alias', value: 'yes' });
-  }
-
   if (node.calculated && value && typeof value === 'object') {
     properties.push({
       name: 'Expression',
@@ -421,7 +817,6 @@ export function projectCtxNodeProperties<TRoot extends object>(
     });
     attributes.push({ name: 'Calculated', value: 'yes' });
   }
-
   if (node.pointer && value && typeof value === 'object') {
     properties.push({
       name: 'Pointer value',
@@ -429,52 +824,23 @@ export function projectCtxNodeProperties<TRoot extends object>(
     });
     attributes.push({ name: 'Pointer', value: 'yes' });
   }
-
-  const subscribers = runtime.subscriptionInfo(path);
-
   return Object.freeze({
     main: Object.freeze(main),
     properties: Object.freeze(properties),
     attributes: Object.freeze(attributes),
-    subscribers,
-    subscriberRegistrations: Object.freeze(
-      subscribers.map((subscriber) =>
-        Object.freeze({
-          ...subscriber,
-          match: subscriberMatch(subscriber, canonicalAlias ?? path),
-          displayPath: subscriber.path ? formatCtxPath(subscriber.path) : '*',
-        }),
-      ),
-    ),
+    subscribers: Object.freeze([]),
+    subscriberRegistrations: Object.freeze([]),
   });
 }
 
-function canonicalCompatibilityAlias<TRoot extends object>(
-  runtime: ContextTreeRuntime<TRoot>,
+/** Modern viewer: live native CTX2 or detached API snapshots only. */
+export function projectCtxNodeProperties(
+  runtime: CtxTreeSource,
   path: string,
-): string | null {
-  const aliases = [
-    ['ctx.entities', 'ctx.runtime.entities'],
-    ['ctx.enums', 'ctx.runtime.enums'],
-    ['ctx.user', 'ctx.runtime.user'],
-  ] as const;
-  const mapping = aliases.find(
-    ([alias]) => path === alias || path.startsWith(`${alias}.`) || path.startsWith(`${alias}[`),
-  );
-  if (!mapping) return null;
-
-  const [alias, canonicalRoot] = mapping;
-  const canonical = `${canonicalRoot}${path.slice(alias.length)}`;
-  return runtime.get(path) === runtime.get(canonical) ? canonical : null;
-}
-
-function subscriberMatch(
-  subscriber: ContextTreeSubscriptionInfo,
-  selectedPath: string,
-): CtxSubscriberMatch {
-  if (!subscriber.path) return 'global';
-  if (subscriber.path === selectedPath) return 'direct';
-  return 'dependent';
+): CtxNodePropertiesProjection {
+  if (runtime.ctx2) return projectCtx2NodeProperties(runtime.ctx2, path);
+  if (runtime.snapshot) return projectSnapshotNodeProperties(runtime, path);
+  throw new Error('CTX viewer requires a native CTX2 or detached snapshot source');
 }
 
 export type CtxSearchMode = 'key' | 'value' | 'both';
@@ -528,8 +894,8 @@ function searchableValue(value: unknown): string {
   return '';
 }
 
-export function searchCtx<TRoot extends object>(
-  runtime: ContextTreeRuntime<TRoot>,
+export function searchCtx(
+  runtime: CtxTreeSource,
   rootPath: string,
   query: string,
   options: CtxSearchOptions = {},
@@ -562,6 +928,10 @@ export function formatCtxValue(value: unknown): string {
   try {
     return JSON.stringify(value, null, 2);
   } catch {
-    return String(value);
+    try {
+      return String(value);
+    } catch {
+      return '[Unavailable]';
+    }
   }
 }

@@ -1,10 +1,20 @@
-import { resolveMetadataText, allSysBOMetadata, type MetadataLanguage } from '@manatos/shared';
+import { uiInvocationEntityKey } from '../../../runtime/surface/invocation.js';
+import {
+  resolveMetadataText,
+  allSysBOMetadata,
+  equivalentCalculatedValue,
+  type MetadataLanguage,
+} from '@manatos/shared/modern';
 import {
   uiEntryCaption,
   uiEntryFieldLabel,
   uiEntryFieldPresentation,
 } from '../../entry/EntryMetadata.js';
 import { entryFieldOptions, type UiEntryFieldOptions } from '../../entry/EntryEditState.js';
+import type { UiEntryLevel } from '../../entry/EntryContentRuntime.js';
+import { collectionItemDraftModified } from '../../entry/CollectionItemEditor.js';
+import { uiLocalTemporalText } from '../../fields/temporal-display.js';
+import type { UiRuntimeCatalogue } from '../../../runtime/ctx2-ui-root.js';
 
 /** Read-only, framework-neutral hierarchical change report. Never a persistence plan. */
 export interface UiChangeValue {
@@ -41,44 +51,30 @@ export interface UiChangeReport {
 }
 export interface UiEntryReportInput {
   readonly entityKey: string;
+  readonly runtime?: UiRuntimeCatalogue;
   readonly original: Readonly<Record<string, unknown>>;
   readonly current: Readonly<Record<string, unknown>>;
   readonly language: MetadataLanguage;
   readonly caption?: string;
+  readonly mode?: 'create' | 'edit' | 'view';
   readonly references?: Readonly<Record<string, readonly Readonly<Record<string, unknown>>[]>>;
   readonly fieldOptions?: UiEntryFieldOptions;
+  readonly pendingProtectedOperationCount?: number;
   readonly collections?: Readonly<
     Record<
       string,
       {
         readonly original?: readonly unknown[];
         readonly current?: readonly unknown[];
+        readonly unfinished?: boolean;
+        readonly retained?: boolean;
       }
     >
   >;
 }
 
-/** EJS0 semanticEqual semantics; CTX object member ordering is not meaningful. */
-export function changeValuesEqual(left: unknown, right: unknown): boolean {
-  if (Object.is(left, right)) return true;
-  if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object')
-    return false;
-  if (Array.isArray(left) || Array.isArray(right)) {
-    return (
-      Array.isArray(left) &&
-      Array.isArray(right) &&
-      left.length === right.length &&
-      left.every((value, index) => changeValuesEqual(value, right[index]))
-    );
-  }
-  const a = left as Record<string, unknown>;
-  const b = right as Record<string, unknown>;
-  const keys = Object.keys(a);
-  return (
-    keys.length === Object.keys(b).length &&
-    keys.every((key) => Object.hasOwn(b, key) && changeValuesEqual(a[key], b[key]))
-  );
-}
+/** Preserve the public change-report comparator with canonical semantic equality. */
+export const changeValuesEqual = equivalentCalculatedValue;
 
 function interpolated(
   key: string,
@@ -104,10 +100,15 @@ function valueDescriptor(input: UiEntryReportInput, field: string, value: unknow
     typeof id === 'string' ? id : undefined,
     input.references,
     undefined,
-    input.fieldOptions?.[field] ?? entryFieldOptions(input.entityKey, field, input.language),
+    input.fieldOptions?.[field] ??
+      entryFieldOptions(input.entityKey, field, input.language, input.runtime),
+    undefined,
+    undefined,
+    input.runtime,
   );
   const option = (
-    input.fieldOptions?.[field] ?? entryFieldOptions(input.entityKey, field, input.language)
+    input.fieldOptions?.[field] ??
+    entryFieldOptions(input.entityKey, field, input.language, input.runtime)
   ).find((item) => item.value === String(value));
   if (option) return { label: option.label, ...(option.icon ? { icon: option.icon } : {}) };
   if (presentation?.relatedName)
@@ -145,16 +146,8 @@ function valueDescriptor(input: UiEntryReportInput, field: string, value: unknow
       ...(presentation.imageUrl ? { imageUrl: presentation.imageUrl } : {}),
     };
   }
-  if (presentation?.type === 'date' || presentation?.type === 'datetime') {
-    const date = new Date(String(value));
-    if (!Number.isNaN(date.getTime()))
-      return {
-        label: new Intl.DateTimeFormat(input.language === 'EL' ? 'el-GR' : 'en-GB', {
-          dateStyle: 'medium',
-          ...(presentation.type === 'datetime' ? { timeStyle: 'short' as const } : {}),
-        }).format(date),
-      };
-  }
+  if (presentation?.type === 'date' || presentation?.type === 'datetime')
+    return { label: uiLocalTemporalText(value, presentation.type, input.language) };
   if (presentation?.type === 'reference')
     return { label: resolveMetadataText('@CM.Unknown', input.language) };
   if (presentation?.type === 'email') return { label: String(value), icon: 'envelope' };
@@ -170,7 +163,9 @@ function valueDescriptor(input: UiEntryReportInput, field: string, value: unknow
 
 /** Semantic Entry changes, including related-collection summaries; extensible node schema covers hierarchy/recovery. */
 export function entryChangeReport(input: UiEntryReportInput): UiChangeReport {
-  const metadata = allSysBOMetadata[input.entityKey as keyof typeof allSysBOMetadata];
+  const metadata = input.runtime
+    ? input.runtime.entityMetadata(input.entityKey)
+    : allSysBOMetadata[input.entityKey as keyof typeof allSysBOMetadata];
   // Never include undeclared or sensitive fields, even if a caller passes a raw record.
   const declared = metadata?.fieldDefinition as
     Readonly<Record<string, { sensitive?: boolean }>> | undefined;
@@ -179,7 +174,10 @@ export function entryChangeReport(input: UiEntryReportInput): UiChangeReport {
   );
   const changes = keys.filter((key) => !changeValuesEqual(input.original[key], input.current[key]));
   const collections = Object.entries(input.collections ?? {}).filter(
-    ([, collection]) => !changeValuesEqual(collection.original ?? [], collection.current ?? []),
+    ([, collection]) =>
+      collection.retained ||
+      collection.unfinished ||
+      !changeValuesEqual(collection.original ?? [], collection.current ?? []),
   );
   const children: UiChangeNode[] = [];
   if (changes.length)
@@ -191,7 +189,7 @@ export function entryChangeReport(input: UiEntryReportInput): UiChangeReport {
       expanded: true,
       details: changes.map((field) => ({
         key: field,
-        label: uiEntryFieldLabel(input.entityKey, field, input.language),
+        label: uiEntryFieldLabel(input.entityKey, field, input.language, input.runtime),
         from: valueDescriptor(input, field, input.original[field]),
         to: valueDescriptor(input, field, input.current[field]),
       })),
@@ -207,10 +205,22 @@ export function entryChangeReport(input: UiEntryReportInput): UiChangeReport {
         id: `collection:${key}`,
         label: key,
         icon: 'list-check',
-        status: `${collection.original?.length ?? 0} → ${collection.current?.length ?? 0}`,
+        status: collection.retained
+          ? resolveMetadataText('@CM.ChangesCollectionDraftRetained', input.language)
+          : collection.unfinished
+            ? resolveMetadataText('@CM.ChangesUnfinishedCollectionItem', input.language)
+            : `${collection.original?.length ?? 0} → ${collection.current?.length ?? 0}`,
       })),
     });
-  const count = changes.length + collections.length;
+  const protectedCount = input.pendingProtectedOperationCount ?? 0;
+  if (protectedCount > 0)
+    children.push({
+      id: 'protected-operations',
+      label: resolveMetadataText('@CM.ChangesProtectedOperations', input.language),
+      icon: 'lock',
+      count: protectedCount,
+    });
+  const count = changes.length + collections.length + protectedCount;
   return {
     kind: 'entry',
     count,
@@ -222,7 +232,15 @@ export function entryChangeReport(input: UiEntryReportInput): UiChangeReport {
     nodes: [
       {
         id: 'entry',
-        label: input.caption ?? uiEntryCaption(input.entityKey, input.original, input.language),
+        label:
+          input.caption ??
+          uiEntryCaption(
+            input.entityKey,
+            input.original,
+            input.language,
+            input.runtime,
+            input.mode,
+          ),
         count,
         expanded: true,
         icon: 'pencil-square',
@@ -247,6 +265,54 @@ export function entryChangeReportLocalized(input: UiEntryReportInput): UiChangeR
   const greek = build('EL');
   const localized = { EN: english, EL: greek };
   return { ...localized[input.language], localized };
+}
+
+/** Review the same public draft from the Entry and its exit decision. */
+export function entryChangeReportForLevel(
+  level: UiEntryLevel | null | undefined,
+  language: MetadataLanguage,
+  runtime?: UiRuntimeCatalogue,
+): UiChangeReport | null {
+  if (
+    !level ||
+    level.state.entry.authorizationRefreshPending ||
+    !level.state.entry.dirty ||
+    !level.data.original ||
+    !level.data.current
+  )
+    return null;
+  const entityKey = uiInvocationEntityKey(level.control.invocation.entityName);
+  if (typeof entityKey !== 'string') return null;
+  const draft = level.data.collectionItemDraft;
+  const modifiedItem = collectionItemDraftModified(draft) ? draft : undefined;
+  return entryChangeReportLocalized({
+    entityKey,
+    runtime,
+    original: level.data.original,
+    current: level.data.current,
+    mode: level.state.entry.mode,
+    references: level.data.references,
+    pendingProtectedOperationCount: level.state.entry.pendingProtectedOperationCount,
+    language,
+    collections: Object.fromEntries(
+      Object.entries(level.data.relatedCollections ?? {}).flatMap(([key, collection]) =>
+        collection.pendingRows === undefined && modifiedItem?.collectionKey !== key
+          ? []
+          : [
+              [
+                key,
+                collection.draftBaselineRows !== undefined
+                  ? { retained: true }
+                  : {
+                      original: collection.rows,
+                      current: collection.pendingRows ?? collection.rows,
+                      unfinished: modifiedItem?.collectionKey === key,
+                    },
+              ],
+            ],
+      ),
+    ),
+  });
 }
 
 /** Return the appropriate read-only presentation without mutating CTX or the source. */

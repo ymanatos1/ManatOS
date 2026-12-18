@@ -33,7 +33,13 @@ describe('API explicit transaction lifecycle', () => {
       .set('x-manatos-transaction-id', transactionId)
       .send({ name: 'Admin Transactional' });
     expect(update.status).toBe(200);
-    expect((await context.services.users.get(adminId))?.name).toBe('Admin Transactional');
+    expect((await context.services.users.get(adminId))?.name).toBe('Admin');
+    const staged = await request(context.app)
+      .get(`/api/v1/SysUsers/${adminId}`)
+      .set('Authorization', bearer(token))
+      .set('x-manatos-transaction-id', transactionId);
+    expect(staged.status).toBe(200);
+    expect(staged.body.data.name).toBe('Admin Transactional');
 
     const rollback = await request(context.app)
       .post(`/api/v1/transactions/${transactionId}/$rollback`)
@@ -69,6 +75,38 @@ describe('API explicit transaction lifecycle', () => {
     expect(retry.status).toBe(200);
     expect(retry.body.data).toEqual(first.body.data);
     expect(wrongTerminal.status).toBeGreaterThanOrEqual(400);
+  });
+
+  it('reports failed rollback as failure on the first request and retries', async () => {
+    const begin = await request(context.app)
+      .post('/api/v1/transactions')
+      .set('Authorization', bearer(token));
+    const transactionId = begin.body.data.transactionId as string;
+    // Storage ownership is the API session ID (the public token prefix), not the Bearer token.
+    const sessionId = token.slice(0, token.indexOf('.'));
+    context.store.runInExplicitTransaction(transactionId, sessionId, () =>
+      context.store.registerExplicitTransactionActions('failed restoration', {
+        rollback: [
+          {
+            description: 'unrecoverable test resource',
+            execute: async () => {
+              throw new Error('missing backup');
+            },
+          },
+        ],
+      }),
+    );
+    const rollback = () =>
+      request(context.app)
+        .post(`/api/v1/transactions/${transactionId}/$rollback`)
+        .set('Authorization', bearer(token));
+    const first = await rollback();
+    const retry = await rollback();
+    expect(first.status).toBe(500);
+    expect(first.body.success).toBe(false);
+    expect(first.body.errorCode).toBe('TRANSACTION_RECOVERY_INCOMPLETE');
+    expect(retry.status).toBe(500);
+    expect(retry.body.data).toEqual(first.body.data);
   });
 
   it('binds the transaction to the API session that opened it', async () => {
@@ -129,7 +167,16 @@ describe('workspace explicit transaction participation', () => {
         resources: {},
       });
     expect(commit.status).toBe(200);
-    expect((await context.services.users.get(admin.id))?.name).toBe('Workspace Transactional');
+    expect((await context.services.users.get(admin.id))?.name).toBe(admin.name);
+    expect(
+      (
+        await context.store.runInExplicitTransaction(
+          transactionId,
+          token.slice(0, token.indexOf('.')),
+          () => context.services.users.get(admin.id),
+        )
+      )?.name,
+    ).toBe('Workspace Transactional');
 
     const rollback = await request(context.app)
       .post(`/api/v1/transactions/${transactionId}/$rollback`)
@@ -179,7 +226,16 @@ describe('workspace explicit transaction participation', () => {
     expect(commit.body.error.code).toBe('DEBUG_TRANSACTION_FAILURE');
     // The workspace mutation really reached persisted adapter state before the
     // injected failure, so rollback—not local pre-write failure—is being tested.
-    expect((await context.services.users.get(admin.id))?.name).toBe('Must Roll Back');
+    expect((await context.services.users.get(admin.id))?.name).toBe(admin.name);
+    expect(
+      (
+        await context.store.runInExplicitTransaction(
+          transactionId,
+          token.slice(0, token.indexOf('.')),
+          () => context.services.users.get(admin.id),
+        )
+      )?.name,
+    ).toBe('Must Roll Back');
 
     const rollback = await request(context.app)
       .post(`/api/v1/transactions/${transactionId}/$rollback`)

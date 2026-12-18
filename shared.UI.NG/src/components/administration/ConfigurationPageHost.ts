@@ -1,6 +1,10 @@
 import { Component, OnDestroy, OnInit, computed, input, signal } from '@angular/core';
+import { resolveMetadataText } from '@manatos/shared/modern';
 
 import {
+  configurationGroupLabel,
+  configurationSettingLabel,
+  configurationSettingDescription,
   UiBrowserAdministrationClient,
   configurationInputError,
   groupUiConfigurations,
@@ -11,6 +15,7 @@ import {
 type ConfigurationFeedback = {
   ok: boolean;
   message: string;
+  semantic?: boolean;
 };
 
 /**
@@ -45,6 +50,12 @@ export class ConfigurationPageHost implements OnInit, OnDestroy {
     return !this.readOnly() && hasDirtyConfigurationDrafts(this.items(), this.drafts());
   }
 
+  captureDiscardApproval(): () => boolean {
+    const drafts = this.drafts();
+    const items = this.items();
+    return () => !this.disposed && this.drafts() === drafts && this.items() === items;
+  }
+
   ngOnInit(): void {
     void this.reload();
   }
@@ -69,8 +80,24 @@ export class ConfigurationPageHost implements OnInit, OnDestroy {
     return icons[name] ?? 'bi-gear';
   }
 
-  protected t(en: string, el: string): string {
-    return this.language() === 'EL' ? el : en;
+  protected t(reference: string, legacyGreek?: string): string {
+    return reference.startsWith('@')
+      ? resolveMetadataText(reference, this.language())
+      : this.language() === 'EL'
+        ? (legacyGreek ?? reference)
+        : reference;
+  }
+
+  protected groupLabel(name: string): string {
+    return configurationGroupLabel(name, this.language());
+  }
+
+  protected settingLabel(item: UiConfigurationSetting): string {
+    return configurationSettingLabel(item, this.language());
+  }
+
+  protected settingDescription(item: UiConfigurationSetting): string {
+    return configurationSettingDescription(item, this.language());
   }
 
   protected draft(item: UiConfigurationSetting): string {
@@ -127,7 +154,7 @@ export class ConfigurationPageHost implements OnInit, OnDestroy {
     const validationError = configurationInputError(item, value);
 
     if (validationError) {
-      this.setFeedback(item.id, false, validationError);
+      this.setFeedback(item.id, false, validationError, true);
       return;
     }
 
@@ -149,7 +176,7 @@ export class ConfigurationPageHost implements OnInit, OnDestroy {
         current.map((setting) => (setting.id === item.id ? updated : setting)),
       );
       this.forgetDraft(item.id);
-      this.setFeedback(item.id, true, this.t('Applied.', 'Εφαρμόστηκε.'));
+      this.setFeedback(item.id, true, '@SETTINGS.ConfigurationApplied', true);
     } catch (error) {
       if (!this.disposed) {
         this.setFeedback(item.id, false, this.reason(error));
@@ -162,7 +189,10 @@ export class ConfigurationPageHost implements OnInit, OnDestroy {
   }
 
   protected result(id: string): ConfigurationFeedback | undefined {
-    return this.feedback().get(id);
+    const feedback = this.feedback().get(id);
+    return feedback
+      ? { ...feedback, message: feedback.semantic ? this.t(feedback.message) : feedback.message }
+      : undefined;
   }
 
   private originalValue(item: UiConfigurationSetting): string {
@@ -194,9 +224,9 @@ export class ConfigurationPageHost implements OnInit, OnDestroy {
     this.feedback.set(next);
   }
 
-  private setFeedback(id: string, ok: boolean, message: string): void {
+  private setFeedback(id: string, ok: boolean, message: string, semantic = false): void {
     const next = new Map(this.feedback());
-    next.set(id, { ok, message });
+    next.set(id, { ok, message, semantic });
     this.feedback.set(next);
   }
 

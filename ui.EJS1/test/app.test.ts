@@ -99,38 +99,106 @@ describe('EJS1 application', () => {
     const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       void input;
       void init;
-      return new Response(JSON.stringify({ success: true, data: { value: 1 } }), {
-        status: 200,
-        headers: {
-          'content-type': 'application/json',
-          'cache-control': 'no-store',
-          'x-request-id': 'request-1',
-          'x-manatos-transaction-id': 'tx-1',
+      return new Response(
+        JSON.stringify({
+          response: { success: true, data: { value: 1 } },
+          $manatosDiagnostics: {
+            requestId: 'request-1',
+            capturedAt: '2026-12-14T00:00:00Z',
+            apiContext: null,
+            storageContexts: [],
+            logs: [],
+          },
+        }),
+        {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+            'cache-control': 'private, no-store',
+            'x-request-id': 'request-1',
+            'x-manatos-transaction-id': 'tx-1',
+            'x-manatos-api-run-id': 'ApiRun-test',
+            'x-manatos-api-internal-id': 'internal-test',
+            'x-manatos-diagnostics-envelope': '1',
+          },
         },
-      });
+      );
     });
     globalThis.fetch = fetchMock as typeof fetch;
 
     const response = await request(createUiApp(testConfig))
       .post('/api/v1/test')
       .set('authorization', 'Bearer token')
-      .set('cookie', 'session=test')
+      .set('cookie', 'session=test; manatos_ejs1_auth=private')
       .set('x-request-id', 'request-1')
       .set('x-manatos-diagnostics', 'true')
+      .set('x-manatos-diagnostics-envelope', 'untrusted')
       .send({ value: 1 });
 
     expect(response.status).toBe(200);
     expect(response.headers['x-request-id']).toBe('request-1');
     expect(response.headers['x-manatos-transaction-id']).toBe('tx-1');
-    expect(response.headers['cache-control']).toBe('no-store');
+    expect(response.headers['x-manatos-api-run-id']).toBe('ApiRun-test');
+    expect(response.headers['x-manatos-api-internal-id']).toBe('internal-test');
+    expect(response.headers['x-manatos-diagnostics-envelope']).toBe('1');
+    expect(response.headers['cache-control']).toBe('private, no-store');
+    expect(response.body.response).toEqual({ success: true, data: { value: 1 } });
 
     const [target, init] = fetchMock.mock.calls[0]!;
     expect(target).toBe('https://api.example.test/api/v1/test');
     const headers = new Headers(init?.headers);
     expect(headers.get('authorization')).toBe('Bearer token');
     expect(headers.get('cookie')).toBe('session=test');
+    expect(init?.signal).toBeInstanceOf(AbortSignal);
+    expect(init?.signal?.aborted).toBe(false);
     expect(headers.get('x-request-id')).toBe('request-1');
     expect(headers.get('x-manatos-diagnostics')).toBe('true');
+    expect(headers.get('x-manatos-diagnostics-envelope')).toBeNull();
+  });
+
+  it('returns an uncached canonical proxy failure without replaying a mutation', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockRejectedValueOnce(new TypeError('fetch failed'))
+      .mockResolvedValueOnce(
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(new TypeError('response body interrupted'));
+            },
+          }),
+          {
+            status: 200,
+            headers: {
+              'cache-control': 'public, max-age=300',
+              'x-manatos-diagnostics-envelope': '1',
+              'x-manatos-transaction-id': 'incomplete',
+            },
+          },
+        ),
+      );
+    globalThis.fetch = fetchMock;
+    const app = createUiApp(testConfig);
+
+    const health = await request(app).get('/health');
+    expect(health.status).toBe(503);
+    expect(health.headers['cache-control']).toBe('no-store');
+    expect(health.body.error).toEqual({
+      code: 'API_UNAVAILABLE',
+      message: 'API unavailable.',
+      retryable: true,
+    });
+    const mutation = await request(app).post('/api/v1/test').send({ value: 1 });
+    expect(mutation.status).toBe(503);
+    expect(mutation.headers['cache-control']).toBe('no-store');
+    expect(mutation.headers['x-manatos-diagnostics-envelope']).toBeUndefined();
+    expect(mutation.headers['x-manatos-transaction-id']).toBeUndefined();
+    expect(mutation.body.error).toEqual({
+      code: 'API_UNAVAILABLE',
+      message: 'API unavailable.',
+      retryable: false,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it('serves canonical static page routes and real 404 status', async () => {

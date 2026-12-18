@@ -3,6 +3,7 @@ import { mountFieldToolsMenu, disposeFieldToolsMenu } from './FieldToolsMenu.js'
 import {
   createUiFieldBehavior,
   type UiFieldBehavior,
+  type UiRuntimeCatalogue,
   type UiEntryFieldPresentation,
   type UiEntryFieldHistory,
   type UiEmbeddedInteractionEvent,
@@ -27,21 +28,36 @@ export type EjsFieldControlDispatch = (
 export abstract class EntryFieldComponent {
   abstract readonly templateName: string;
   protected behavior: UiFieldBehavior | null = null;
+  protected runtimeCatalogue: UiRuntimeCatalogue | undefined;
   private behaviorKey = '';
   private field: UiEntryFieldPresentation | null = null;
   private dispatcher: EjsFieldControlDispatch | null = null;
+  private hasProjection = false;
+  private projectedValue: unknown;
+  private localEdit: { target: HTMLInputElement; value: unknown; valid: boolean } | null = null;
+  private composing: HTMLInputElement | null = null;
+  private deferredAuthoritativeInput: HTMLInputElement | null = null;
+  private reconciliationRefresh: ReturnType<typeof setTimeout> | null = null;
   protected constructor(protected readonly root: HTMLElement) {}
 
   /** Each typed instance owns one metadata-prepared Behavior; no per-render lookup. */
-  prepare(field: UiEntryFieldPresentation): void {
+  prepare(field: UiEntryFieldPresentation, runtime?: UiRuntimeCatalogue): void {
     this.field = field;
+    this.runtimeCatalogue = runtime;
     // Render the child once inside this concrete Field's declared HTML slot.
     // FormField never creates tools or owns their state.
-    const slot = this.root.querySelector<HTMLElement>('[data-entry-field-tools-slot]');
-    if (slot) mountFieldToolsMenu(slot, field);
+    const slot =
+      field.presentation?.toolsPlacement === 'label-end'
+        ? this.root
+            .closest<HTMLElement>('.manatos-form-field')
+            ?.querySelector<HTMLElement>(
+              '.manatos-form-field-heading [data-entry-field-tools-slot]',
+            )
+        : this.root.querySelector<HTMLElement>('[data-entry-field-tools-slot]');
+    if (slot) mountFieldToolsMenu(slot, field, runtime);
     const key = `${field.entityKey}.${field.field}`;
     if (this.behaviorKey !== key) {
-      this.behavior = createUiFieldBehavior(field.entityKey, field.field);
+      this.behavior = createUiFieldBehavior(field.entityKey, field.field, runtime);
       this.behaviorKey = key;
     }
   }
@@ -60,6 +76,53 @@ export abstract class EntryFieldComponent {
 
   abstract update(field: UiEntryFieldPresentation): void;
 
+  /** Only the Field writes its native value. Preserve provisional spelling and
+   * caret while editing; an authoritative canonical change still wins (Undo,
+   * external mutation, calculated result). */
+  protected reconcileInput(
+    input: HTMLInputElement,
+    value: string,
+    field: UiEntryFieldPresentation,
+  ): void {
+    if (field.placeholder) input.placeholder = field.placeholder;
+    else if (input.hasAttribute('placeholder')) input.removeAttribute('placeholder');
+    if (input.value === value) {
+      if (this.composing !== input) this.deferredAuthoritativeInput = null;
+      return;
+    }
+    const edit = this.localEdit;
+    if (!field.readOnly && this.composing === input) {
+      if (
+        (!edit || !edit.valid || !Object.is(field.value, edit.value)) &&
+        (!this.hasProjection || !Object.is(field.value, this.projectedValue))
+      )
+        this.deferredAuthoritativeInput = input;
+      return;
+    }
+    const requiresAuthoritativeSync =
+      this.deferredAuthoritativeInput === input &&
+      !(edit?.valid && Object.is(field.value, edit.value));
+    this.deferredAuthoritativeInput = null;
+    if (
+      !field.readOnly &&
+      !requiresAuthoritativeSync &&
+      input.ownerDocument.activeElement === input &&
+      edit?.target === input &&
+      ((this.hasProjection && Object.is(field.value, this.projectedValue)) ||
+        (edit.valid && Object.is(field.value, edit.value)))
+    )
+      return;
+    input.value = value;
+    if (edit?.target === input) this.localEdit = null;
+  }
+
+  /** Complete a concrete projection atomically, after its native writes. */
+  updateProjection(field: UiEntryFieldPresentation): void {
+    this.update(field);
+    this.projectedValue = field.value;
+    this.hasProjection = true;
+  }
+
   /** The Entry runtime owns history; concrete Fields own their action controls. */
   updateHistory(_history: UiEntryFieldHistory | undefined): void {
     // Future typed fields may opt in without duplicating CTX history.
@@ -77,6 +140,8 @@ export abstract class EntryFieldComponent {
     this.dispatcher = dispatch;
     this.root.addEventListener('input', this.onInput);
     this.root.addEventListener('change', this.onInput);
+    this.root.addEventListener('compositionstart', this.onCompositionStart);
+    this.root.addEventListener('compositionend', this.onCompositionEnd);
     for (const name of [
       'keydown',
       'keyup',
@@ -89,10 +154,70 @@ export abstract class EntryFieldComponent {
       this.root.addEventListener(name, this.onInput);
   }
 
+  private readonly onCompositionStart = (event: Event): void => {
+    if (event.target instanceof HTMLInputElement) this.composing = event.target;
+  };
+
+  private scheduleReconciliation(): void {
+    if (this.reconciliationRefresh !== null) clearTimeout(this.reconciliationRefresh);
+    this.reconciliationRefresh = setTimeout(() => {
+      this.reconciliationRefresh = null;
+      // A focusout may precede the final native change event. Reconcile after
+      // the event sequence, but never interrupt an unfinished IME composition.
+      if (this.composing) return;
+      if (
+        this.localEdit &&
+        this.localEdit.target.ownerDocument.activeElement !== this.localEdit.target
+      )
+        this.localEdit = null;
+      if (this.field && this.root.isConnected) this.updateProjection(this.field);
+    }, 0);
+  }
+
+  private readonly onCompositionEnd = (): void => {
+    this.composing = null;
+    // The final native input/change may follow compositionend.
+    this.scheduleReconciliation();
+  };
+
   private readonly onInput = (native: Event): void => {
     const field = this.field;
     if (!field || !this.dispatcher) return;
+    if (
+      native.type === 'focusout' &&
+      native.target instanceof HTMLInputElement &&
+      (this.localEdit?.target === native.target ||
+        this.deferredAuthoritativeInput === native.target)
+    )
+      this.scheduleReconciliation();
     const facts = this.nativeInteraction(native);
+    if (
+      (native.type === 'input' ||
+        (native.type === 'change' && this.localEdit?.target !== native.target)) &&
+      native.target instanceof HTMLInputElement &&
+      !native.target.readOnly &&
+      !native.target.disabled &&
+      !field.readOnly
+    ) {
+      const value =
+        facts?.type === 'control-input' && facts.control && facts.value !== undefined
+          ? this.behavior?.decodeControl({
+              type: 'control-input',
+              control: facts.control,
+              value: facts.value,
+              ...(facts.checked === undefined ? {} : { checked: facts.checked }),
+            })
+          : undefined;
+      this.localEdit = { target: native.target, value, valid: value !== undefined };
+    }
+    // Date-like native controls may emit change after focusout, without input.
+    if (
+      native.type === 'change' &&
+      native.target instanceof HTMLInputElement &&
+      this.localEdit?.target === native.target &&
+      native.target.ownerDocument.activeElement !== native.target
+    )
+      this.scheduleReconciliation();
     if (!facts || (facts.type === 'control-input' && field.readOnly)) return;
     const tab = this.root.closest<HTMLElement>('[data-entry-tab-index]');
     const index = tab ? Number(tab.dataset['entryTabIndex']) : NaN;
@@ -118,6 +243,8 @@ export abstract class EntryFieldComponent {
   dispose(): void {
     this.root.removeEventListener('input', this.onInput);
     this.root.removeEventListener('change', this.onInput);
+    this.root.removeEventListener('compositionstart', this.onCompositionStart);
+    this.root.removeEventListener('compositionend', this.onCompositionEnd);
     for (const name of [
       'keydown',
       'keyup',
@@ -128,8 +255,22 @@ export abstract class EntryFieldComponent {
       'pointerup',
     ])
       this.root.removeEventListener(name, this.onInput);
-    const slot = this.root.querySelector<HTMLElement>('[data-entry-field-tools-slot]');
+    const slot =
+      this.field?.presentation?.toolsPlacement === 'label-end'
+        ? this.root
+            .closest<HTMLElement>('.manatos-form-field')
+            ?.querySelector<HTMLElement>(
+              '.manatos-form-field-heading [data-entry-field-tools-slot]',
+            )
+        : this.root.querySelector<HTMLElement>('[data-entry-field-tools-slot]');
     if (slot) disposeFieldToolsMenu(slot);
+    if (this.reconciliationRefresh !== null) clearTimeout(this.reconciliationRefresh);
+    this.reconciliationRefresh = null;
+    this.localEdit = null;
+    this.composing = null;
+    this.deferredAuthoritativeInput = null;
+    this.projectedValue = undefined;
+    this.hasProjection = false;
     this.dispatcher = null;
     this.field = null;
     this.behavior = null;

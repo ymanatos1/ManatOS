@@ -106,7 +106,7 @@ The conditional operator `?:` is parsed above the binary-expression layer and su
 
 ### 3.4 Runtime evaluation
 
-The evaluator recursively visits the AST. Literals and arrays produce values directly; variables are resolved from the supplied execution context; operators evaluate their operands; functions are dispatched through the canonical registry. `UiReactivityRuntime` compiles declared rules when creating its level-owned reactive entries, extracts dependencies from their AST nodes and evaluates with the canonical CTX root and the owning level as current scope. CTX mutations enqueue dependent entries; derived writes produce ordinary CTX notifications. A bounded evaluation budget prevents nonconvergent cycles from indefinitely rescheduling updates. Other authorized evaluator clients may compile and evaluate the shared language separately using their own legitimate roots and scopes. No AST is semantic CTX state.
+The evaluator recursively visits the AST. Literals and arrays produce values directly; variables are resolved from the supplied execution context; operators evaluate their operands; functions are dispatched through the canonical registry. `UiReactivityRuntime` compiles declared rules when creating its level-owned reactive entries, extracts dependencies from their AST nodes and evaluates with the canonical CTX root and the owning level as current scope. CTX mutations enqueue dependent entries; derived writes produce ordinary CTX notifications. **Settled ManatOS rule:** each CTX change event starts a cascade carrying the full canonical path of the original changed variable; dependent evaluations preserve that exact path. Before a derived output is calculated, if its full CTX path equals the original path, the cascade stops that branch without calculating the originating variable (A → B → C → A stops before A). This is an intentional design decision, not an evaluation-budget heuristic; independent external changes start their own cascades. Other authorized evaluator clients may compile and evaluate the shared language separately using their own legitimate roots and scopes. No AST is semantic CTX state.
 
 `&&`, `||`, `??` and `?:` preserve lazy branch semantics. The logical operators use restricted scalar truthiness and return the selected **operand**, not a coerced boolean; `?:` requires a boolean condition. An unavailable capability in a branch that is never executed therefore need not be exercised at runtime, although `requiredCapabilities` remains the static union useful for planning and diagnostics.
 
@@ -245,7 +245,7 @@ Returns the evaluator clock's local calendar day at midnight as `YYYY-MM-DDT00:0
 
 #### `CalendarAddDuration(startDate: string, duration)` — `pure`
 
-Adds `{ years, months, days }` using calendar-aware year/month arithmetic and end-of-month clamping; it does not approximate months/years as fixed day counts. Returns a `YYYY-MM-DD` value, or `null` for invalid input.
+Adds `{ years, months, days }` using calendar-aware year/month arithmetic and end-of-month clamping; it does not approximate months/years as fixed day counts. Returns a `YYYY-MM-DD` value, or `null` for invalid inputs/out-of-range results. Dates use strict Gregorian `YYYY-MM-DD` with years `0001`–`9999`; valid ISO-like `T` time/offset suffixes are checked but retain the written civil day without timezone conversion. The companion `CalendarDurationBetween` applies the same input validation.
 
 ```text
 CalendarAddDuration('2024-01-31', duration)

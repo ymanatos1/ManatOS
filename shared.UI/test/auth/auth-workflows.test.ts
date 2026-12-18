@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { AuthApiFailure, AuthWorkflows, type AuthApiPort } from '../../src/node/auth/workflows.js';
+import { AuthActionTokens } from '../../src/node/auth/action-tokens.js';
 
 /**
  * Browser tabs/windows of the same browser profile send the same HttpOnly
@@ -36,6 +37,8 @@ describe('shared.UI browser Auth workflows', () => {
       expect(await workflows.restore(cookieSharedByBrowser), windowName).toEqual({
         status: 'authenticated',
         user,
+        authMethod: 'password',
+        expiresAt: signedIn.issued.expiresAt,
       });
     }
     expect(workflows.sessions.read(cookieSharedByBrowser)?.apiAccessToken).toBe(
@@ -85,5 +88,18 @@ describe('shared.UI browser Auth workflows', () => {
       90,
     );
     expect(error).toMatchObject({ status: 429, retryAfterSeconds: 90 });
+  });
+});
+
+describe('registration email verification', () => {
+  it('retains the original delivery address and consumes the credential exactly once', () => {
+    const tokens = new AuthActionTokens();
+    const token = tokens.issue('user-id', 'verify-email', 'original@example.test');
+    expect(tokens.consume(token, 'verify-email')).toEqual({
+      status: 'valid',
+      userId: 'user-id',
+      email: 'original@example.test',
+    });
+    expect(tokens.consume(token, 'verify-email')).toEqual({ status: 'invalid' });
   });
 });

@@ -15,9 +15,12 @@ export class ListColumnHeaderEmbedded extends ListEmbeddedBase {
   handleAction(event: UiEmbeddedActionEvent): UiListEffect | null {
     if (event.action !== 'sort' || event.field !== this.definition.field) return null;
     const view = this.context().readStatus<{ view?: string }>()?.view ?? 'main';
-    const column = uiListResolvedColumns(this.definition.entityKey, view)[
-      this.definition.columnIndex ?? -1
-    ];
+    const column = uiListResolvedColumns(
+      this.definition.entityKey,
+      view,
+      'EN',
+      this.runtimeCatalogue(),
+    )[this.definition.columnIndex ?? -1];
     return column?.field === event.field && column.sortable
       ? { type: 'set-sort', value: column.field }
       : null;
@@ -26,7 +29,10 @@ export class ListColumnHeaderEmbedded extends ListEmbeddedBase {
     const i = this.definition.columnIndex;
     if (i === undefined) throw new Error('List heading has no column index.');
     const view = this.context().readStatus<{ view?: string }>()?.view ?? 'main';
-    if (uiListResolvedColumns(this.definition.entityKey, view)[i]?.sortable)
+    if (
+      uiListResolvedColumns(this.definition.entityKey, view, 'EN', this.runtimeCatalogue())[i]
+        ?.sortable
+    )
       writer.add(target, 'sort', 'action', `[data-list-sort-field="${this.definition.field}"]`);
     writer.add(
       target,

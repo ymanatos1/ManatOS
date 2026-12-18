@@ -1,13 +1,20 @@
 import { Router, type Request } from 'express';
-import { ForbiddenAppError, NotFoundError, SysBOUserRole } from '@manatos/shared';
+import {
+  ForbiddenAppError,
+  NotFoundError,
+  SysBOUserRole,
+  isExternalProviderKey,
+  type UiAuthenticationMethod,
+} from '@manatos/shared/modern';
 import { operationContext } from '@manatos/shared/node';
 
 import { internalAuditActor } from '../../audit/audit-service.js';
-import { accessTokenStore, type SessionClientInfo } from '../../auth/access-token-store.js';
+import type { SessionClientInfo } from '../../auth/access-token-store.js';
 import { config } from '../../config.js';
 import type { SysBOUserService } from '../../services/sysbo/user-service.js';
 import { sendCommand, sendQuery } from '../response.js';
-import { parseEmailVerificationSource, publicUser } from './shared.js';
+import { publicUser } from '../../services/sysbo/public-record.js';
+import { parseEmailVerificationSource } from './shared.js';
 
 /** Trusted authentication/session bridge used before a normal Bearer session exists. */
 export function createInternalAuthRouter(users: SysBOUserService) {
@@ -80,9 +87,17 @@ export function createInternalAuthRouter(users: SysBOUserService) {
   router.post('/session', async (req, res) => {
     await operationContext.runRoot('Create trusted UI API session', async (scope) => {
       const userId = String(req.body?.userId ?? '');
-      scope.addContext({ userId, clientName: req.body?.clientName });
+      const claimedMethod: unknown = req.body?.authMethod ?? null;
+      if (
+        claimedMethod !== null &&
+        claimedMethod !== 'password' &&
+        !(typeof claimedMethod === 'string' && isExternalProviderKey(claimedMethod))
+      )
+        throw new ForbiddenAppError('Invalid trusted authentication method.');
+      const authMethod = claimedMethod as UiAuthenticationMethod | null;
+      scope.addContext({ userId, clientName: req.body?.clientName, authMethod });
 
-      const user = await users.get(userId);
+      const user = users.getCommittedUser(userId, false);
       if (!user) throw new NotFoundError('SysBOUser', userId);
       if (!user.enabled) {
         throw new ForbiddenAppError('Disabled SysBOUser cannot receive an API session.');
@@ -91,10 +106,11 @@ export function createInternalAuthRouter(users: SysBOUserService) {
         throw new ForbiddenAppError('Email verification is required before API session creation.');
       }
 
-      const token = accessTokenStore.create(
+      const token = users.issueSession(
         user,
         config.API_ACCESS_TOKEN_MINUTES,
         trustedSessionClientInfo(req),
+        authMethod,
       );
 
       sendCommand(res, `API session created successfully for user ${user.name}.`, {
@@ -103,7 +119,7 @@ export function createInternalAuthRouter(users: SysBOUserService) {
         sessionId: token.tokenId,
         expiresInSeconds: config.API_ACCESS_TOKEN_MINUTES * 60,
         expiresAt: new Date(token.expiresAt).toISOString(),
-        user: publicUser(user),
+        user: token.user,
       });
     });
   });

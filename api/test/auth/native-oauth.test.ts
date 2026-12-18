@@ -2,6 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHash, randomBytes } from 'node:crypto';
 import { SysBOUserRole, type SysBOUser } from '@manatos/shared';
 import { NativeOAuthService } from '../../src/auth/native-oauth-service.js';
+import { accessTokenStore, type SessionClientInfo } from '../../src/auth/access-token-store.js';
+import { AuthorizationService } from '../../src/auth/authorization-service.js';
+import { publicUser } from '../../src/services/sysbo/public-record.js';
+import type { InMemoryDataStore } from '../../src/storage/in-memory-data-store.js';
+import type { UiAuthenticationMethod } from '@manatos/shared/modern';
 import type { SysBOExtAuthProviderService } from '../../src/services/sysbo/external-auth-provider-service.js';
 import type { ExternalIdentityService } from '../../src/services/identity/external-identity-service.js';
 import type { SysBOUserService } from '../../src/services/sysbo/user-service.js';
@@ -31,7 +36,33 @@ function harness() {
       enabled: true,
     })),
   };
-  const users = { get: vi.fn(async () => testUser) };
+  const users = {
+    getCommittedUser: vi.fn(() => testUser),
+    issueSession: vi.fn(
+      (
+        user: SysBOUser,
+        minutes: number,
+        info: SessionClientInfo,
+        method: UiAuthenticationMethod | null,
+      ) => {
+        const token = accessTokenStore.create(
+          {
+            ...user,
+            permissions: new AuthorizationService({} as InMemoryDataStore).sessionPermissions({
+              userId: user.id,
+              userName: user.name,
+              role: user.role,
+              platformId: user.platformId,
+            }),
+          },
+          minutes,
+          info,
+          method,
+        );
+        return { ...token, user: { ...publicUser(user), permissions: token.permissions } };
+      },
+    ),
+  };
   const service = new NativeOAuthService(
     providers as unknown as SysBOExtAuthProviderService,
     identities as unknown as ExternalIdentityService,
@@ -107,6 +138,10 @@ describe('API Native OAuth broker', () => {
     expect(successful.value.pending).toBe(false);
     if (!successful.value.pending) {
       expect(successful.value.data.user.id).toBe(testUser.id);
+      expect(successful.value.data.user.permissions).toEqual(
+        accessTokenStore.validate(successful.value.data.accessToken)?.permissions,
+      );
+      expect(Object.keys(successful.value.data.user.permissions.platforms)).toEqual(['common']);
       expect(successful.value.data).toHaveProperty('accessToken');
       expect(successful.value.data.user).not.toHaveProperty('passwordHash');
     }

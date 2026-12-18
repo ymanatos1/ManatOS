@@ -26,8 +26,13 @@
               "../node_modules/bootstrap-icons/font/bootstrap-icons.css",
               "../shared.UI.NG/src/theme/Theme.css",
               "src/styles.css",
+              "../shared.UI/src/pages/entities/StatusPresentation.css",
+              "../shared.UI/src/pages/entities/UISActionButtons.css",
               "../shared.UI/src/pages/entities/FieldTools.css",
-              "../shared.UI/src/pages/entities/EntryUIViewSelector.css"
+              "../shared.UI/src/pages/entities/RichText.css",
+              "../shared.UI/src/pages/entities/EntryUIViewSelector.css",
+              "../shared.UI/src/pages/entities/EntryDensity.css",
+              "../shared.UI/src/pages/entities/UISViewMenu.css"
             ]
           }
         },
@@ -35,6 +40,17 @@
           "builder": "@angular/build:dev-server",
           "options": {
             "buildTarget": "ui.NG1:build"
+          }
+        },
+        "entry-layout-aot": {
+          "builder": "@angular/build:application",
+          "options": {
+            "browser": "test/entry-layout-aot-main.ts",
+            "tsConfig": "test/tsconfig.entry-layout-aot.json",
+            "index": "test/entry-layout-aot-index.html",
+            "outputPath": "dist/entry-layout-aot",
+            "baseHref": "/",
+            "styles": ["../shared.UI.NG/src/components/sys-bo/entry/Entry.css"]
           }
         }
       }

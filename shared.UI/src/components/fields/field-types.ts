@@ -1,4 +1,5 @@
 import type { UiEmbeddedControlEvent } from '../../runtime/component.js';
+import { uiPlatformImageUrl } from '../../browser/ui-platform-request.js';
 import {
   type ManatOSObjectMetadata,
   type MetadataLanguage,
@@ -6,9 +7,15 @@ import {
   type SysBOFieldType,
   type SysBOUIMetadata,
   type PreparedEntryRepresentation,
+  type ResolvedEntryRepresentation,
+  entryPhotoField,
+  isCanonicalGuidFieldValue,
   isEmptyEntryFieldValue,
+  fieldTextLengthIssues,
+  normalizeMetadataFieldValues,
+  resolveMetadataText,
   prepareEntryRepresentation,
-} from '@manatos/shared';
+} from '@manatos/shared/modern';
 
 /** Canonical metadata is retained by reference, not copied into every List cell. */
 export interface UiFieldMetadataContext {
@@ -17,6 +24,11 @@ export interface UiFieldMetadataContext {
   readonly entity: ManatOSObjectMetadata<Record<string, unknown>>;
   readonly field: SysBOFieldMetadata;
   readonly ui: SysBOUIMetadata | null;
+  /** Optional native owner: references/enum members come from its physical $runtime. */
+  readonly runtime?: Pick<
+    import('../../runtime/ctx2-ui-root.js').Ctx2UiRoot,
+    'entityMetadata' | 'entityUIMetadata' | 'enumItems'
+  >;
 }
 
 export type UiFieldReferences = Readonly<
@@ -74,6 +86,16 @@ export interface UiFieldBehavior extends UiFieldPolicy {
   readonly control: UiFieldControlPolicy;
   /** Return undefined for unsupported/invalid input; null is a deliberate clear. */
   decodeControl(event: UiEmbeddedControlEvent): unknown | undefined;
+  /** Complete an edit with canonical metadata normalization, retaining invalid input. */
+  completeEdit(value: unknown): unknown;
+  /** A Field's own value-setting tools; undefined delegates to generic Entry actions. */
+  toolValue(action: string, currentValue: unknown): unknown | undefined;
+  /** Field-specific clipboard projection; common Entry knows no concrete types. */
+  copyText(
+    value: unknown,
+    language: MetadataLanguage,
+    display?: { readonly relatedName?: string; readonly options?: readonly UiFieldOption[] },
+  ): string;
   readonly isPrimaryField: boolean;
   prepare(context: UiFieldMetadataContext): void;
   /** Plain text for editable/read-only form controls; never HTML. */
@@ -84,6 +106,13 @@ export interface UiFieldBehavior extends UiFieldPolicy {
     row?: Readonly<Record<string, unknown>>,
     references?: UiFieldReferences,
     showAsLink?: boolean,
+  ): string;
+  /** Rich primary-record label for selectors, without a navigation anchor. */
+  formatSelectorHtml(
+    value: unknown,
+    language: MetadataLanguage,
+    row?: Readonly<Record<string, unknown>>,
+    references?: UiFieldReferences,
   ): string;
 }
 
@@ -103,6 +132,87 @@ export function uiFieldIcon(icon: unknown): string {
     : '';
 }
 
+/** One metadata-resolved prefix for own-row and referenced Entry labels. */
+export function uiEntryLabelPrefix(
+  representation: ResolvedEntryRepresentation,
+  entityKey: string,
+  identity: unknown,
+  photoField: string | null,
+): string {
+  const icons = representation.icons.map(uiFieldIcon).filter(Boolean).join(' ');
+  const photo = representation.photo;
+  const descriptor =
+    photo && typeof photo === 'object' && !Array.isArray(photo)
+      ? (photo as Readonly<Record<string, unknown>>)
+      : null;
+  const url = typeof photo === 'string' ? photo : descriptor?.url;
+  const source =
+    !photoField || descriptor?.pending === true
+      ? null
+      : typeof url === 'string' && url
+        ? url
+        : descriptor && isCanonicalGuidFieldValue(identity)
+          ? `/_manatos/auth/resources/picture/${encodeURIComponent(entityKey)}/${encodeURIComponent(String(identity))}/${encodeURIComponent(photoField)}?variant=thumbnail&revision=${encodeURIComponent(String(descriptor.revision ?? ''))}`
+          : null;
+  const pictureUrl = source ? uiPlatformImageUrl(source) : null;
+  const thumbnail =
+    pictureUrl &&
+    (/^https:\/\/[^\s<>"']+$/i.test(pictureUrl) || /^\/(?!\/)[^\s<>"']+$/.test(pictureUrl))
+      ? `<img class="manatos-field-reference-photo" src="${escapeFieldHtml(pictureUrl)}" alt="" loading="lazy" />`
+      : '';
+  return `${icons ? `${icons} ` : ''}${thumbnail}`;
+}
+
+const fieldIssueTextKeys: Readonly<Record<string, string>> = {
+  'Required value': 'FieldRequiredValue',
+  'Invalid value': 'FieldInvalidValue',
+  'Invalid telephone number': 'FieldInvalidTelephone',
+  'Invalid option': 'FieldInvalidOption',
+  'Unavailable declared enum': 'FieldUnavailableOptions',
+  'Invalid duration': 'FieldInvalidDuration',
+  'Invalid date': 'FieldInvalidDate',
+  'Invalid or ambiguous date/time': 'FieldInvalidDateTime',
+  'Fixed invocation value does not match': 'FieldFixedValueMismatch',
+  'Reference is not eligible': 'FieldIneligibleReference',
+};
+
+/** Localize canonical Field issues at presentation time, never in validation state. */
+export function localizeUiFieldIssue(
+  issue: string,
+  type: SysBOFieldType,
+  language: MetadataLanguage,
+): string {
+  // The canonical normalizer retains its technical diagnostic in state.
+  // Only the visible Field presentation uses the human-readable reason.
+  if (/^Invalid normalization for Field '.+'\.$/.test(issue))
+    return resolveMetadataText(
+      type === 'email'
+        ? '@CM.FieldInvalidEmail'
+        : type === 'telephone'
+          ? '@CM.FieldInvalidTelephone'
+          : '@CM.FieldInvalidValue',
+      language,
+    );
+  const key = fieldIssueTextKeys[issue];
+  if (typeof key === 'string') return resolveMetadataText(`@CM.${key}`, language);
+  const length = /^(Minimum|Maximum) (\d+) characters$/.exec(issue);
+  if (length)
+    return resolveMetadataText(`@CM.Field${length[1]}Length`, language).replace(
+      '{count}',
+      length[2]!,
+    );
+  return resolveMetadataText(issue, language);
+}
+
+/** Use the same normalizer as API Saving; never mutate the supplied record. */
+export function normalizeUiFieldEditValue(field: SysBOFieldMetadata, value: unknown): unknown {
+  if (!field.normalize && field.type !== 'telephone') return value;
+  return normalizeMetadataFieldValues(
+    { fieldDefinition: { [field.key]: field } },
+    { [field.key]: value },
+  )[field.key];
+}
+
 export abstract class UiSimpleFieldBehavior implements UiFieldBehavior {
   abstract readonly type: SysBOFieldType;
   /** Unsupported editors never become writable merely because metadata allows editing. */
@@ -115,14 +225,17 @@ export abstract class UiSimpleFieldBehavior implements UiFieldBehavior {
   ): readonly string[] {
     void _options;
     const issues: string[] = [];
-    if (required && isEmptyEntryFieldValue(value)) issues.push('Required value');
     const spec = this.metadata?.field;
-    if (typeof value === 'string' && value !== '') {
-      if (spec?.maxLength !== undefined && value.length > spec.maxLength)
-        issues.push(`Maximum ${spec.maxLength} characters`);
-      if (spec?.minLength !== undefined && value.length < spec.minLength)
-        issues.push(`Minimum ${spec.minLength} characters`);
+    let candidate = value;
+    if (spec) {
+      try {
+        candidate = normalizeUiFieldEditValue(spec, value);
+      } catch (error) {
+        issues.push(error instanceof Error ? error.message : 'Invalid value');
+      }
     }
+    if (required && isEmptyEntryFieldValue(candidate)) issues.push('Required value');
+    if (spec) issues.push(...fieldTextLengthIssues(spec, candidate));
     return issues;
   }
   /** Most Field types have no predefined filter choices. */
@@ -143,8 +256,28 @@ export abstract class UiSimpleFieldBehavior implements UiFieldBehavior {
     return event.value;
   }
 
+  completeEdit(value: unknown): unknown {
+    try {
+      return this.metadata ? normalizeUiFieldEditValue(this.metadata.field, value) : value;
+    } catch {
+      // Validation exposes the normalization error; keep the user's raw candidate.
+      return value;
+    }
+  }
+
+  toolValue(_action: string, _currentValue: unknown): unknown | undefined {
+    void _action;
+    void _currentValue;
+    return undefined;
+  }
+
+  copyText(value: unknown, language: MetadataLanguage): string {
+    return this.formatText(value, language);
+  }
+
   protected metadata: UiFieldMetadataContext | null = null;
   private entryRepresentation: PreparedEntryRepresentation | null = null;
+  private photoField: string | null = null;
   private primaryField = false;
   get isPrimaryField(): boolean {
     return this.primaryField;
@@ -157,14 +290,48 @@ export abstract class UiSimpleFieldBehavior implements UiFieldBehavior {
     this.metadata = context;
     this.primaryField = context.fieldKey === context.entity.primaryField;
     this.entryRepresentation = this.isPrimaryField
-      ? prepareEntryRepresentation(context.entity, context.ui)
+      ? prepareEntryRepresentation(
+          context.entity,
+          context.ui,
+          context.runtime?.enumItems.bind(context.runtime),
+        )
       : null;
+    this.photoField = this.isPrimaryField ? entryPhotoField(context.entity) : null;
   }
 
   formatText(value: unknown, language: MetadataLanguage): string {
     void language;
     if (value === null || value === undefined) return '';
     return typeof value === 'object' ? JSON.stringify(value) : String(value);
+  }
+
+  /** Preserve the field's rich presentation and primary-record prefix without links. */
+  formatSelectorHtml(
+    value: unknown,
+    language: MetadataLanguage,
+    row?: Readonly<Record<string, unknown>>,
+    references?: UiFieldReferences,
+  ): string {
+    return this.withPrimaryEntryPrefix(
+      this.formatValueHtml(value, language, row, references, true),
+      language,
+      row,
+    );
+  }
+
+  protected withPrimaryEntryPrefix(
+    content: string,
+    language: MetadataLanguage,
+    row?: Readonly<Record<string, unknown>>,
+  ): string {
+    if (!this.metadata || !this.entryRepresentation) return content;
+    const prefix = uiEntryLabelPrefix(
+      this.entryRepresentation(row ?? {}, { language }),
+      this.metadata.entityKey,
+      row?.id,
+      this.photoField,
+    );
+    return prefix ? `<span class="manatos-field-entry-label">${prefix}${content}</span>` : content;
   }
 
   /** List cells opt into opening the owning record; type-specific HTML remains the same. */
@@ -188,14 +355,9 @@ export abstract class UiSimpleFieldBehavior implements UiFieldBehavior {
     )
       return html;
     const href = `/bo/${encodeURIComponent(this.metadata.entityKey)}/${encodeURIComponent(recordId)}`;
-    const icons =
-      this.entryRepresentation?.(row ?? {}, { language })
-        .icons.map(uiFieldIcon)
-        .filter(Boolean)
-        .join(' ') ?? '';
     // A typed value might already have a link (e.g. mailto). Never nest anchors.
     const content = /<a\b/i.test(html) ? escapeFieldHtml(this.formatText(value, language)) : html;
-    return `<a class="manatos-field-entry-name" href="${href}">${icons ? `${icons} ` : ''}${content}</a>`;
+    return `<a class="manatos-field-entry-name" data-uis-entry-own-link href="${href}">${this.withPrimaryEntryPrefix(content, language, row)}</a>`;
   }
 
   protected formatValueHtml(

@@ -9,7 +9,11 @@ import {
   type UiStorageTab,
 } from '@manatos/shared-ui';
 import type { PopupContext } from '../../surfaces/PopupContext';
-import { localizeStorage } from './StorageLocale';
+import {
+  localizeLegacyStorageMetadata,
+  localizeKnownStorageStatus,
+  resolveMetadataText,
+} from '@manatos/shared/modern';
 
 /**
  * Native reactive bridge; UiStorageWorkflowController owns ALL editable values,
@@ -27,7 +31,7 @@ export class StorageWizardState {
   readonly busy = computed(() => this.observe().busy);
   readonly error = computed(() => this.observe().error);
   readonly notice = computed(() =>
-    this.observe().notice ? this.translate(this.observe().notice) : '',
+    this.observe().notice ? this.translateStatus(this.observe().notice) : '',
   );
   readonly connectionState = computed(() => this.observe().connectionState);
   readonly databaseState = computed(() => this.observe().databaseState);
@@ -63,7 +67,7 @@ export class StorageWizardState {
       new UiBrowserAdministrationClient(),
       (tabId) => this.popup?.acknowledgeTab(tabId),
       () => {
-        this.popup?.setNotice(this.t('Configuration saved.', 'Η ρύθμιση αποθηκεύτηκε.'));
+        this.popup?.setNotice(this.t('@SETTINGS.StorageConfigurationSaved'));
         this.popup?.commitBaseline();
         onCommitted();
       },
@@ -94,7 +98,7 @@ export class StorageWizardState {
   }
 
   translate(value: string): string {
-    return localizeStorage(value, this.language());
+    return localizeLegacyStorageMetadata(value, this.language());
   }
 
   adapterGroups(): readonly {
@@ -105,7 +109,7 @@ export class StorageWizardState {
     for (const adapter of this.snapshot().adapters) {
       const family =
         adapter.familyPath.map((name) => this.translate(name)).join(' › ') ||
-        this.t('Other', 'Άλλο');
+        this.t('@SETTINGS.StorageOther');
       const members = groups.get(family) ?? [];
       members.push(adapter);
       groups.set(family, members);
@@ -122,8 +126,16 @@ export class StorageWizardState {
     return (this.adapter()?.familyPath ?? []).map((value) => this.translate(value)).join(' / ');
   }
 
-  t(en: string, el: string): string {
-    return this.language() === 'EL' ? el : en;
+  t(reference: string, legacyGreek?: string): string {
+    return reference.startsWith('@')
+      ? resolveMetadataText(reference, this.language())
+      : this.language() === 'EL'
+        ? (legacyGreek ?? reference)
+        : reference;
+  }
+
+  translateStatus(value: string): string {
+    return localizeKnownStorageStatus(value, this.language());
   }
 
   hasUnsavedChanges(): boolean {

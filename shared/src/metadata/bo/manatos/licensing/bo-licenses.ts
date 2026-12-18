@@ -56,8 +56,8 @@ export const sysBOLicensesMetadata: SysBOMetadata<SysBOLicense> = {
       required: true,
     },
 
-    platformId: {
-      key: 'platformId',
+    licensedPlatformId: {
+      key: 'licensedPlatformId',
       label: '@EN.manatos.licensing.licenses.label.Platform' /* Platform */,
       type: 'enum',
       order: 30,

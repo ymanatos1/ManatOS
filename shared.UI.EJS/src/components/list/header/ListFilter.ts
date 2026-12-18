@@ -1,8 +1,18 @@
+import { resolveMetadataText } from '@manatos/shared/modern';
 import type { ListNativeRoute } from '../ListNativeInteractions.js';
 import { renderNativeComponent } from '../../native-template.js';
-import { uiListFilterFields, type UiListPageLevel } from '@manatos/shared-ui';
-import { renderListFilterField, updateListFilterField } from './ListFilterField.js';
-import type { MetadataLanguage } from '@manatos/shared';
+import {
+  uiEntryPanelLanguage,
+  uiListFilterFields,
+  type UiListPageLevel,
+  type UiRuntimeCatalogue,
+} from '@manatos/shared-ui';
+import {
+  renderListFilterField,
+  updateListFilterField,
+  updateListFilterFieldPresentation,
+} from './ListFilterField.js';
+import type { MetadataLanguage } from '@manatos/shared/modern';
 import { EjsTransientMenus } from '../../../runtime/transient-menu.js';
 /**
  * Native Filter owns panel visibility/docking and the registered filter Field child set.
@@ -11,11 +21,10 @@ import { EjsTransientMenus } from '../../../runtime/transient-menu.js';
  * ListNativeInteractions.
  */
 export function renderListFilter(language: MetadataLanguage = 'EN'): string {
-  const el = language === 'EL';
   return renderNativeComponent('ListFilter', {
-    Label: el ? 'Φίλτρα' : 'Filters',
-    RefreshTitle: el ? 'Ανανέωση' : 'Refresh',
-    RefreshLabel: el ? 'Ανανέωση λίστας' : 'Refresh list',
+    Label: resolveMetadataText('@UIS.ListFilters', language),
+    RefreshTitle: resolveMetadataText('@UIS.ListRefresh', language),
+    RefreshLabel: resolveMetadataText('@UIS.ListRefreshList', language),
   });
 }
 
@@ -27,14 +36,19 @@ export function updateListFilter(
   level: UiListPageLevel,
   entityKey: string,
   language: MetadataLanguage,
+  runtime?: UiRuntimeCatalogue,
 ): void {
   const filter = host.querySelector<HTMLElement>('[data-list-layout="ListFilter"]');
   if (!filter) return;
   const refresh = filter.querySelector<HTMLButtonElement>('[data-list-refresh]');
+  const filterLabel = resolveMetadataText('@UIS.ListFilters', language);
+  const toggleLabel = filter.querySelector<HTMLButtonElement>('[data-list-toggle-filters]');
+  if (toggleLabel?.lastChild?.nodeType === 3) toggleLabel.lastChild.textContent = ` ${filterLabel}`;
   if (refresh) {
+    refresh.title = resolveMetadataText('@UIS.ListRefresh', language);
+    refresh.setAttribute('aria-label', resolveMetadataText('@UIS.ListRefreshList', language));
     refresh.disabled = level.state.list.loading;
-    const label = refresh.querySelector<HTMLElement>('[data-list-refresh-label]');
-    if (label) label.textContent = language === 'EL' ? 'Ανανέωση' : 'Refresh';
+    refresh.hidden = false;
   }
   const toggle = filter.querySelector<HTMLButtonElement>('[data-list-toggle-filters]');
   if (toggle) toggle.setAttribute('aria-expanded', String(level.state.list.filtersVisible));
@@ -45,8 +59,17 @@ export function updateListFilter(
   );
   if (!panel) return;
   panel.hidden = !level.state.list.filtersVisible;
-  const definitions = uiListFilterFields(entityKey, language, level.state.list.view);
-  const version = `${entityKey}:${language}:${level.state.list.view}`;
+  const previous = panel.dataset['filterLanguage'];
+  const panelLanguage = uiEntryPanelLanguage(
+    language,
+    level.state.list.filtersVisible,
+    previous === 'EN' || previous === 'EL' ? previous : undefined,
+  );
+  panel.dataset['filterLanguage'] = panelLanguage;
+  const definitions = uiListFilterFields(entityKey, panelLanguage, level.state.list.view, runtime);
+  const version = `${entityKey}:${level.state.list.view}:${definitions
+    .map((field) => `${field.field}:${field.options.map((option) => option.value).join(',')}`)
+    .join('|')}`;
   if (panel.dataset['filterVersion'] !== version) {
     // Keep the dock action declared by ListFilter.html; only this Filter's
     // concrete Field children are replaced when their definitions change.
@@ -55,25 +78,32 @@ export function updateListFilter(
       .forEach((child) => child.remove());
     panel.insertAdjacentHTML(
       'beforeend',
-      definitions.map((field) => renderListFilterField(field, language)).join(''),
+      definitions.map((field) => renderListFilterField(field, panelLanguage)).join(''),
     );
     panel.dataset['filterVersion'] = version;
   }
   const dock = panel.querySelector<HTMLButtonElement>('[data-list-filter-dock]');
   if (dock) {
-    dock.setAttribute(
-      'aria-label',
-      level.state.list.filtersDocked ? 'Undock filters' : 'Dock filters',
+    const label = resolveMetadataText(
+      level.state.list.filtersDocked ? '@UIS.ListUndockFilters' : '@UIS.ListDockFilters',
+      panelLanguage,
     );
-    dock.title = level.state.list.filtersDocked ? 'Open floating filters' : 'Dock filters';
+    const title = resolveMetadataText(
+      level.state.list.filtersDocked ? '@UIS.ListOpenFloatingFilters' : '@UIS.ListDockFilters',
+      panelLanguage,
+    );
+    if (dock.getAttribute('aria-label') !== label) dock.setAttribute('aria-label', label);
+    if (dock.title !== title) dock.title = title;
     const icon = dock.querySelector('i');
-    if (icon)
-      icon.className = level.state.list.filtersDocked
-        ? 'bi bi-arrows-angle-contract'
-        : 'bi bi-layout-sidebar-inset';
+    const iconClass = level.state.list.filtersDocked
+      ? 'bi bi-arrows-angle-contract'
+      : 'bi bi-layout-sidebar-inset';
+    if (icon && icon.className !== iconClass) icon.className = iconClass;
   }
-  for (const definition of definitions)
+  for (const definition of definitions) {
+    updateListFilterFieldPresentation(panel, definition, panelLanguage);
     updateListFilterField(panel, definition.field, level.data.filters[definition.field] ?? '');
+  }
   const header = filter.closest<HTMLElement>('.manatos-list-header');
   if (!header) return;
   if (level.state.list.filtersVisible && level.state.list.filtersDocked)

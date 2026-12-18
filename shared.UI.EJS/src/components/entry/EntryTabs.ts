@@ -1,5 +1,5 @@
 import { renderNativeComponent } from '../native-template.js';
-import type { UiEntryTab } from '@manatos/shared-ui';
+import type { UiEntryTab, UiRuntimeCatalogue } from '@manatos/shared-ui';
 import { renderEntryLayout } from './fields/FormField.js';
 
 /** EJS adapter only; active-tab mutation is delegated to shared EntryRuntime.
@@ -29,14 +29,15 @@ export function renderEntryTabs(tabs: readonly UiEntryTab[]): string {
 export function renderEntryPanels(
   tabs: readonly UiEntryTab[],
   entityKey: string,
-  language: import('@manatos/shared').MetadataLanguage,
+  language: import('@manatos/shared/modern').MetadataLanguage,
+  runtime?: UiRuntimeCatalogue,
 ): string {
   return tabs
     .map((tab, index) =>
       renderNativeComponent(
         'EntryPanel',
-        { Id: tab.id, Index: index },
-        { Layout: renderEntryLayout(tab.layout, entityKey, language) },
+        { Id: tab.id, Index: index, Mode: tab.layoutMode, Readonly: String(tab.readOnly === true) },
+        { Layout: renderEntryLayout(tab.layout, entityKey, language, runtime) },
       ),
     )
     .join('');
@@ -49,6 +50,8 @@ export function updateEntryTabs(
   selected: string,
 ): void {
   for (const button of element.querySelectorAll<HTMLElement>('[data-entry-tab]')) {
+    const tab = tabs.find((item) => item.id === button.dataset['entryTab']);
+    if (tab && button.lastChild?.nodeType === 3) button.lastChild.textContent = ` ${tab.label}`;
     button.setAttribute('aria-selected', String(button.dataset['entryTab'] === selected));
   }
   for (const [index, tab] of tabs.entries()) {

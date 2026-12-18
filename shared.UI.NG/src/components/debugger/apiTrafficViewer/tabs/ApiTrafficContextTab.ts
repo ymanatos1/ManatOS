@@ -1,6 +1,6 @@
 import { Component, OnChanges, computed, input, signal } from '@angular/core';
-import type { ApiDiagnosticContextSnapshot } from '@manatos/shared';
-import { createApiTrafficContextRuntime } from '@manatos/shared-ui';
+import type { ApiDiagnosticContextSnapshot } from '@manatos/shared/modern';
+import { createApiTrafficContextSource } from '@manatos/shared-ui';
 
 import { CtxTree } from '../../ctxViewer/CtxTree';
 
@@ -17,7 +17,7 @@ export class ApiTrafficContextTab implements OnChanges {
   readonly expandAllInitially = input(false);
 
   protected readonly selectedPath = signal('ctx');
-  protected readonly source = computed(() => createApiTrafficContextRuntime(this.value()));
+  protected readonly source = computed(() => createApiTrafficContextSource(this.value()));
 
   ngOnChanges(): void {
     this.selectedPath.set('ctx');

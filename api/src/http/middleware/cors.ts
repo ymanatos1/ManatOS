@@ -1,5 +1,10 @@
 import type { RequestHandler } from 'express';
 
+import {
+  MANATOS_API_DIAGNOSTICS_ENVELOPE_HEADER,
+  MANATOS_API_DIAGNOSTICS_HEADER,
+} from '@manatos/shared/modern';
+
 import { config } from '../../config.js';
 
 const allowedMethods = Object.freeze(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
@@ -8,14 +13,21 @@ const allowedHeaders = Object.freeze([
   'Authorization',
   'Content-Type',
   'x-client-name',
-  'x-manatos-diagnostics',
+  MANATOS_API_DIAGNOSTICS_HEADER,
+  'x-manatos-platform-id',
   'x-manatos-transaction-id',
   'x-request-id',
 ]);
 
 const allowedHeaderNames = new Set(allowedHeaders.map((name) => name.toLowerCase()));
 
-const exposedHeaders = Object.freeze(['x-manatos-transaction-id', 'x-request-id']);
+const exposedHeaders = Object.freeze([
+  MANATOS_API_DIAGNOSTICS_ENVELOPE_HEADER,
+  'x-manatos-transaction-id',
+  'x-request-id',
+  'x-manatos-api-run-id',
+  'x-manatos-api-internal-id',
+]);
 
 /**
  * Origin resolver contract deliberately supports asynchronous implementations.

@@ -6,7 +6,12 @@
     [caption]="column.caption"
     [index]="columnIndex"
     [field]="column.field"
-    [sortable]="column.sortable ?? false"
+    [sortable]="(column.sortable ?? false) && sortAvailable()"
+    [embedded]="embeddedColumns() !== null"
+    [embeddedLoading]="embeddedLoading()"
+    [embeddedSortField]="embeddedSortField()"
+    [embeddedSortDirection]="embeddedSortDirection()"
+    (sortRequested)="sortRequested.emit($event)"
   />
   }
 </div>

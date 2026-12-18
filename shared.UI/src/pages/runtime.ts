@@ -1,4 +1,4 @@
-import type { UiPageIdentity } from '@manatos/shared';
+import type { UiPageIdentity } from '@manatos/shared/modern';
 
 import { uiPageFolderUrl, type UiPageContentSource } from './source.js';
 

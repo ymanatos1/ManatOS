@@ -1,7 +1,6 @@
 import { createRequire } from 'node:module';
-import { inspect } from 'node:util';
 
-import { ValidationAppError } from '@manatos/shared';
+import { ValidationAppError } from '@manatos/shared/modern';
 
 import { logger } from '../../../../logging/logger.js';
 
@@ -97,127 +96,97 @@ function loadOptionalPackage(name: string): unknown {
   }
 }
 
-function driverErrorMessage(error: unknown): string {
-  const messages: string[] = [];
-  const seen = new Set<unknown>();
-
-  const add = (value: unknown) => {
-    if (typeof value !== 'string') return;
-    const message = value.trim();
-    if (
-      !message ||
-      message === '[object Object]' ||
-      message === 'ConnectionError' ||
-      message.includes('[object Object]')
+/** Keep SQL diagnostics useful without inspecting arbitrary native-driver objects,
+ * calling application-supplied getters/toString, or serializing hidden fields. */
+function safeDriverText(input: string): string {
+  return input
+    .slice(0, 1_024)
+    .replace(
+      /\b(password|pwd|token|secret|credential|privateKey|connectionString|sessionId|apiKey)\s*[:=]\s*(?:"[^"]*"|'[^']*'|\{[^}]*\}|[^,;\s}\]]+)/gi,
+      '$1=[REDACTED]',
     )
-      return;
-    messages.push(message);
-  };
+    .replace(/(\b[a-z]+:\/\/[^:/\s]+:)[^@/\s]+@/gi, '$1[REDACTED]@');
+}
 
-  const visit = (value: unknown, depth = 0) => {
-    if (value == null || depth > 6 || seen.has(value)) return;
+function ownDriverValue(value: unknown, name: string): unknown {
+  if (!value || typeof value !== 'object') return undefined;
+  try {
+    const descriptor = Object.getOwnPropertyDescriptor(value, name);
+    return descriptor && 'value' in descriptor ? descriptor.value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const driverMessageKeys = ['message', 'description', 'details'] as const;
+const driverCodeKeys = ['code', 'sqlState', 'state', 'number', 'responseCode'] as const;
+const driverCauseKeys = [
+  'originalError',
+  'cause',
+  'error',
+  'parent',
+  'nativeError',
+  'driverError',
+  'errors',
+] as const;
+
+function driverErrorMessage(error: unknown): string {
+  const messages = new Set<string>();
+  const visited = new Set<object>();
+  let remaining = 32;
+  const add = (raw: unknown) => {
+    if (typeof raw !== 'string' || messages.size >= 12) return;
+    const text = safeDriverText(raw.trim());
+    if (text && text !== '[object Object]' && text !== 'ConnectionError') messages.add(text);
+  };
+  const visit = (value: unknown, depth: number): void => {
+    if (--remaining < 0 || depth > 4 || value == null) return;
     if (typeof value === 'string') {
       add(value);
       return;
     }
-    if (typeof value !== 'object') return;
-    seen.add(value);
-
-    // Driver errors frequently keep their useful diagnostics on non-enumerable
-    // own properties. Read both the known error fields and every own property
-    // rather than relying on JSON.stringify(), which can reduce a native ODBC
-    // ConnectionError to merely { name: 'ConnectionError' }.
-    const record = value as Record<string, unknown>;
-    for (const key of ['message', 'description', 'details']) {
-      try {
-        visit(record[key], depth + 1);
-      } catch {
-        // Ignore hostile/native accessors and continue collecting diagnostics.
+    if (typeof value !== 'object' || visited.has(value)) return;
+    visited.add(value);
+    for (const key of driverMessageKeys) visit(ownDriverValue(value, key), depth + 1);
+    for (const key of driverCodeKeys) {
+      const code = ownDriverValue(value, key);
+      if (typeof code === 'string' || typeof code === 'number') {
+        add(`${key}: ${String(code)}`);
       }
     }
-
-    for (const key of ['code', 'sqlState', 'state', 'number']) {
+    for (const key of driverCauseKeys) {
+      const cause = ownDriverValue(value, key);
+      let array = false;
       try {
-        const raw = record[key];
-        if (typeof raw === 'string' || typeof raw === 'number') {
-          const text = String(raw).trim();
-          if (text) messages.push(`${key}: ${text}`);
-        }
+        array = Array.isArray(cause);
       } catch {
-        // Ignore native accessor failures.
+        /* Ignore revoked Proxies. */
       }
-    }
-
-    const preferred = new Set([
-      'originalError',
-      'cause',
-      'error',
-      'parent',
-      'info',
-      'nativeError',
-      'driverError',
-      'errors',
-      'precedingErrors',
-      'odbcErrors',
-    ]);
-    for (const key of preferred) {
-      try {
-        const nested = record[key];
-        if (Array.isArray(nested)) nested.forEach((item) => visit(item, depth + 1));
-        else visit(nested, depth + 1);
-      } catch {
-        // Ignore native accessor failures.
+      if (!array) {
+        visit(cause, depth + 1);
+        continue;
       }
-    }
-
-    for (const key of Object.getOwnPropertyNames(value)) {
-      if (key === 'stack' || key === 'name' || preferred.has(key)) continue;
-      try {
-        visit(record[key], depth + 1);
-      } catch {
-        // Ignore native accessor failures.
+      const length = ownDriverValue(cause, 'length');
+      if (!Number.isSafeInteger(length) || (length as number) < 0) continue;
+      for (let i = 0; i < Math.min(length as number, 12); i += 1) {
+        visit(ownDriverValue(cause, String(i)), depth + 1);
       }
-    }
-
-    try {
-      const rendered = String(value);
-      if (rendered && rendered !== '[object Object]' && rendered !== 'ConnectionError')
-        add(rendered);
-    } catch {
-      // Ignore native toString failures.
     }
   };
-
-  visit(error);
-  const unique = [...new Set(messages)];
-  if (unique.length) return unique.join(' · ');
-
-  const name =
-    typeof error === 'object' && error !== null && 'name' in error
-      ? String((error as { name?: unknown }).name ?? '').trim()
-      : '';
-  return name
-    ? `${name}: the database driver did not expose a more specific diagnostic.`
-    : 'The database driver returned an unrecognized error.';
+  visit(error, 0);
+  return [...messages].join(' · ') || 'The database driver returned an unrecognized error.';
 }
 
-function driverDiagnostic(error: unknown): string {
-  let rendered = '';
-  try {
-    rendered = inspect(error, {
-      depth: 8,
-      showHidden: true,
-      getters: false,
-      breakLength: 160,
-      maxArrayLength: 50,
-      maxStringLength: 4_000,
-    });
-  } catch {
-    rendered = String(error ?? 'Unknown driver error');
+/** Only explicit bounded structured fields: no util.inspect(showHidden), stack,
+ * connection configuration, or driver-provided arbitrary object serialization. */
+function driverDiagnostic(error: unknown): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  for (const name of ['name', ...driverCodeKeys]) {
+    const value = ownDriverValue(error, name);
+    if (typeof value === 'string') result[name] = safeDriverText(value);
+    else if (typeof value === 'number' && Number.isFinite(value)) result[name] = value;
   }
-  return rendered
-    .replace(/(password|pwd)\s*[:=]\s*(['"]?)[^,;\s}\]]+/gi, '$1=<redacted>')
-    .replace(/(Password|Pwd)=([^;]*)/gi, '$1=<redacted>');
+  return result;
 }
 
 function sqlServerConnectionSummary(settings: Settings, database: string) {
@@ -261,7 +230,7 @@ function sqlServerType(column: RdbmsDesiredColumn): string {
     case 'number':
       return 'decimal(38,10)';
     case 'date':
-      return 'date';
+      return 'datetime2(3)';
     case 'datetime':
       return 'datetime2(3)';
     case 'string':
@@ -286,7 +255,7 @@ function mariaDbType(column: RdbmsDesiredColumn): string {
     case 'number':
       return 'decimal(38,10)';
     case 'date':
-      return 'date';
+      return 'datetime(3)';
     case 'datetime':
       return 'datetime(3)';
     case 'string':
@@ -339,7 +308,7 @@ function postgresqlType(column: RdbmsDesiredColumn): string {
     case 'number':
       return 'numeric(38,10)';
     case 'date':
-      return 'date';
+      return 'timestamp(3) without time zone';
     case 'datetime':
       return 'timestamp(3) with time zone';
     case 'string':
@@ -477,8 +446,8 @@ class SqlServerTargetOperations implements StorageTargetOperations {
       const message = driverErrorMessage(error);
       logger.error('SQL Server target operation failed', {
         ...connectionSummary,
-        message,
-        driverDiagnostic: driverDiagnostic(error),
+        driverMessage: message,
+        driverMetadata: driverDiagnostic(error),
       });
       throw new ValidationAppError(`SQL Server operation failed: ${message}`);
     } finally {

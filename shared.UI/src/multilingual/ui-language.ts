@@ -5,7 +5,7 @@ import {
   SUPPORTED_LANGUAGE_CATALOGUE,
   type LanguageCatalogue,
   type LanguageDefinition,
-} from '@manatos/shared';
+} from '@manatos/shared/modern';
 
 export type UiLanguageDefinition = LanguageDefinition;
 export type UiLanguageCatalogue = LanguageCatalogue;
@@ -39,8 +39,15 @@ const UI_STATUS_KEYS: Readonly<Record<string, string>> = {
   'Sign Out could not be confirmed. The local session is blocked; retry to finish signing out.':
     '@CM.SignOutNotConfirmed',
   'Checking connectivity…': '@CM.CheckingConnectivity',
+  'API reachable; service initialization is unavailable.': '@CM.BootstrapUnavailable',
+  'Session recovery is incomplete. Retry when the session service is available.':
+    '@CM.SessionRecoveryIncomplete',
+  'Checking EJS1 page resources…': '@CM.CheckingEjs1PageResources',
+  'EJS1 recovery is incomplete. Retry when the UI host is available.': '@CM.Ejs1RecoveryIncomplete',
   'ManatOS is still unavailable.': '@CM.ManatOsStillUnavailable',
   'Connected. Closing the previous session…': '@CM.ClosingPreviousSession',
+  'Connected. Sign in again with the original account to recover your workspace.':
+    '@CM.OutageReauthenticate',
   'Could not close the previous session. Retry when connected.': '@CM.PreviousSessionNotClosed',
 };
 

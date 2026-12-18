@@ -1,9 +1,11 @@
+import type { PopupPresentationRuntime } from '../../surfaces/PopupPresentationContracts.js';
 import { createNativeElement } from '../../native-template.js';
 import { escapeHtml } from '../../../rendering/html.js';
 import {
-  multilingual,
+  isPopupFormattedText,
+  resolvePopupTextParts,
+  type UiPopupFormattedText,
   type UiPopupNoteDefinition,
-  type UiPopupRuntime,
   type UiPopupText,
 } from '@manatos/shared-ui';
 
@@ -15,11 +17,25 @@ import {
  */
 export class NoteContent {
   constructor(private readonly language: () => 'EN' | 'EL') {}
-  private text(value: UiPopupText): string {
-    return multilingual(this.language(), []).resolve(value);
+  private renderText(copy: HTMLElement, value: UiPopupText | UiPopupFormattedText): void {
+    const parts = resolvePopupTextParts(value, this.language());
+    if (!isPopupFormattedText(value)) {
+      copy.textContent = parts[0]?.text ?? '';
+      return;
+    }
+    copy.textContent = '';
+    for (const part of parts) {
+      if (part.plain) {
+        copy.append(copy.ownerDocument.createTextNode(part.text));
+      } else {
+        const emphasis = copy.ownerDocument.createElement(part.bold ? 'strong' : 'em');
+        emphasis.textContent = part.text;
+        copy.append(emphasis);
+      }
+    }
   }
 
-  append(item: UiPopupNoteDefinition, parent: HTMLElement, popup: UiPopupRuntime): void {
+  append(item: UiPopupNoteDefinition, parent: HTMLElement, popup: PopupPresentationRuntime): void {
     const note = createNativeElement(
       'AuthNote',
       { Id: item.id, Text: '' },
@@ -44,14 +60,16 @@ export class NoteContent {
           : undefined;
     const copy = note.querySelector<HTMLElement>('[data-ejs-static-note-text]');
     if (!copy) throw new Error('AuthNote template is missing its text slot.');
-    copy.textContent =
+    this.renderText(
+      copy,
       source && (typeof source === 'string' || (typeof source === 'object' && 'EN' in source))
-        ? this.text(source as UiPopupText)
-        : this.text(item.text);
+        ? (source as UiPopupText)
+        : item.text,
+    );
     parent.append(note);
   }
 
-  refresh(element: HTMLElement, runtime: UiPopupRuntime): void {
+  refresh(element: HTMLElement, runtime: PopupPresentationRuntime): void {
     for (const node of element.querySelectorAll<HTMLElement>('[data-ejs-static-note]')) {
       const owner = node.closest<HTMLElement>('[data-ejs-tab-panel]');
       const tab = runtime.views.find((entry) => entry.id === owner?.dataset['ejsTabPanel']);
@@ -60,7 +78,7 @@ export class NoteContent {
         .find((entry) => entry.id === node.dataset['ejsStaticNote']);
       if (item?.kind !== 'note') continue;
       const copy = node.querySelector<HTMLElement>('[data-ejs-static-note-text]');
-      if (copy) copy.textContent = this.text(item.text);
+      if (copy) this.renderText(copy, item.text);
     }
   }
 }

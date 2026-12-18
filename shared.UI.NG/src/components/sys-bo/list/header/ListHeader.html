@@ -3,9 +3,10 @@
   <div class="manatos-list-header-main">
     <span class="manatos-list-count"
       ><strong data-list-count>{{ context.level()?.state?.list?.total ?? 0 }}</strong> {{
-      context.language() === 'EL' ? 'εγγραφές' : 'entries' }}</span
+      countLabel(context.level()?.state?.list?.total ?? 0, context.language()) }}</span
     >
-    @if (context.level()?.control?.invocation?.params?.['showControls'] !== false) {
+    @if (context.level()?.control?.invocation?.presentation?.showControls !== false) {
+    <manatos-list-super-filters />
     <div class="manatos-list-controls" data-list-controls>
       <manatos-list-filter />
       <manatos-list-views />

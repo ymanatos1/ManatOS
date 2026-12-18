@@ -1,7 +1,8 @@
+import type { PopupPresentationRuntime } from '../../surfaces/PopupPresentationContracts.js';
 import { createNativeElement } from '../../native-template.js';
 import { AuthCredentialField } from './AuthCredentialField.js';
 import { AuthPasswordGuidance } from './AuthPasswordGuidance.js';
-import { type UiPopupContentDefinition, UiPopupRuntime, multilingual } from '@manatos/shared-ui';
+import { type UiPopupContentDefinition, multilingual } from '@manatos/shared-ui';
 
 /**
  * EJS counterpart of NG1's embedded AuthCredentials.
@@ -24,7 +25,7 @@ export class AuthCredentials {
    * Only the parent-owned password recovery action is translated here.
    * The underlying input elements retain their secret bytes throughout.
    */
-  refreshLanguage(element: HTMLElement, runtime: UiPopupRuntime): void {
+  refreshLanguage(element: HTMLElement, runtime: PopupPresentationRuntime): void {
     this.fieldOwner.refreshLanguage(element, runtime);
     for (const reminder of element.querySelectorAll<HTMLButtonElement>(
       '[data-ejs-password-reminder]',
@@ -36,7 +37,7 @@ export class AuthCredentials {
   append(
     item: Extract<UiPopupContentDefinition, { kind: 'auth-credentials' }>,
     parent: HTMLElement,
-    popup: UiPopupRuntime,
+    popup: PopupPresentationRuntime,
     inputs: Map<string, HTMLInputElement>,
     render: () => void,
     tabId: string = popup.activeTab.id,
@@ -82,7 +83,7 @@ export class AuthCredentials {
     if (twoColumns) fields.append(identity, security);
 
     /**
-     * NG1's fieldChanged projection, applied to the very same UiPopupRuntime.
+     * NG1's fieldChanged projection, applied to the very same PopupPresentationRuntime.
      * Password bytes never escape inputs. In particular, matching passwords
      * are a separate CTX fact and must not be folded into native field.valid.
      */
@@ -165,13 +166,14 @@ export class AuthCredentials {
     }
     container.append(fields);
 
-    if (item.mode === 'signin') {
+    if (item.mode === 'signin' && item.recoveryActionId) {
       const reminder = createNativeElement('AuthCredentialRecoveryAction', {
         Id: `${tabId}-password-recovery`,
         Text: multilingual(this.language(), []).resolve('@CM.AuthPasswordReminder'),
       }) as HTMLButtonElement;
+      reminder.disabled = item.recoveryDisabled === true;
       reminder.addEventListener('click', () => {
-        if (!popup.level.state.busy && item.recoveryActionId)
+        if (!reminder.disabled && !popup.level.state.busy && item.recoveryActionId)
           popup.requestAction(item.recoveryActionId);
       });
       fields.append(reminder);

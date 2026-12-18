@@ -1,7 +1,8 @@
 import { readFile } from 'node:fs/promises';
+import { runInNewContext } from 'node:vm';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { expressionFunctions, sysBOUsersMetadata } from '@manatos/shared';
+import { compileExpression, expressionFunctions, sysBOUsersMetadata } from '@manatos/shared';
 import { describe, expect, it } from 'vitest';
 
 import { sourceWithoutWhitespace } from '../support/source-contract.js';
@@ -42,18 +43,101 @@ describe('telephone field normalization and debugging CLI presentation', () => {
     expect(expressionRuntime).toContain('validateBrowserExecutionBindings(payload.ast)');
   });
 
-  it('keeps every canonical browser-capable expression function bound in the browser executor', async () => {
+  it('preserves frozen EJS0 browser bindings independently of new canonical functions', async () => {
     const expressionRuntime = await uiSource('public/js/sysbo/entry/expression-runtime.js');
-    const locallyExecutable = Object.values(expressionFunctions)
+    // EJS0 is frozen. Only these local implementations belong to its original contract.
+    // New canonical functions require an explicit compatibility decision; do not silently
+    // assert that the frozen browser implementation gains new source capabilities.
+    const frozenBrowserFunctions = [
+      'CurrentUiLevel',
+      'TraverseUiLevels',
+      'FirstCtx',
+      'FindCtx',
+      'CurrentDay',
+      'Capitalize',
+      'EmailAddress',
+      'TelephoneNbr',
+      'SqRoot',
+      'TraverseCtx',
+      'CalendarAddDuration',
+      'CalendarDurationBetween',
+      'GetTime',
+      'StrFormat',
+    ];
+    const canonicalLocalNames = Object.values(expressionFunctions)
       .filter((definition) => definition.capability !== 'entityResolver')
       .map((definition) => definition.name);
 
-    for (const functionName of locallyExecutable) {
+    for (const functionName of frozenBrowserFunctions) {
+      expect(canonicalLocalNames).toContain(functionName);
       expect(expressionRuntime).toContain(`${functionName}(`);
     }
+    // Only explicitly approved compatibility bindings may be added to EJS0;
+    // this original 14-function compatibility list remains frozen.
     expect(expressionRuntime).toContain(
       'Canonical expression function ${node.functionName} has no browser binding',
     );
+  });
+
+  it('executes approved Concatenate array expressions in frozen EJS0, sync and owned async', async () => {
+    const source = await uiSource('public/js/sysbo/entry/expression-runtime.js');
+    const scope = {
+      window: { ManatOS: {}, dispatchEvent() {} },
+      CustomEvent: class {},
+    };
+    runInNewContext(source, scope);
+    const factory = (
+      scope.window.ManatOS as {
+        createEntryExpressionRuntime?: (options: { runtime: object }) => {
+          evaluate: (node: unknown) => unknown;
+          evaluateOwned: (node: unknown) => Promise<unknown>;
+        };
+      }
+    ).createEntryExpressionRuntime;
+    expect(factory).toBeTypeOf('function');
+    const browser = factory!({ runtime: {} });
+    const cases = [
+      ["Concatenate(['Ada', 'Lovelace'], ' ')", 'Ada Lovelace'],
+      ["Concatenate(['Ada', null], ' ')", 'Ada'],
+      ["Concatenate(['', 'Lovelace'], ' ')", 'Lovelace'],
+      ["Concatenate(['', null], ' ')", ''],
+      ["Concatenate(['  ', 'Lovelace'], '-')", '  -Lovelace'],
+      ["Concatenate(['Αθήνα', 'Ελλάδα'], ' / ')", 'Αθήνα / Ελλάδα'],
+      ["Concatenate(['A', 'B', 'C'], '-')", 'A-B-C'],
+    ] as const;
+    for (const [expression, expected] of cases) {
+      const ast = compileExpression(expression).ast;
+      expect(browser.evaluate(ast)).toBe(expected);
+      await expect(browser.evaluateOwned(ast)).resolves.toBe(expected);
+    }
+    for (const expression of ["Concatenate('A', '-')", "Concatenate(['A', 5], '-')"]) {
+      const ast = compileExpression(expression).ast;
+      expect(() => browser.evaluate(ast)).toThrow(/array of nullable strings/);
+      await expect(browser.evaluateOwned(ast)).rejects.toThrow(/array of nullable strings/);
+    }
+    const principalExpression = compileExpression(
+      "principalType === 'Person' ? Concatenate([firstName, lastName], ' ') : name",
+    ).ast;
+    for (const [principal, expected] of [
+      [{ principalType: 'Person', firstName: 'Ada', lastName: 'Lovelace' }, 'Ada Lovelace'],
+      [{ principalType: 'Person', firstName: 'Ada', lastName: null }, 'Ada'],
+      [{ principalType: 'Company', name: 'Analytical Engine' }, 'Analytical Engine'],
+    ] as const) {
+      const values = principal as Record<string, string | null>;
+      const scoped = factory!({
+        runtime: {
+          resolveVariableWithPath(node: { members: unknown[] }) {
+            const member = node.members[0];
+            return typeof member === 'string' && Object.hasOwn(values, member)
+              ? { value: values[member] }
+              : null;
+          },
+        },
+      });
+      expect(scoped.evaluate(principalExpression)).toBe(expected);
+      await expect(scoped.evaluateOwned(principalExpression)).resolves.toBe(expected);
+    }
+    expect(expressionFunctions.Concatenate.capability).toBe('pure');
   });
 
   it('uses one CLI component for page and CTX-viewer instances with independent local histories', async () => {

@@ -3,7 +3,8 @@ import { Router } from 'express';
 import { internalAuditActor } from '../../audit/audit-service.js';
 import type { SysBOUserService } from '../../services/sysbo/user-service.js';
 import { sendCommand } from '../response.js';
-import { parseEmailVerificationSource, publicUser } from './shared.js';
+import { publicUser } from '../../services/sysbo/public-record.js';
+import { parseEmailVerificationSource } from './shared.js';
 
 /** Trusted SysBOUser account mutations used by recovery/setup flows. */
 export function createInternalUserAccountRouter(users: SysBOUserService) {
@@ -21,7 +22,13 @@ export function createInternalUserAccountRouter(users: SysBOUserService) {
 
   router.put('/SysUsers/:userId/email-verified', async (req, res) => {
     const source = parseEmailVerificationSource(req.body?.source);
-    const user = await users.setEmailVerified(String(req.params.userId ?? ''), actor, source);
+    const expectedEmail = req.body?.expectedEmail;
+    const user = await users.setEmailVerified(
+      String(req.params.userId ?? ''),
+      actor,
+      source,
+      expectedEmail === undefined ? undefined : String(expectedEmail),
+    );
     sendCommand(
       res,
       `Email verified successfully for user '${user.name}' via ${source}.`,

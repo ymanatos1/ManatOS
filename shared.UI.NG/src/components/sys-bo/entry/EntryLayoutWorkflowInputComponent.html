@@ -1,0 +1,34 @@
+<!-- EJS0-equivalent transient workflow input; plaintext never enters CTX2. -->
+<div
+  class="manatos-entry-workflow-field"
+  [attr.data-entry-layout-id]="item().layoutId"
+  data-entry-component-key="workflow-input"
+  [attr.data-entry-workflow-field]="name()"
+  [style.--manatos-entry-span]="item().span"
+>
+  <label class="form-label" [attr.for]="'entry-workflow-' + item().layoutId"
+    >{{ options()['label'] }}:</label
+  >
+  @if (type() === 'password') {
+  <div
+    class="form-control bg-body-secondary text-secondary"
+    data-entry-workflow-display
+    hidden
+    aria-readonly="true"
+  >
+    <i class="bi bi-lock-fill me-1" aria-hidden="true"></i
+    ><span data-entry-workflow-display-text></span>
+  </div>
+  }
+  <input
+    class="form-control"
+    [attr.id]="'entry-workflow-' + item().layoutId"
+    [attr.data-entry-workflow-input]="name()"
+    [attr.type]="type()"
+    [attr.maxlength]="length()"
+    [attr.autocomplete]="options()['autocomplete'] ?? 'off'"
+  />
+  @if (options()['helpText']) {
+  <div class="form-text">{{ options()['helpText'] }}</div>
+  }
+</div>

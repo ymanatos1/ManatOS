@@ -1,4 +1,5 @@
-import { Component, computed, input } from '@angular/core';
+import { Component, computed, inject, input } from '@angular/core';
+import { EntryContext } from '../entry/EntryContext';
 import { createUiFieldBehavior, type UiEntryFieldPresentation } from '@manatos/shared-ui';
 import { FieldToolsMenu } from './FieldToolsMenu';
 
@@ -15,9 +16,15 @@ import { FieldToolsMenu } from './FieldToolsMenu';
   templateUrl: './FieldControlShell.html',
 })
 export class FieldControlShell {
+  private readonly catalogueOwner = inject(EntryContext);
   readonly field = input.required<UiEntryFieldPresentation>();
   protected readonly hasTools = computed(
     () =>
-      createUiFieldBehavior(this.field().entityKey, this.field().field).control.tools.length > 0,
+      this.field().presentation?.toolsPlacement !== 'label-end' &&
+      createUiFieldBehavior(
+        this.field().entityKey,
+        this.field().field,
+        this.catalogueOwner.runtimeCatalogue(),
+      ).control.tools.length > 0,
   );
 }

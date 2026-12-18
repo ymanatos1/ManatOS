@@ -1,6 +1,6 @@
 import type { RequestHandler } from 'express';
 
-import { ForbiddenAppError } from '@manatos/shared';
+import { ForbiddenAppError } from '@manatos/shared/modern';
 
 import { config } from '../../config.js';
 import { operationMiddleware } from './operation-middleware.js';

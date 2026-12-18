@@ -7,7 +7,7 @@ import {
   type UiSurfaceEventListener,
   type UiPopupSafeField,
   type UiPopupSensitiveFacts,
-  UiPopupRuntime,
+  Ctx2UiPopupRuntime,
   createUiSurfaceInvocation,
   createUiSurfaceResult,
 } from '@manatos/shared-ui';
@@ -30,7 +30,8 @@ import {
  * exposes safe projections of sensitive inputs.
  */
 export class PopupContext {
-  private readonly runtime: UiPopupRuntime;
+  private readonly runtime: Ctx2UiPopupRuntime;
+  private readonly nativeCurrent: () => boolean;
   private readonly unsubscribe: () => void;
   private disposed = false;
 
@@ -62,6 +63,7 @@ export class PopupContext {
   }
 
   acknowledgeTab(id: string): void {
+    if (!this.isCurrent) return;
     this.runtime.acknowledgeTab(id);
   }
 
@@ -94,17 +96,27 @@ export class PopupContext {
 
     return (this.level().state as unknown as Record<string, unknown>)[name] as T | undefined;
   }
-  constructor(runtime: UiPopupRuntime) {
+  constructor(runtime: Ctx2UiPopupRuntime, nativeCurrent: () => boolean) {
     this.runtime = runtime;
+    this.nativeCurrent = nativeCurrent;
     this.level.set(this.snapshot());
 
     this.unsubscribe = runtime.subscribe(() => {
-      if (!this.disposed) this.level.set(this.snapshot());
+      if (this.isCurrent) this.level.set(this.snapshot());
     });
   }
 
   reconcileTabLayout(tabId: string): void {
+    if (!this.isCurrent) return;
     this.runtime.reconcileTabLayout(tabId);
+  }
+
+  get isCurrent(): boolean {
+    return !this.disposed && this.nativeCurrent();
+  }
+
+  get nativeRuntime(): Ctx2UiPopupRuntime | null {
+    return this.runtime;
   }
 
   get views() {
@@ -138,30 +150,37 @@ export class PopupContext {
   }
 
   setFieldValue(id: string, value: string, valid: boolean): void {
+    if (!this.isCurrent) return;
     this.runtime.setFieldValue(id, value, valid);
   }
 
   setSensitiveFacts(id: string, facts: UiPopupSensitiveFacts): void {
+    if (!this.isCurrent) return;
     this.runtime.setSensitiveFacts(id, facts);
   }
 
   selectTab(id: string): void {
+    if (!this.isCurrent) return;
     this.runtime.selectTab(id);
   }
 
   requestAction(id: string): void {
+    if (!this.isCurrent) return;
     this.runtime.requestAction(id);
   }
 
   commitBaseline(): void {
+    if (!this.isCurrent) return;
     this.runtime.commitBaseline();
   }
 
-  setNotice(message: string | null): void {
-    this.runtime.setNotice(message);
+  setNotice(message: string | null, tone: 'info' | 'danger' = 'info'): void {
+    if (!this.isCurrent) return;
+    this.runtime.setNotice(message, tone);
   }
 
   setBusy(value: boolean): void {
+    if (!this.isCurrent) return;
     this.runtime.setBusy(value);
   }
 
@@ -170,6 +189,7 @@ export class PopupContext {
    * Only the owning popup host invokes these methods.
    */
   setResource(name: string, value: unknown): void {
+    if (!this.isCurrent) return;
     this.runtime.setResource(name, value);
   }
 
@@ -178,70 +198,36 @@ export class PopupContext {
     status: 'idle' | 'loading' | 'ready' | 'error',
     error: string | null = null,
   ): void {
+    if (!this.isCurrent) return;
     this.runtime.setResourceStatus(name, status, error);
   }
 
   onAction(listener: (request: UiPopupActionRequest) => void): () => void {
-    return this.runtime.onAction(listener);
+    return this.runtime.onAction((request) => {
+      if (this.isCurrent) listener(request);
+    });
   }
 
   /**
    * Dispose subscriptions first, then the owned CTX level.
    * Never invoke this from an individual nested field component.
    */
-  dispose(): void {
+  /** Presentation-only retirement: no physical CTX writes during/after owner loss. */
+  retire(): void {
     if (this.disposed) return;
     this.disposed = true;
     this.unsubscribe();
-    this.runtime.dispose();
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    const mayDispose = this.isCurrent;
+    this.retire();
+    if (mayDispose) this.runtime.dispose();
   }
 
   private snapshot(): UiPopupLevel {
-    const source = this.runtime.level;
-
-    return {
-      control: {
-        ...source.control,
-        invocation: {
-          ...source.control.invocation,
-          params: { ...source.control.invocation.params },
-          events: { ...source.control.invocation.events },
-        },
-        ...(source.control.flow
-          ? { flow: { ...source.control.flow, events: { ...source.control.flow.events } } }
-          : {}),
-        result: { ...source.control.result },
-      },
-      state: {
-        ...source.state,
-        rules: { ...source.state.rules },
-        actions: { ...source.state.actions },
-        visibleActions: { ...source.state.visibleActions },
-        visibleTabs: { ...source.state.visibleTabs },
-        enabledTabs: { ...source.state.enabledTabs },
-        requiredTabs: { ...source.state.requiredTabs },
-        invalidatedTabs: { ...source.state.invalidatedTabs },
-        expressionErrors: { ...source.state.expressionErrors },
-      },
-      layout: source.layout,
-      data: {
-        content: structuredClone(source.data.content),
-        selection: { ...source.data.selection },
-        fields: Object.fromEntries(
-          Object.entries(source.data.fields).map(([id, field]) => [id, { ...field }]),
-        ),
-        original: source.data.original,
-        current: Object.fromEntries(
-          Object.entries(source.data.current).map(([id, value]) => [
-            id,
-            typeof value === 'string' ? value : { ...value },
-          ]),
-        ),
-        resources: {
-          runtime: { ...source.data.resources.runtime },
-        },
-      },
-    };
+    return this.runtime.level;
   }
 
   /**
@@ -283,18 +269,21 @@ export class PopupContext {
   }
 
   notifyShown(): void {
+    if (!this.isCurrent) return;
     this.runtime.notifyShown();
   }
 
   onSurfaceEvent(listener: UiSurfaceEventListener<UiPopupLevel>): () => void {
-    return this.runtime.onSurfaceEvent(listener);
+    return this.runtime.onPresentationEvent(listener);
   }
 
   requestSurfaceAction(actionId: string, value: string | null = null): void {
+    if (!this.isCurrent) return;
     this.runtime.requestSurfaceAction(actionId, value);
   }
 
   setClosingResult(reason: UiSurfaceCloseReason, actionId: string | null = null): void {
+    if (!this.isCurrent) return;
     this.runtime.setClosingResult(reason, actionId);
   }
 }

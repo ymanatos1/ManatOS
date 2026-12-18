@@ -52,6 +52,7 @@ export class ListFilterEmbedded extends ListEmbeddedBase {
       this.definition.entityKey,
       'EN' /* Language-neutral identities; only display labels are localized by adapters. */,
       view,
+      this.runtimeCatalogue(),
     )) {
       writer.mount(
         panel,

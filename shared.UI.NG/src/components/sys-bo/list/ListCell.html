@@ -1,4 +1,4 @@
-<!-- ListCell template: one column value within a specific indexed row; the field formatter supplies the value markup. -->
+<!-- ListCell owns one value; primary embedded navigation is native, not sanitized field HTML. -->
 <div
   class="manatos-list-cell"
   role="cell"
@@ -6,12 +6,21 @@
   [attr.data-list-cell-index]="cellIndex()"
 >
   @if (embeddedRow() !== null && field() === relatedViewField) {
-  <span data-list-cell-value>
+  <span data-list-cell-value [manatosRichTooltip]="richTooltip()">
     <button type="button" class="manatos-list-btn" data-entry-related-view-row>
-      {{ embeddedLanguage() === 'EL' ? 'Προβολή' : 'View' }}
+      {{ viewLabel() }}
     </button>
   </span>
+  } @else { @if (owningRecordHref(); as href) {
+  <span data-list-cell-value [manatosRichTooltip]="richTooltip()">
+    <a
+      class="manatos-field-entry-name"
+      data-uis-entry-own-link
+      [href]="href"
+      [innerHTML]="html()"
+    ></a>
+  </span>
   } @else {
-  <span data-list-cell-value [innerHTML]="html()"></span>
-  }
+  <span data-list-cell-value [manatosRichTooltip]="richTooltip()" [innerHTML]="html()"></span>
+  } }
 </div>

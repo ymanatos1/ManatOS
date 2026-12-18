@@ -17,7 +17,21 @@ export const sysBOPrincipalEmailAddressesMetadata: SysBOMetadata<SysPrincipalEma
       fields: ['principalId'],
       references: { objectKey: 'sys-principals', fields: ['id'] },
       cardinality: 'many-to-one',
-      policies: { delete: { action: 'cascade', confirmation: 'silent' } },
+      policies: {
+        delete: { action: 'cascade', confirmation: 'silent' },
+        collectionWrite: {
+          kind: 'junction',
+          targetRelationship: 'emailAddress',
+          linkKeyField: 'name',
+          authority: 'owner',
+          resolveOrCreate: {
+            inputFields: ['address'],
+            keyField: 'name',
+            matchField: 'address',
+            keyExpression: 'EmailAddress(address)',
+          },
+        },
+      },
     },
     emailAddress: {
       fields: ['emailAddressId'],

@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { NotFoundError } from '@manatos/shared';
+import { AuthenticationError, NotFoundError } from '@manatos/shared/modern';
 
 import type { IEmailService } from '../../email/email-service.js';
 import type { SysBOUserService } from '../../services/sysbo/user-service.js';
@@ -13,6 +13,11 @@ export function createInternalEmailRouter(users: SysBOUserService, email: IEmail
     const user = await users.get(String(req.body?.userId ?? ''));
     if (!user) throw new NotFoundError('SysBOUser', String(req.body?.userId ?? ''));
 
+    if (
+      req.body?.expectedEmail !== undefined &&
+      (!user.enabled || user.email !== req.body.expectedEmail)
+    )
+      throw new AuthenticationError();
     const verificationUrl = req.body?.verificationUrl
       ? String(req.body.verificationUrl)
       : undefined;

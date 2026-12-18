@@ -131,7 +131,12 @@ describe('metadata entry Save lifecycle and Principal addresses', () => {
     expect(uiMetadata).toContain("itemEntityKey: 'sys-addresses'");
     expect(uiMetadata).toContain("displayField: 'formattedAddress'");
     expect(service).toContain('private async syncAddresses(');
-    expect(service).toContain("findByUnique('name', key)");
+    expect(service).toContain('const key = canonicalAddressKey(value);');
+    expect(sourceWithoutWhitespace(service)).toContain(
+      sourceWithoutWhitespace(
+        'findRelatedRecordByIdentity(contactIdentityPolicy(sysBOPrincipalAddressesMetadata), this.store.sysAddresses.values(), key,)',
+      ),
+    );
     expect(collection).toContain('o.displayField');
     expect(collection).toContain('field.required === false');
   });

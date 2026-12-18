@@ -2,7 +2,7 @@ import type {
   ExpressionCapability,
   ExpressionCapabilityDelegate,
   ExpressionDelegatedFunctionCall,
-} from '@manatos/shared';
+} from '@manatos/shared/modern';
 
 import type { ManatosApiClient } from '../api/api-client.js';
 

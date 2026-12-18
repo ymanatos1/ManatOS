@@ -9,7 +9,7 @@
   <div class="row g-3" data-popup-layout-id="storage-configuration-form">
     <div class="col-md-7" data-popup-layout-id="storage-name">
       <label class="form-label fw-semibold" for="storage-wizard-name">
-        {{ wizard().t('Configuration name', 'Όνομα ρύθμισης') }}
+        {{ wizard().t('@SETTINGS.StorageConfigurationName') }}
       </label>
       <input
         id="storage-wizard-name"
@@ -24,7 +24,7 @@
     </div>
     <div class="col-md-5" data-popup-layout-id="storage-adapter">
       <label class="form-label fw-semibold" for="storage-wizard-adapter">
-        {{ wizard().t('Storage adapter', 'Προσαρμογέας') }}
+        {{ wizard().t('@SETTINGS.StorageStorageAdapter') }}
       </label>
       <details class="storage-rich-picker" #adapterPicker>
         <summary
@@ -64,12 +64,12 @@
     {{ wizard().translate(wizard().adapter()?.description ?? '') }}
   </p>
   <dl class="row small">
-    <dt class="col-sm-4">{{ wizard().t('Adapter family', 'Οικογένεια') }}</dt>
+    <dt class="col-sm-4">{{ wizard().t('@SETTINGS.StorageAdapterFamily') }}</dt>
     <dd class="col-sm-8">{{ wizard().adapterFamilyLabel() }}</dd>
-    <dt class="col-sm-4">{{ wizard().t('Runtime available', 'Διαθεσιμότητα') }}</dt>
+    <dt class="col-sm-4">{{ wizard().t('@SETTINGS.StorageRuntimeAvailability') }}</dt>
     <dd class="col-sm-8">
-      {{ wizard().adapter()?.runtimeAvailable ? wizard().t('Yes', 'Ναι') : wizard().t('Configuration
-      and preparation only', 'Μόνο διαμόρφωση και προετοιμασία') }}
+      {{ wizard().adapter()?.runtimeAvailable ? wizard().t('@SETTINGS.StorageYes') :
+      wizard().t('@SETTINGS.StorageConfigurationPreparationOnly') }}
     </dd>
   </dl>
   }

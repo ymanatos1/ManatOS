@@ -1,16 +1,19 @@
+import { resolveMetadataText } from '@manatos/shared/modern';
 import type { ListNativeRoute } from '../ListNativeInteractions.js';
 import { renderNativeComponent } from '../../native-template.js';
-import type { MetadataLanguage } from '@manatos/shared';
+import type { MetadataLanguage } from '@manatos/shared/modern';
 import { EjsTransientMenus } from '../../../runtime/transient-menu.js';
 import { uiListAvailableViews } from '@manatos/shared-ui';
+import { reconcileChoiceItems, updateChoiceLabel } from '../../common/ChoicePresentation.js';
 /**
  * EJS Views owns menu open state projection and metadata-derived ViewOption children. The
  * native route exports only action identity, not state mutation. Debug: updateListViews() /
  * listViewsClickRoutes.
  */
 export function renderListViews(language: MetadataLanguage = 'EN'): string {
-  const el = language === 'EL';
-  return renderNativeComponent('ListViews', { Label: el ? 'Προβολή' : 'View' });
+  return renderNativeComponent('ListViews', {
+    Label: resolveMetadataText('@UIS.ListViewMode', language),
+  });
 }
 
 /** UIS ownership: ListViews alone updates its menu and each named option button.
@@ -22,27 +25,47 @@ export function updateListViews(
   language: MetadataLanguage,
   selected: string,
   expanded: boolean,
+  hideEmptyActions = false,
 ): void {
   const toggle = host.querySelector<HTMLButtonElement>('[data-list-toggle-views]');
-  if (toggle) toggle.setAttribute('aria-expanded', String(expanded));
+  if (toggle) {
+    toggle.hidden = hideEmptyActions;
+    toggle.title = resolveMetadataText('@UIS.ListViewMode', language);
+    toggle.setAttribute('aria-label', toggle.title);
+    toggle.setAttribute('aria-expanded', String(expanded && !hideEmptyActions));
+  }
   const menu = EjsTransientMenus.forDocument(host.ownerDocument).panelFor(
     host,
     '[data-list-view-menu]',
   );
   if (!menu) return;
-  menu.hidden = !expanded;
+  menu.hidden = !expanded || hideEmptyActions;
   const views = uiListAvailableViews(entityKey, language);
-  const signature = JSON.stringify([views, selected]);
+  const visible = expanded && !hideEmptyActions;
+  const signature = JSON.stringify([views, selected, visible]);
   if (menu.dataset['viewSignature'] === signature) return;
-  menu.innerHTML = views
-    .map((view) =>
-      renderNativeComponent('ListViewOption', {
-        Key: view.key,
-        Label: view.label,
-        Selected: view.key === selected ? 'true' : 'false',
-      }),
-    )
-    .join('');
+  reconcileChoiceItems(
+    menu,
+    views,
+    (view) => view.key,
+    (view, previous) => {
+      const checked = String(view.key === selected);
+      if (!previous) {
+        const template = host.ownerDocument.createElement('template');
+        template.innerHTML = renderNativeComponent('ListViewOption', {
+          Key: view.key,
+          Label: view.label,
+          Selected: checked,
+        });
+        return template.content.firstElementChild as HTMLElement;
+      }
+      const label = previous.querySelector<HTMLElement>('span');
+      if (label) updateChoiceLabel(label, view.label, visible);
+      if (previous.getAttribute('aria-checked') !== checked)
+        previous.setAttribute('aria-checked', checked);
+      return previous;
+    },
+  );
   menu.dataset['viewSignature'] = signature;
 }
 

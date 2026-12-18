@@ -1,4 +1,4 @@
-import { createApiTrafficContextRuntime, type ApiTrafficEntry } from '@manatos/shared-ui';
+import { createApiTrafficContextSource, type ApiTrafficEntry } from '@manatos/shared-ui';
 
 import { createCtxTree } from '../../ctxViewer/CtxTree.js';
 
@@ -37,7 +37,7 @@ export function createApiTrafficContextTab(
 
   const treeRegion = document.createElement('div');
   treeRegion.className = 'api-traffic-context-tree';
-  const context = createApiTrafficContextRuntime(snapshot);
+  const context = createApiTrafficContextSource(snapshot);
   let selectedPath = 'ctx';
   const tree = createCtxTree(
     document,

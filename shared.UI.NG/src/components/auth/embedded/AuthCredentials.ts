@@ -2,7 +2,7 @@ import { multilingual } from '@manatos/shared-ui';
 import { Component, computed, effect, input, output, viewChildren } from '@angular/core';
 
 import type { UiPopupFieldDefinition } from '@manatos/shared-ui';
-import { type MetadataLanguage } from '@manatos/shared';
+import { type MetadataLanguage } from '@manatos/shared/modern';
 import { PopupContext } from '../../surfaces/PopupContext';
 import { authCredentialInputPolicies } from './AuthCredentialInputPolicies';
 import { AuthCredentialField } from './AuthCredentialField';
@@ -36,6 +36,7 @@ export class AuthCredentials {
 
   readonly passwordRecoveryRequested = output<string>();
   readonly recoveryActionId = input<string | null>(null);
+  readonly recoveryDisabled = input(false);
 
   constructor() {
     // Native browser validation must follow language changes without exposing
@@ -75,7 +76,9 @@ export class AuthCredentials {
     const first = this.fields()
       .map((field) => field.inputElement())
       .filter((input): input is HTMLInputElement => input !== undefined)
-      .find((input) => !input.disabled && !input.hidden && input.type !== 'hidden');
+      .find(
+        (input) => !input.disabled && !input.readOnly && !input.hidden && input.type !== 'hidden',
+      );
 
     first?.focus();
   }
@@ -164,7 +167,7 @@ export class AuthCredentials {
 
   protected requestPasswordRecovery(): void {
     const action = this.recoveryActionId();
-    if (action) this.passwordRecoveryRequested.emit(action);
+    if (action && !this.recoveryDisabled()) this.passwordRecoveryRequested.emit(action);
   }
 
   private publishConfirmation(): void {

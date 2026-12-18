@@ -30,6 +30,7 @@ import {
   type UiComponentServiceToken,
   type UiSemanticContentDefinition,
   type UiSemanticLayoutNode,
+  type UiEmbeddedSurfaceLevel,
 } from '../component.js';
 import { createUiSemanticLayoutWriter } from '../layout/writer.js';
 import { appendUiSemanticLayoutPath } from '../layout/path.js';
@@ -53,10 +54,7 @@ interface EmbeddedInstance {
   attached: boolean;
 }
 
-export interface UiEmbeddedSurfaceLevel {
-  readonly state: Record<string, unknown>;
-  readonly data: Record<string, unknown>;
-}
+export type { UiEmbeddedSurfaceLevel } from '../component.js';
 
 /** Surface adapters own their DOM selector conventions; this runtime never accesses the DOM. */
 export interface UiSurfaceEmbeddedOptions {
@@ -311,6 +309,7 @@ export class UiSurfaceEmbeddedRuntime {
           type: 'control-input',
           control: event.control,
           value: event.value,
+          ...(event.completed === undefined ? {} : { completed: event.completed }),
           ...(event.checked === undefined ? {} : { checked: event.checked }),
           ...(event.field === undefined ? {} : { field: event.field }),
         });

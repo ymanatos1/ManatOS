@@ -3,7 +3,7 @@ import {
   enumValuesForField,
   type SysBOFieldMetadata,
   type SysBOMetadata,
-} from '@manatos/shared';
+} from '@manatos/shared/modern';
 
 const fieldSchema = (field: SysBOFieldMetadata): Record<string, unknown> => {
   switch (field.type) {
@@ -99,6 +99,27 @@ export function apiFailureSchema() {
           code: { type: 'string' },
           message: { type: 'string' },
           retryable: { type: 'boolean' },
+          deletionConfirmation: {
+            type: 'object',
+            description: 'Present only for a Record Saving deletion confirmation request.',
+            required: ['token', 'impacts'],
+            properties: {
+              token: { type: 'string', pattern: '^[a-f0-9]{64}$' },
+              impacts: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  required: ['objectKey', 'relationship', 'action', 'count'],
+                  properties: {
+                    objectKey: { type: 'string' },
+                    relationship: { type: 'string' },
+                    action: { type: 'string', enum: ['cascade', 'set-null', 'unlink', 'retain'] },
+                    count: { type: 'integer', minimum: 1 },
+                  },
+                },
+              },
+            },
+          },
           developerMessage: {
             type: 'string',
             description: 'Present only when API_ERROR_DETAIL_LEVEL=full.',

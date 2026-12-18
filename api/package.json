@@ -4,11 +4,12 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "tsx watch src/server.ts",
+    "dev": "tsx watch --exclude ../shared/dist --include ../shared/dist-host/runtime-ready.txt src/server.ts",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/server.js",
-    "test": "vitest run",
-    "test:watch": "vitest"
+    "test": "vitest run && npm run test:ctx2-native",
+    "test:watch": "vitest",
+    "test:ctx2-native": "npm run build && node --test test/dev-watch.contract.mjs test/auth/password-recovery.contract.mjs test/ctx2-runtime.contract.mjs test/ctx2-middleware.contract.mjs test/ctx2-diagnostics.contract.mjs test/ctx2-http-diagnostics.contract.mjs test/ctx2-adversarial-security.contract.mjs test/ctx2-diagnostic-logger-hardening.contract.mjs test/logging/file-log-sink.contract.mjs test/ctx2-expired-request-parity.contract.mjs test/ctx2-sensitive-api-response.contract.mjs test/storage/date-persistence-boundary.contract.mjs test/domain/license-aggregate-validation.contract.mjs test/ctx2-panoptes-platform.contract.mjs test/http/effective-list-query.contract.mjs test/panoptes-organization-scope.contract.mjs test/panoptes-scoped-authorization.contract.mjs test/panoptes-mutation-policy.contract.mjs test/storage/panoptes-mutation-policy-storage.contract.mjs test/storage/panoptes-organization-scope-storage.contract.mjs test/storage/committed-record-isolation.contract.mjs test/metadata/panoptes-entities-metadata.contract.mjs test/http/record-saving-openapi.contract.mjs test/storage/ordinary-record-saving.contract.mjs test/storage/relational-record-saving.contract.mjs"
   },
   "dependencies": {
     "@manatos/shared": "0.1.0",

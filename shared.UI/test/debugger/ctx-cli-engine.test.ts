@@ -5,7 +5,7 @@ import {
   type ManatOSRuntimeRootContext,
 } from '@manatos/shared';
 
-import { executeCtxCliCommand } from '../../src/index.js';
+import { executeLegacyCtxCliCommand as executeCtxCliCommand } from '../../src/debugger/cli/legacy-ctx-cli.js';
 
 function createRuntime(): ContextTreeRuntime<ManatOSRuntimeRootContext> {
   const entities = {

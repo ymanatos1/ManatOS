@@ -1,3 +1,4 @@
+import type { MetadataLanguage } from '@manatos/shared/modern';
 import { UiSimpleFieldBehavior, escapeFieldHtml, uiFieldIcon } from '../field-types.js';
 
 /** Email-specific compact badge; escaping and URL handling remain framework-neutral.
@@ -8,13 +9,28 @@ export class EmailFieldBehavior extends UiSimpleFieldBehavior {
   override readonly control = {
     input: 'text',
     semantic: false,
-    tools: ['copy', 'revert', 'inspect-ctx', 'trim', 'clear'],
+    tools: ['copy', 'revert', 'inspect-ctx', 'clear'],
     icon: 'envelope',
   } as const;
+  override formatSelectorHtml(
+    value: unknown,
+    language: MetadataLanguage,
+    row?: Readonly<Record<string, unknown>>,
+  ): string {
+    return this.withPrimaryEntryPrefix(this.formatEmail(value, false), language, row);
+  }
+
   protected override formatValueHtml(value: unknown): string {
+    return this.formatEmail(value, true);
+  }
+
+  private formatEmail(value: unknown, link: boolean): string {
     if (value === null || value === undefined || value === '') return '—';
     const address = String(value).trim();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) return escapeFieldHtml(address);
-    return `<a class="manatos-field-badge manatos-field-badge--email" href="mailto:${encodeURIComponent(address)}">${uiFieldIcon('envelope')} ${escapeFieldHtml(address)}</a>`;
+    const content = `${uiFieldIcon('envelope')} ${escapeFieldHtml(address)}`;
+    return link
+      ? `<a class="manatos-field-badge manatos-field-badge--email" href="mailto:${encodeURIComponent(address)}">${content}</a>`
+      : `<span class="manatos-field-badge manatos-field-badge--email">${content}</span>`;
   }
 }

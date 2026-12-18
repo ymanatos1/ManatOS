@@ -12,6 +12,9 @@ import { PANOPTES_PLATFORM, PANOPTES_PLATFORM_ID } from '../platforms/panoptes/p
 export * from '../platforms/types.js';
 export { PROTOCRM_PLATFORM, PROTOCRM_PLATFORM_ID, PANOPTES_PLATFORM, PANOPTES_PLATFORM_ID };
 
+/** Explicit platform-neutral HTTP selection, never a persisted platform ID. */
+export const COMMON_PLATFORM_SELECTION = 'common';
+
 /**
  * Current ManatOS company/platform catalogue.
  *
@@ -249,6 +252,34 @@ export const MANATOS_COMPANY: CompanyInfo = {
   platforms: [PROTOCRM_PLATFORM, PANOPTES_PLATFORM],
 };
 
+/** Enabled authorized platforms always follow the canonical company order. */
+export function authorizedPlatformIds(
+  company: CompanyInfo,
+  permits: (platformId: string) => boolean,
+): string[] {
+  return company.platforms
+    .filter((platform) => platform.enabled && permits(platform.id))
+    .map((platform) => platform.id);
+}
+
+/** None is an admissible selection when there are zero or multiple authorized platforms. */
+export function isAuthorizedPlatformSelection(
+  allowed: readonly string[],
+  selected: string | null,
+): boolean {
+  return selected === null ? allowed.length !== 1 : allowed.includes(selected);
+}
+
+/** Preserve an admissible preference; otherwise select the first authorized platform. */
+export function resolveAuthorizedPlatformId(
+  allowed: readonly string[],
+  preferred: string | null | undefined,
+): string | null {
+  return preferred !== undefined && isAuthorizedPlatformSelection(allowed, preferred)
+    ? preferred
+    : (allowed[0] ?? null);
+}
+
 /** Resolve one enabled platform, falling back to the configured default. */
 export function resolvePlatform(
   company: CompanyInfo,
@@ -306,7 +337,7 @@ export function licenseGrantsPlatformAccess(
   platformId: string,
   at: Date = new Date(),
 ): boolean {
-  return license.platformId === platformId && licenseIsEffective(license, at);
+  return license.licensedPlatformId === platformId && licenseIsEffective(license, at);
 }
 
 /**

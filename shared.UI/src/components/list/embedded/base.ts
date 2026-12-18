@@ -1,3 +1,5 @@
+import { UI_COMPONENT_RUNTIME_CATALOGUE } from '../../../runtime/component.js';
+import type { UiRuntimeCatalogue } from '../../../runtime/ctx2-ui-root.js';
 import type {
   UiEmbeddedComponent,
   UiEmbeddedContextBinding,
@@ -17,9 +19,11 @@ import type {
 export type UiListEffect = UiEmbeddedEffect &
   (
     | { readonly type: 'refresh-list' }
+    | { readonly type: 'request-create' }
     | { readonly type: 'filters-visible'; readonly value: boolean }
     | { readonly type: 'filters-docked'; readonly value: boolean }
     | { readonly type: 'views-open'; readonly value: boolean }
+    | { readonly type: 'toggle-super-filter'; readonly groupId: string; readonly index: number }
     | { readonly type: 'set-filter'; readonly field: string; readonly value: string }
     | { readonly type: 'set-search'; readonly value: string }
     | { readonly type: 'set-view'; readonly value: string }
@@ -37,6 +41,7 @@ export interface ListEmbeddedDefinition extends UiSemanticContentDefinition {
   readonly field?: string;
   /** Host-declared action capability; List knows no host implementation type. */
   readonly showActions?: boolean;
+  readonly allowClear?: boolean;
   readonly hostKind?: 'page' | 'popup';
 }
 
@@ -50,6 +55,9 @@ export abstract class ListEmbeddedBase implements UiEmbeddedComponent {
   protected context(): UiEmbeddedContextBinding {
     if (!this.binding) throw new Error(`List embedded component not bound: ${this.definition.id}`);
     return this.binding;
+  }
+  protected runtimeCatalogue(): UiRuntimeCatalogue | undefined {
+    return this.context().services.resolve(UI_COMPONENT_RUNTIME_CATALOGUE)?.();
   }
   dispose(): void {
     this.binding = null;

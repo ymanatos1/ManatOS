@@ -1,4 +1,4 @@
-import { resolveMetadataText, type MetadataLanguage } from '@manatos/shared';
+import { resolveMetadataText, type MetadataLanguage } from '@manatos/shared/modern';
 
 /** Refresh only explicitly annotated EJS presentation elements. Never infer
  * translatable content from DOM text, CTX values, API payloads, or user data.
@@ -15,10 +15,14 @@ export function refreshMultilingualElements(root: HTMLElement, language: Metadat
       element.getAttribute(`data-multilingual-${name}`) ?? undefined;
     const resolve = (name: string): string | undefined => {
       const reference = key(name);
-      return reference ? resolveMetadataText(`@CM.${reference}`, language) : undefined;
+      return reference
+        ? resolveMetadataText(reference.startsWith('@') ? reference : `@CM.${reference}`, language)
+        : undefined;
     };
     const text = resolve('text');
-    if (text !== undefined) element.textContent = text;
+    // The text annotation is valid only for a leaf: replacing textContent on a
+    // composite element would destroy its owned controls, icons and handlers.
+    if (text !== undefined && element.childElementCount === 0) element.textContent = text;
     const title = resolve('title');
     if (title !== undefined) element.title = title;
     const aria = resolve('aria-label');

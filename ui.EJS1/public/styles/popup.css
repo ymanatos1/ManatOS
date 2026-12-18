@@ -17,6 +17,20 @@
   background: rgb(0 0 0 / 50%);
 }
 
+/* Keep private popup owners mounted during session verification, but do not
+ * expose their controls or give their hidden modals keyboard ownership. */
+body.session-verification-pending > .ejs-semantic-popup-backdrop,
+body.session-verification-pending > .ejs-picture-editor-backdrop,
+body.session-verification-pending > [data-manatos-transient-overlay] {
+  display: none !important;
+}
+
+/* During explicit outage recovery only the original account's Sign In is visible. */
+body.session-verification-pending.session-outage-reauthentication
+  > .ejs-semantic-popup-backdrop[data-outage-recovery] {
+  display: flex !important;
+}
+
 .ejs-semantic-popup {
   box-sizing: border-box;
   width: min(880px, calc(100vw - 2rem));
@@ -491,8 +505,14 @@ body:has(> .ejs-semantic-popup-backdrop) > .ctx-ui-surface-layout-highlight {
   cursor: pointer;
 }
 
-.ejs-semantic-popup .password-recovery-action:hover {
+.ejs-semantic-popup .password-recovery-action:hover:not(:disabled) {
   text-decoration: underline;
+}
+
+.ejs-semantic-popup .password-recovery-action:disabled {
+  color: #6c757d;
+  text-decoration: none;
+  cursor: not-allowed;
 }
 
 .ejs-semantic-popup .auth-password-request-field {
@@ -756,6 +776,12 @@ body:has(> .ejs-semantic-popup-backdrop) > .ctx-ui-surface-layout-highlight {
   font-size: 0.875em;
 }
 
+.ejs-semantic-popup .sign-in-notice-danger {
+  border-color: #f1aeb5;
+  background: #f8d7da;
+  color: #842029;
+}
+
 /* The message surface shares the same title/actions, without the Auth method grid. */
 
 .ejs-semantic-popup-message-illustration {
@@ -772,7 +798,7 @@ body:has(> .ejs-semantic-popup-backdrop) > .ctx-ui-surface-layout-highlight {
 
 /* Keep ErrorInfo body/text/details together; never add a hero illustration. */
 .ejs-semantic-popup.error-dialog .ejs-semantic-popup-message-content {
-  padding-bottom: 0;
+  padding: 1.25rem 1.4rem;
 }
 .ejs-semantic-popup.error-dialog .ejs-semantic-popup-message-trace:not([hidden]) {
   padding-top: 0.75rem;

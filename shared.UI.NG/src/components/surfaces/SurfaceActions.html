@@ -1,35 +1,108 @@
-@if (actions().length) {
+@if (kind() === 'entry') {
+<div class="manatos-entry-footer">
+  <div class="manatos-entry-footer-leading">
+    @for (action of leading(); track action.key) {
+    <button
+      type="button"
+      [class]="buttonClass(action)"
+      [attr.data-entry-footer-action]="action.key"
+      [attr.title]="action.disabledReason ?? null"
+      [disabled]="!commandsReady() || !action.enabled"
+      (click)="requestCommand(action)"
+    >
+      @if (action.icon) { <i [class]="'bi bi-' + action.icon + ' me-1'" aria-hidden="true"></i> } {{
+      action.label }}
+    </button>
+    }
+  </div>
+  <div class="manatos-entry-footer-trailing">
+    <ng-content />
+    <button
+      type="button"
+      class="btn btn-secondary"
+      [attr.data-surface-action]="hostKind() === 'page' ? 'close' : 'cancel'"
+      [disabled]="exitBlocked()"
+      (click)="actionRequested.emit(hostKind() === 'page' ? 'close' : 'cancel')"
+    >
+      <i class="bi bi-x-circle me-1" aria-hidden="true"></i>{{ exitCaption() }}
+    </button>
+    @for (action of trailing(); track action.key) {
+    <button
+      type="button"
+      [class]="buttonClass(action)"
+      [attr.data-entry-footer-action]="action.key"
+      [attr.title]="action.disabledReason ?? null"
+      [disabled]="!commandsReady() || !action.enabled"
+      (click)="requestCommand(action)"
+    >
+      @if (action.icon) { <i [class]="'bi bi-' + action.icon + ' me-1'" aria-hidden="true"></i> } {{
+      action.label }}
+    </button>
+    } @if (saveAction(); as action) {
+    <div class="btn-group" role="group" [attr.aria-label]="caption('SaveOptions')">
+      <button
+        type="button"
+        [class]="buttonClass(action)"
+        data-surface-action="save-close"
+        [attr.title]="action.disabledReason ?? null"
+        [disabled]="!saveAllowed()"
+        (click)="requestSave('save-close')"
+      >
+        @if (action.icon) { <i [class]="'bi bi-' + action.icon + ' me-1'" aria-hidden="true"></i> }
+        {{ action.label }}
+      </button>
+      <button
+        #saveAnchor
+        type="button"
+        [class]="buttonClass(action) + ' dropdown-toggle dropdown-toggle-split'"
+        data-surface-action="save-menu"
+        [disabled]="!saveAllowed()"
+        [attr.aria-label]="caption('SaveOptions')"
+        [attr.aria-expanded]="menuOpen()"
+        (click)="toggleSaveMenu()"
+      ></button>
+      @if (menuOpen() && saveAllowed()) {
+      <div
+        class="manatos-uis-view-menu manatos-entry-save-menu"
+        [manatosTransientMenu]="saveAnchor"
+        [onTransientDismiss]="dismissMenu"
+      >
+        <button
+          type="button"
+          class="manatos-uis-view-option"
+          data-surface-action="save-close"
+          (click)="requestSave('save-close')"
+        >
+          <i class="bi bi-check-circle-fill" aria-hidden="true"></i>{{ action.label }}
+        </button>
+        <button
+          type="button"
+          class="manatos-uis-view-option"
+          data-surface-action="save"
+          (click)="requestSave('save')"
+        >
+          <i class="bi bi-check-circle" aria-hidden="true"></i>{{ caption('SaveAndStay') }}
+        </button>
+      </div>
+      }
+    </div>
+    }
+  </div>
+</div>
+} @else if (actions().length) {
 <manatos-popup-actions>
-  @for (action of actions(); track action.id) { @if (action.id === 'close' && hostKind() === 'page')
-  {
-  <a
-    class="manatos-surface-action"
-    [attr.href]="'/bo/' + entityKey()"
-    [attr.data-surface-action]="action.id"
-  >
-    <i [class]="'bi ' + action.icon" aria-hidden="true"></i>
-    {{ kind() === 'entry' && (action.id === 'close' || action.id === 'cancel') ? (dirty() ?
-    (language() === 'EL' ? 'Άκυρον' : 'Cancel') : (language() === 'EL' ? 'Κλείσιμο' : 'Close')) :
-    action.label[language()] }}
-  </a>
-  } @else {
+  @for (action of actions(); track action.id) {
   <button
     type="button"
     class="manatos-surface-action"
     [class.is-primary]="action.primary"
     [attr.data-surface-action]="action.id"
-    [disabled]="
-      !action.implemented ||
-      (action.id === 'save' && !saveReady()) ||
-      (action.id === 'select' && (!selectReady() || selectionBusy()))
-    "
+    [disabled]="!action.implemented || (action.id === 'cancel' && exitBlocked()) || (action.id === 'select' && (!selectReady() || selectionBusy())) || (action.id === 'clear' && (!clearReady() || selectionBusy()))"
     (click)="actionRequested.emit(action.id)"
   >
     <i [class]="'bi ' + action.icon" aria-hidden="true"></i>
-    {{ kind() === 'entry' && (action.id === 'close' || action.id === 'cancel') ? (dirty() ?
-    (language() === 'EL' ? 'Άκυρον' : 'Cancel') : (language() === 'EL' ? 'Κλείσιμο' : 'Close')) :
-    action.label[language()] }}
+    {{ action.label[language()] }}
   </button>
-  } }
+  }
 </manatos-popup-actions>
 }

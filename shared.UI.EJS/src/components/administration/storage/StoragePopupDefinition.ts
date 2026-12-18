@@ -17,7 +17,9 @@ export function defineStoragePopup(
   snapshot: UiStorageSnapshot,
   readOnly: boolean,
 ): UiPopupDefinition {
-  const tabLabels = new Map<string, string>([['configuration', 'Configuration']]);
+  const tabLabels = new Map<string, string>([
+    ['configuration', '@SETTINGS.StoragePopupConfiguration'],
+  ]);
   const adapterTabs = new Map<string, string[]>();
   const downstreamFieldIds = new Map<string, Set<string>>();
   const fields = new Map<string, UiPopupFieldDefinition>();
@@ -61,7 +63,7 @@ export function defineStoragePopup(
     }
   }
 
-  tabLabels.set('capabilities', 'Capabilities');
+  tabLabels.set('capabilities', '@SETTINGS.StoragePopupCapabilities');
   for (const id of tabLabels.keys()) {
     if (id !== 'configuration') declareField(`access_${id}`);
   }
@@ -90,10 +92,7 @@ export function defineStoragePopup(
       id,
       title: {
         title: label,
-        subtitle: {
-          EN: 'Configure and verify storage without switching the running datastore.',
-          EL: 'Διαμόρφωση και έλεγχος αποθήκευσης χωρίς αλλαγή της ενεργής βάσης δεδομένων.',
-        },
+        subtitle: '@SETTINGS.StoragePopupSubtitle',
         icon: 'bi-database-gear',
       },
       content: [
@@ -122,12 +121,12 @@ export function defineStoragePopup(
     allowDebugger: true,
     /** A single root footer survives tab changes without duplicating semantic actions. */
     actions: [
-      { id: 'cancel', label: { EN: 'Close', EL: 'Κλείσιμο' }, type: 'button' },
+      { id: 'cancel', label: '@SETTINGS.StoragePopupClose', type: 'button' },
       ...(!readOnly
         ? [
             {
               id: 'save',
-              label: { EN: 'Save configuration', EL: 'Αποθήκευση ρύθμισης' },
+              label: '@SETTINGS.StoragePopupSaveConfiguration',
               type: 'submit' as const,
               primary: true,
               enabledWhen: '#data.fields.name.valid',

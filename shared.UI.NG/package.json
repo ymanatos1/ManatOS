@@ -7,9 +7,10 @@
   "module": "./dist/fesm2022/manatos-shared-ui-ng.mjs",
   "types": "./dist/index.d.ts",
   "scripts": {
-    "build": "ng-packagr -p ng-package.json -c tsconfig.lib.json",
+    "build": "node scripts/check-package-imports.mjs && ng-packagr -p ng-package.json -c tsconfig.lib.json",
     "dev": "ng-packagr -p ng-package.json -c tsconfig.lib.json --watch",
-    "test": "vitest run"
+    "test": "vitest run && npm run test:ctx2-ng:node",
+    "test:ctx2-ng:node": "npm --prefix ../shared run build && npm --prefix ../shared.UI run build && tsc --strict --skipLibCheck --target ES2022 --module ES2022 --moduleResolution Bundler --rootDir src --outDir dist src/runtime/ng-debugger-context.ts src/runtime/surfaces/ng-native-list-popup-owner.ts src/runtime/surfaces/ng-native-popup-parents.ts src/runtime/surfaces/ng-native-entry-popup-owner.ts src/runtime/surfaces/ng-native-picture-editor-owner.ts src/runtime/surfaces/ng-native-semantic-popup-owner.ts && node --test test/ctx2-ng-owner.contract.mjs test/ctx2-ng-list-owner.contract.mjs test/ctx2-ng-entry-owner.contract.mjs test/ctx2-ng-list-popup-owner.contract.mjs test/ctx2-ng-popup-manager.contract.mjs test/ctx2-ng-entry-popup-owner.contract.mjs test/ctx2-ng-picture-editor-owner.contract.mjs test/ctx2-ng-semantic-popup-owner.contract.mjs test/ctx2-round2-native-only.contract.mjs test/ctx2-ng4-readonly-value-object.contract.mjs test/ng-package-imports.contract.mjs"
   },
   "peerDependencies": {
     "@angular/common": "20.3.1",

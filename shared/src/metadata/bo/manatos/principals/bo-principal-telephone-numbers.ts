@@ -17,7 +17,21 @@ export const sysBOPrincipalTelephoneNumbersMetadata: SysBOMetadata<SysPrincipalT
       fields: ['principalId'],
       references: { objectKey: 'sys-principals', fields: ['id'] },
       cardinality: 'many-to-one',
-      policies: { delete: { action: 'cascade', confirmation: 'silent' } },
+      policies: {
+        delete: { action: 'cascade', confirmation: 'silent' },
+        collectionWrite: {
+          kind: 'junction',
+          targetRelationship: 'telephoneNumber',
+          linkKeyField: 'name',
+          authority: 'owner',
+          resolveOrCreate: {
+            inputFields: ['countryCode', 'number'],
+            keyField: 'name',
+            matchField: 'fullNumber',
+            keyExpression: 'TelephoneNbr(countryCode, number)',
+          },
+        },
+      },
     },
     telephoneNumber: {
       fields: ['telephoneNumberId'],

@@ -3,27 +3,47 @@
 <div
   class="manatos-entry-readonly-field"
   [attr.data-entry-layout-id]="item().layoutId"
+  [attr.data-entry-readonly-field]="item().field"
   [attr.data-entry-representation]="display.kind"
-  [style.grid-column]="'span ' + item().span"
+  [style.--manatos-entry-span]="item().span"
 >
   @if (display.kind !== 'portrait') {
-  <div class="manatos-entry-readonly-label">{{ field.label }}</div>
+  <div class="manatos-entry-readonly-label">{{ field.label }}:</div>
   }
   <div class="manatos-entry-readonly-value" [attr.data-ctx-field-container]="field.field">
+    <manatos-field-tools-menu [field]="readonlyToolsField()!" />
     @if (display.kind === 'portrait' && display.imageUrl) {
     <img class="manatos-entry-readonly-portrait" [src]="display.imageUrl" [alt]="field.label" />
-    } @else if (display.href) {
-    <a [href]="display.href">{{ display.text }}</a>
+    } @else if (display.navigation; as target) {
+    <a
+      [attr.href]="'/bo/' + target.entityKey + '/' + target.id"
+      (click)="entry.followEntryLink($event, target.entityKey, target.id)"
+    >
+      @for (iconName of display.linkIcons ?? []; track iconName) {
+      <i [class]="'bi bi-' + iconName + ' me-1'" aria-hidden="true"></i>
+      } {{ display.text }}
+    </a>
+    } @else if (display.auditKind === 'id') {
+    <span class="manatos-audit-id-chip" [title]="display.text"
+      ><code>{{ display.text }}</code></span
+    >
     } @else if (display.kind !== 'portrait') {
-    <span [class.manatos-entry-readonly-badge]="display.kind === 'badge'">{{ display.text }}</span>
+    <span
+      [class]="display.auditKind === 'actor' ? 'manatos-audit-actor-chip' : (display.kind === 'badge' ? 'manatos-field-badge manatos-field-badge--' + (display.tone ?? 'secondary') : '')"
+    >
+      @if (display.icon) {
+      <i [class]="'bi bi-' + display.icon" aria-hidden="true"></i>
+      } {{ display.text }}
+    </span>
     }
   </div>
 </div>
 } @else {
 <manatos-form-field
   [attr.data-entry-layout-id]="item().layoutId"
+  [attr.data-entry-readonly-field]="item().field"
   [field]="field"
   [changed]="field.dirty"
-  [style.grid-column]="'span ' + item().span"
+  [style.--manatos-entry-span]="item().span"
 />
 } } }

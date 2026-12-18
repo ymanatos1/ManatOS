@@ -1,5 +1,5 @@
 import { Component, computed, input, output } from '@angular/core';
-import type { MetadataLanguage } from '@manatos/shared';
+import type { MetadataLanguage } from '@manatos/shared/modern';
 
 import {
   multilingual,

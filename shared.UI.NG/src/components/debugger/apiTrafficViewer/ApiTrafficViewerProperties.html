@@ -88,9 +88,6 @@
       [value]="context"
       [expandAllInitially]="true"
     />
-    } } @case ('storageCtx') { @for (context of entry().diagnostics?.storageContexts ?? []; track
-    $index) {
-    <manatos-api-traffic-context-tab [language]="language()" [value]="context" />
     } } @case ('logs') {
     <manatos-api-traffic-logs-tab
       [language]="language()"
@@ -98,10 +95,15 @@
     />
     } @case ('transaction') { @if (entry().transactionId; as transactionId) {
     <manatos-api-traffic-transaction-tab
+      [language]="language()"
       [transactionId]="transactionId"
       [entries]="transactionEntries()"
     />
-    } } }
+    } } @default { @if (diagnosticTab(); as tab) { @if (tab.kind === 'storage') {
+    <manatos-api-traffic-context-tab [language]="language()" [value]="tab.context" />
+    } @else {
+    <manatos-api-traffic-logs-tab [language]="language()" [logs]="tab.logs" />
+    } } } }
   </div>
   <div
     class="api-traffic-details-resize"

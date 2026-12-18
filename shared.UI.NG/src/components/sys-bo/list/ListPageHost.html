@@ -5,6 +5,9 @@
   (click)="action($event)"
 >
   <manatos-list
+    [showPageNotice]="hostKind() === 'page'"
+    [openingVeil]="openingVeil()"
+    [openingSpinner]="openingSpinner()"
     [attr.inert]="selectionBusy() ? '' : null"
     [attr.aria-busy]="selectionBusy()"
     (rowSelected)="selectRow($event)"
@@ -17,6 +20,8 @@
     [entityKey]="entityKey()"
     [language]="language() === 'EL' ? 'EL' : 'EN'"
     [selectReady]="selectReady()"
+    [allowClear]="allowClear()"
+    [clearReady]="clearReady()"
     [selectionBusy]="selectionBusy()"
     data-list-layout="Actions"
   />

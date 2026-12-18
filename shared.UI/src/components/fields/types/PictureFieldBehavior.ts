@@ -1,4 +1,4 @@
-import { resolveMetadataText, type MetadataLanguage } from '@manatos/shared';
+import { resolveMetadataText, type MetadataLanguage } from '@manatos/shared/modern';
 import { UiSimpleFieldBehavior } from '../field-types.js';
 
 /** Behavior display skeleton for EJS0's canonical picture field component.
@@ -8,7 +8,7 @@ export class PictureFieldBehavior extends UiSimpleFieldBehavior {
   override readonly control = {
     input: 'none',
     semantic: true,
-    tools: [],
+    tools: ['inspect-ctx'],
     icon: 'image',
     parts: [
       { id: 'thumbnail', kind: 'value', selector: '[data-entry-photo-thumbnail]' },

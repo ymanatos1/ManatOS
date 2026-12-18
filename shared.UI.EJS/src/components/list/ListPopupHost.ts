@@ -1,12 +1,15 @@
-import type {
-  ContextTreeRuntime,
-  ManatOSRuntimeRootContext,
-  MetadataLanguage,
-} from '@manatos/shared';
-import { uiListEntityLabel } from '@manatos/shared-ui';
+import { resolveMetadataText } from '@manatos/shared/modern';
+import type { MetadataLanguage } from '@manatos/shared/modern';
+import {
+  Ctx2UiRoot,
+  uiListEntityLabel,
+  type Ctx2UiSurfaceRuntime,
+  type UiEntityInvocationOpening,
+} from '@manatos/shared-ui';
 import { acquireEjsModal, type EjsModalLease } from '../../runtime/modal-host.js';
 import { PopupTitle, type MountedPopupTitle } from '../surfaces/PopupTitle.js';
-import { renderListPageHost, mountListPageHost, type MountedListPageHost } from './ListPageHost.js';
+import { renderListPageHost, type MountedListPageHost } from './ListPresentationHost.js';
+import { mountCtx2ListPageHost } from './Ctx2ListPageHost.js';
 
 /** EJS modal chrome around the SAME List Page component. No UiPopupRuntime or extra #level. */
 export class ListPopupHost {
@@ -17,11 +20,11 @@ export class ListPopupHost {
   private language: MetadataLanguage;
   readonly levelPath: string;
   constructor(
-    private readonly tree: ContextTreeRuntime<ManatOSRuntimeRootContext>,
+    private readonly tree: Ctx2UiRoot,
     readonly entityKey: string,
     readonly parentLevelPath: string,
     language: MetadataLanguage,
-    private readonly onSelected: (id: string) => Promise<boolean>,
+    private readonly onSelected: (ids: readonly string[]) => Promise<boolean>,
     private readonly requestClose: () => void,
     private readonly debuggerForeground: () => boolean,
     private readonly debuggerRequested: (path: string) => void,
@@ -29,13 +32,27 @@ export class ListPopupHost {
     private readonly languages: () => readonly import('@manatos/shared-ui').UiLanguageDefinition[],
     private readonly selectLanguage: (language: string) => void,
     private readonly initialFontScalePercent: () => number,
+    private readonly nativeParent: Ctx2UiSurfaceRuntime,
+    private readonly invocation: UiEntityInvocationOpening,
   ) {
     this.language = language;
     this.levelPath = `${parentLevelPath}.level`;
   }
 
+  /** Exact mounted CTX2 child, never a path-derived mirror. */
+  get nativeSurface(): Ctx2UiSurfaceRuntime | null {
+    return this.mounted?.nativeSurface ?? null;
+  }
+
   open(): void {
     if (this.element) throw new Error('List selector already open.');
+    if (
+      !this.nativeParent.isActive ||
+      this.nativeParent.levelPath !== this.parentLevelPath ||
+      this.tree.context.getNode(this.parentLevelPath) !== this.nativeParent.level ||
+      this.nativeParent.hasChild()
+    )
+      throw new Error('Native List Popup requires the live physical parent Surface.');
     const backdrop = document.createElement('div');
     backdrop.className = 'ejs-semantic-popup-backdrop manatos-list-popup-backdrop';
     const dialog = document.createElement('section');
@@ -52,31 +69,34 @@ export class ListPopupHost {
     document.body.append(backdrop);
     this.element = backdrop;
     try {
-      this.mounted = mountListPageHost(dialog, this.tree, this.entityKey, this.language, {
-        host: 'popup',
-        parentLevelPath: this.parentLevelPath,
-        selectionMode: 'single',
-        onRowSelected: (id) => {
-          void this.choose(id);
+      const callbacks = {
+        host: 'popup' as const,
+        invocation: this.invocation,
+        onRowSelected: (ids: readonly string[]) => {
+          void this.choose(ids);
         },
-        onCancel: () => {
-          this.requestClose();
-        },
+        onCancel: () => this.requestClose(),
+      };
+      this.mounted = mountCtx2ListPageHost(dialog, this.tree, this.entityKey, this.language, {
+        ...callbacks,
+        parent: this.nativeParent,
       });
+      if (this.mounted.nativeSurface?.levelPath !== this.levelPath)
+        throw new Error('Native List Popup physical owner path mismatch.');
       this.title = PopupTitle.mount(dialog, {
         title: this.titleModel(),
         language: () => this.language,
         languages: this.languages(),
         selectLanguage: this.selectLanguage,
         showLanguageSelection: true,
-        showClose: true,
+        showClose: this.allowsClosure('allowXClosure'),
         showFontScale: true,
         initialFontScalePercent: this.initialFontScalePercent(),
         showDebugger: true,
         debuggerRequested: () => this.debuggerRequested(this.levelPath),
         flowDebuggerRequested: () => {},
         closeRequested: () => {
-          this.requestClose();
+          if (this.allowsClosure('allowXClosure')) this.requestClose();
         },
       });
       this.modal = acquireEjsModal(document, () => dialog, this.debuggerForeground);
@@ -89,12 +109,12 @@ export class ListPopupHost {
     }
   }
   private choosing = false;
-  private async choose(id: string): Promise<void> {
+  private async choose(ids: readonly string[]): Promise<void> {
     if (this.choosing) return;
     this.choosing = true;
     this.element?.querySelector<HTMLElement>('[data-selection-error]')?.replaceChildren();
     try {
-      const accepted = await this.onSelected(id);
+      const accepted = await this.onSelected(ids);
       if (!accepted && this.element) {
         const dialog = this.element.querySelector<HTMLElement>('[role="dialog"]');
         if (dialog) {
@@ -106,10 +126,10 @@ export class ListPopupHost {
             status.className = 'manatos-entry-selection-error';
             dialog.querySelector('[data-list-page-host]')?.before(status);
           }
-          status.textContent =
-            this.language === 'EL'
-              ? 'Η εγγραφή δεν είναι διαθέσιμη για επιλογή.'
-              : 'This entry is not eligible for selection.';
+          status.textContent = resolveMetadataText(
+            '@UIS.ListEntryNotEligibleSelection',
+            this.language,
+          );
         }
       }
     } catch {
@@ -124,10 +144,10 @@ export class ListPopupHost {
             status.className = 'manatos-entry-selection-error';
             dialog.querySelector('[data-list-page-host]')?.before(status);
           }
-          status.textContent =
-            this.language === 'EL'
-              ? 'Η επιλογή απέτυχε. Δοκιμάστε ξανά.'
-              : 'Selection failed. Please retry.';
+          status.textContent = resolveMetadataText(
+            '@UIS.ListSelectionFailedPleaseRetry',
+            this.language,
+          );
         }
       }
     } finally {
@@ -135,14 +155,32 @@ export class ListPopupHost {
     }
   }
   private titleModel() {
+    const title = this.nativeSurface?.level
+      .getNode('.control.invocation.presentation.title')
+      ?.getValue();
     return {
       icon: 'bi-list-ul',
-      title: uiListEntityLabel(this.entityKey, this.language),
-      subtitle: this.language === 'EL' ? 'Επιλογή υπάρχουσας εγγραφής' : 'Select an existing entry',
+      title:
+        typeof title === 'string'
+          ? resolveMetadataText(title, this.language)
+          : uiListEntityLabel(this.entityKey, this.language, this.tree),
+      subtitle: resolveMetadataText('@UIS.ListSelectExistingEntry', this.language),
     };
   }
+  private allowsClosure(flag: 'allowXClosure' | 'allowBackdropClosure'): boolean {
+    const surface = this.nativeSurface;
+    return (
+      surface?.isActive === true &&
+      surface.level.getNode(`.control.invocation.${flag}`)?.getValue() === true
+    );
+  }
   private readonly onBackdrop = (event: MouseEvent): void => {
-    if (event.target === this.element && this.modal?.isTopmost()) this.requestClose();
+    if (
+      event.target === this.element &&
+      this.modal?.isTopmost() &&
+      this.allowsClosure('allowBackdropClosure')
+    )
+      this.requestClose();
   };
   private readonly onKeydown = (event: KeyboardEvent): void => {
     if (event.key !== 'Escape' || !this.modal?.isTopmost()) return;

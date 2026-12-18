@@ -21,7 +21,7 @@
         [disabled]="wizard().readOnly() || wizard().busy()"
         (change)="wizard().edit(field, $any($event.target).checked ? 'true' : 'false')"
       />
-      <span class="form-check-label">{{ wizard().t('Enabled', 'Ενεργό') }}</span>
+      <span class="form-check-label">{{ wizard().t('@SETTINGS.StorageEnabled') }}</span>
     </label>
     } @else if (field.type === 'boolean') {
     <select
@@ -57,10 +57,7 @@
         [attr.autocomplete]="field.secret ? 'new-password' : 'off'"
         [attr.placeholder]="
                   wizard().configured(field)
-                    ? wizard().t(
-                        'Stored securely — enter to replace',
-                        'Ασφαλής αποθήκευση — νέα τιμή για αντικατάσταση'
-                      )
+                    ? wizard().t('@SETTINGS.StorageStoredSecurelyEnterReplace')
                     : (field.suggestedValue ?? '')
                 "
         [value]="wizard().value(field)"
@@ -73,7 +70,7 @@
         type="button"
         class="btn btn-outline-secondary"
         [disabled]="wizard().busy()"
-        [attr.aria-label]="visibleSecret(field.key) ? wizard().t('Hide password', 'Απόκρυψη κωδικού') : wizard().t('Show password', 'Εμφάνιση κωδικού')"
+        [attr.aria-label]="visibleSecret(field.key) ? wizard().t('@SETTINGS.StorageHidePassword') : wizard().t('@SETTINGS.StorageShowPassword')"
         (click)="toggleSecret(field.key)"
       >
         <i
@@ -86,7 +83,7 @@
     } @if (wizard().configured(field)) {
     <div class="small text-success">
       <i class="bi bi-lock-fill me-1"></i>
-      {{ wizard().t('Secret configured', 'Το μυστικό έχει οριστεί') }}
+      {{ wizard().t('@SETTINGS.StorageSecretConfigured') }}
     </div>
     }
     <div class="form-text">{{ wizard().translate(field.description) }}</div>

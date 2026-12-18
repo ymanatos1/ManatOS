@@ -1,25 +1,32 @@
 import { Component, computed, inject, input } from '@angular/core';
 import { FormField } from '../fields/FormField';
+import { FieldToolsMenu } from '../fields/FieldToolsMenu';
 import { uiEntryReadOnlyRepresentation } from '@manatos/shared-ui';
 import { EntryContext } from './EntryContext';
+import { injectEntryPresentationLanguage } from './EntryTabPresentation';
 import { type EntryLayoutField } from './EntryLayoutItems';
 
 /** Owns one metadata Field slot and its FormField child, retaining the layoutId for duplicate-tab contexts. No Field type switching here. Breakpoint: this component's HTML slot and its input projection. */
 @Component({
   selector: 'manatos-entry-layout-field',
   standalone: true,
-  imports: [FormField],
+  imports: [FormField, FieldToolsMenu],
   host: { style: 'display: contents' },
   templateUrl: './EntryLayoutFieldComponent.html',
 })
 export class EntryLayoutFieldComponent {
   readonly item = input.required<EntryLayoutField>();
   protected readonly entry = inject(EntryContext);
+  protected readonly language = injectEntryPresentationLanguage();
   /** Preserve the exact semantic Field identity across duplicate tab presentations. */
   protected readonly fieldPresentation = computed(() => {
     const item = this.item();
-    const field = this.entry.field(item.field, item.label);
+    const field = this.entry.field(item.field, item.label, this.language());
     return field ? { ...field, layoutId: item.layoutId } : null;
+  });
+  protected readonly readonlyToolsField = computed(() => {
+    const field = this.fieldPresentation();
+    return field ? { ...field, readOnly: true } : null;
   });
   protected readonly representation = computed(() => {
     const item = this.item();
@@ -30,6 +37,11 @@ export class EntryLayoutFieldComponent {
           item.representation,
           this.entry.level()?.data.current ?? null,
           item.relatedFields,
+          this.entry.level()?.state.entry.uiViewKey,
+          this.entry.authorizedReferenceProjections(),
+          undefined,
+          this.entry.presentationExpressionContext ?? undefined,
+          this.entry.runtimeCatalogue(),
         )
       : null;
   });

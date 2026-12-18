@@ -8,9 +8,11 @@ import {
   type CompanyInfo,
   type SysPlatform,
   type UiPageIdentity,
-} from '@manatos/shared';
+} from '@manatos/shared/modern';
 
-export type { UiPageIdentity } from '@manatos/shared';
+import type { UiRuntimeCatalogue } from '../runtime/ctx2-ui-root.js';
+
+export type { UiPageIdentity } from '@manatos/shared/modern';
 
 export const UI_HOME_PAGE = Object.freeze({
   folder: 'static',
@@ -101,7 +103,7 @@ export interface UiPageRoute {
   readonly presentation: UiPagePresentation;
   readonly platformId?: string;
   readonly entityKey?: string;
-  readonly kind?: 'list' | 'entry' | 'administration';
+  readonly kind?: 'list' | 'entry' | 'account' | 'administration';
   readonly recordId?: string;
 }
 
@@ -122,7 +124,7 @@ export function isUiEntryPageRoute(
 }
 
 export function isUiEntityPageRoute(route: UiPageRoute | null): boolean {
-  return isUiListPageRoute(route) || isUiEntryPageRoute(route);
+  return isUiListPageRoute(route) || isUiEntryPageRoute(route) || route?.kind === 'account';
 }
 
 /** Non-public pages must not mount until the trusted UI session is verified. */
@@ -235,6 +237,7 @@ export function resolveUiPageRoute(
   pathname: string,
   company: CompanyInfo = MANATOS_COMPANY,
   language: MetadataLanguage = 'EN',
+  runtime?: UiRuntimeCatalogue,
 ): UiPageRoute | null {
   const path = normalizePathname(pathname);
 
@@ -247,6 +250,20 @@ export function resolveUiPageRoute(
         { title: pageText(language, 'Home', 'Αρχική') },
         pageText(language, 'Home', 'Αρχική'),
       ),
+    };
+  }
+
+  if (path === '/account') {
+    const title = resolveMetadataText('@CM.AccountDetails', language);
+    return {
+      path,
+      page: UI_ENTRY_PAGE,
+      kind: 'account',
+      title,
+      presentation: pagePresentation({ title, icon: 'bi-person-vcard' }, title, {
+        ...DEFAULT_PAGE_DETAILS,
+        available: false,
+      }),
     };
   }
 
@@ -300,24 +317,38 @@ export function resolveUiPageRoute(
     const isList = fragments.length === 1;
     const isEntry =
       fragments.length === 2 &&
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(recordId ?? '');
-    if (entityKey && (isList || isEntry) && Object.hasOwn(allSysBOUIMetadata, entityKey)) {
-      const metadata = allSysBOMetadata[entityKey as keyof typeof allSysBOMetadata];
+      (recordId === 'new' ||
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(recordId ?? ''));
+    if (
+      entityKey &&
+      (isList || isEntry) &&
+      (runtime
+        ? !!runtime.entityUIMetadata(entityKey)
+        : Object.hasOwn(allSysBOUIMetadata, entityKey))
+    ) {
+      const metadata = runtime
+        ? runtime.entityMetadata(entityKey)
+        : allSysBOMetadata[entityKey as keyof typeof allSysBOMetadata];
+      if (!metadata) return null;
       const label = resolveMetadataText(
         isEntry ? metadata.label : (metadata.pluralLabel ?? metadata.label),
         language,
       );
       const listLabel = resolveMetadataText(metadata.pluralLabel ?? metadata.label, language);
+      const entryTitle =
+        isEntry && recordId === 'new'
+          ? resolveMetadataText('@CM.NewEntryCaption', language).replace('{entity}', label)
+          : label;
       return {
         path,
         page: isEntry ? UI_ENTRY_PAGE : UI_LIST_PAGE,
-        title: label,
+        title: entryTitle,
         entityKey,
         kind: isEntry ? 'entry' : 'list',
         ...(isEntry ? { recordId } : {}),
         presentation: pagePresentation(
           {
-            title: label,
+            title: entryTitle,
             icon:
               [
                 ...company.navigation,
@@ -418,6 +449,25 @@ export function resolveUiPageRoute(
   if (!platformId || platformId.includes('/')) return null;
 
   return platformRoute(path, enabledPlatform(company, platformId), language);
+}
+
+/** Account retains its route identity and selects the existing SysUser Entry. */
+export function resolveUiAccountEntryRoute(
+  account: UiPageRoute,
+  userId: string,
+  company: CompanyInfo = MANATOS_COMPANY,
+  language: MetadataLanguage = 'EN',
+  runtime?: UiRuntimeCatalogue,
+): UiPageRoute {
+  if (account.kind !== 'account') throw new Error('Expected Account route');
+  const entry = resolveUiPageRoute(
+    `/bo/sys-users/${encodeURIComponent(userId)}`,
+    company,
+    language,
+    runtime,
+  );
+  if (!isUiEntryPageRoute(entry)) throw new Error('Invalid authenticated Account identity');
+  return { ...entry, path: account.path, title: account.title, presentation: account.presentation };
 }
 
 export function uiPageTitle(route: UiPageRoute): string {

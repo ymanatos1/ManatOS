@@ -1,11 +1,9 @@
+import type { RuntimeUserIdentity } from '@manatos/shared/modern';
 import type { UiPublicExternalAuthProvider } from '../popups/popup-definition.js';
 import type { UiBusyPresentation } from '../runtime/ui-busy-runtime.js';
 import type { UiSurfaceManager } from '../runtime/surface/uiSurfaceManager.js';
 import type { ManatosApiClient } from './api-client.js';
-import type { UiBrowserAuthClient } from '../browser/auth-client.js';
-
-/** Abort stalled foreground/API requests instead of leaving the busy UI active forever. */
-export const UI_API_REQUEST_TIMEOUT_MS = 15_000;
+import type { UiBrowserAuthClient, UiBrowserAuthSession } from '../browser/auth-client.js';
 
 /** Background calls opt out of the global spinner (e.g. heartbeat). */
 export interface ApiCallOptions {
@@ -18,6 +16,7 @@ export interface ApiCallOptions {
 /**
  * Flow-facing API boundary. The transport remains the existing API client or
  * trusted same-origin UI-host Auth client; no secrets move into browser CTX.
+ * Request deadlines belong to the existing exchange owners, not the Flow.
  * Every foreground call uses the same delayed, reference-counted busy runtime
  * displayed by the UI shell. A grouped operation can call individual methods
  * with background:true to keep one busy lease across several requests.
@@ -27,6 +26,7 @@ export class ApiHandler {
     private readonly api: ManatosApiClient,
     private readonly auth: UiBrowserAuthClient,
     private readonly surfaces: UiSurfaceManager,
+    private readonly accountChanged?: () => void,
   ) {}
 
   execute<T>(operation: () => Promise<T>, options: ApiCallOptions = {}): Promise<T> {
@@ -36,67 +36,44 @@ export class ApiHandler {
   }
 
   get<T>(path: string, options: ApiCallOptions = {}): Promise<T> {
-    return this.execute(
-      () =>
-        this.withTimeout(
-          async (signal) => (await this.api.get<T>(path, signal)).data,
-          options.signal,
-        ),
-      options,
-    );
+    return this.execute(async () => (await this.api.get<T>(path, options.signal)).data, options);
   }
 
   post<T>(path: string, body?: unknown, options: ApiCallOptions = {}): Promise<T> {
     return this.execute(
-      () =>
-        this.withTimeout(
-          async (signal) => (await this.api.post<T>(path, body, signal)).data,
-          options.signal,
-        ),
+      async () => (await this.api.post<T>(path, body, options.signal)).data,
       options,
     );
   }
 
   put<T>(path: string, body?: unknown, options: ApiCallOptions = {}): Promise<T> {
     return this.execute(
-      () =>
-        this.withTimeout(
-          async (signal) => (await this.api.put<T>(path, body, signal)).data,
-          options.signal,
-        ),
+      async () => (await this.api.put<T>(path, body, options.signal)).data,
       options,
     );
   }
 
   patch<T>(path: string, body?: unknown, options: ApiCallOptions = {}): Promise<T> {
     return this.execute(
-      () =>
-        this.withTimeout(
-          async (signal) => (await this.api.patch<T>(path, body, signal)).data,
-          options.signal,
-        ),
+      async () => (await this.api.patch<T>(path, body, options.signal)).data,
       options,
     );
   }
 
   delete<T>(path: string, options: ApiCallOptions = {}): Promise<T> {
-    return this.execute(
-      () =>
-        this.withTimeout(
-          async (signal) => (await this.api.delete<T>(path, signal)).data,
-          options.signal,
-        ),
-      options,
-    );
+    return this.execute(async () => (await this.api.delete<T>(path, options.signal)).data, options);
   }
 
   /** Auth operations use the trusted same-origin UI host, not the public API transport. */
-  signIn(identity: string, password: string, options: ApiCallOptions = {}) {
-    return this.execute(
-      () =>
-        this.withTimeout((signal) => this.auth.signIn(identity, password, signal), options.signal),
-      { ...options, presentation: options.presentation ?? { title: 'Signing in' } },
-    );
+  signIn(
+    identity: string,
+    password: string,
+    options: ApiCallOptions = {},
+  ): Promise<RuntimeUserIdentity> {
+    return this.execute(() => this.auth.signIn(identity, password, options.signal), {
+      ...options,
+      presentation: options.presentation ?? { title: 'Signing in' },
+    });
   }
 
   register(
@@ -107,49 +84,27 @@ export class ApiHandler {
     options: ApiCallOptions = {},
   ) {
     return this.execute(
-      () =>
-        this.withTimeout(
-          (signal) => this.auth.register(name, email, password, confirmation, signal),
-          options.signal,
-        ),
+      () => this.auth.register(name, email, password, confirmation, options.signal),
       { ...options, presentation: options.presentation ?? { title: 'Creating account' } },
     );
   }
 
   requestPasswordRecovery(identity: string, options: ApiCallOptions = {}) {
-    return this.execute(
-      () =>
-        this.withTimeout(
-          (signal) => this.auth.requestPasswordRecovery(identity, signal),
-          options.signal,
-        ),
-      {
-        ...options,
-        presentation: options.presentation ?? { title: 'Requesting password instructions' },
-      },
-    );
+    return this.execute(() => this.auth.requestPasswordRecovery(identity, options.signal), {
+      ...options,
+      presentation: options.presentation ?? { title: 'Requesting password instructions' },
+    });
   }
 
   inspectPasswordRecovery(token: string, options: ApiCallOptions = {}) {
-    return this.execute(
-      () =>
-        this.withTimeout(
-          (signal) => this.auth.inspectPasswordRecovery(token, signal),
-          options.signal,
-        ),
-      options,
-    );
+    return this.execute(() => this.auth.inspectPasswordRecovery(token, options.signal), options);
   }
 
   completePasswordRecovery(token: string, password: string, options: ApiCallOptions = {}) {
-    return this.execute(
-      () =>
-        this.withTimeout(
-          (signal) => this.auth.completePasswordRecovery(token, password, signal),
-          options.signal,
-        ),
-      { ...options, presentation: options.presentation ?? { title: 'Changing password' } },
-    );
+    return this.execute(() => this.auth.completePasswordRecovery(token, password, options.signal), {
+      ...options,
+      presentation: options.presentation ?? { title: 'Changing password' },
+    });
   }
 
   changePassword(
@@ -158,48 +113,27 @@ export class ApiHandler {
     options: ApiCallOptions = {},
   ) {
     return this.execute(
-      () =>
-        this.withTimeout(
-          (signal) => this.auth.changePassword(currentPassword, newPassword, signal),
-          options.signal,
-        ),
+      () => this.auth.changePassword(currentPassword, newPassword, options.signal),
       { ...options, presentation: options.presentation ?? { title: 'Changing password' } },
-    );
+    ).then((result) => {
+      try {
+        this.accountChanged?.();
+      } catch {
+        // Refresh cannot turn a committed password change into a failed command.
+      }
+      return result;
+    });
   }
 
-  startExternalSignIn(provider: string): void {
-    this.auth.startExternalSignIn(provider);
+  startExternalSignIn(
+    provider: string,
+    signal?: AbortSignal,
+  ): Promise<Extract<UiBrowserAuthSession, { status: 'authenticated' }>> {
+    return this.auth.startExternalSignIn(provider, signal);
   }
 
   externalHostAvailability(options: ApiCallOptions = {}): Promise<{ enabled: boolean }> {
-    return this.execute(
-      () => this.withTimeout((signal) => this.auth.externalAvailability(signal), options.signal),
-      options,
-    );
-  }
-
-  private async withTimeout<T>(
-    operation: (signal: AbortSignal) => Promise<T>,
-    cancellation?: AbortSignal,
-  ): Promise<T> {
-    const controller = new AbortController();
-    const abort = (): void => controller.abort();
-    cancellation?.addEventListener('abort', abort, { once: true });
-    if (cancellation?.aborted) controller.abort();
-    const timeout = setTimeout(() => controller.abort(), UI_API_REQUEST_TIMEOUT_MS);
-    try {
-      return await operation(controller.signal);
-    } catch (error) {
-      if (controller.signal.aborted && !cancellation?.aborted) {
-        throw new Error('The request timed out. Check your connection and try again.', {
-          cause: error,
-        });
-      }
-      throw error;
-    } finally {
-      clearTimeout(timeout);
-      cancellation?.removeEventListener('abort', abort);
-    }
+    return this.execute(() => this.auth.externalAvailability(options.signal), options);
   }
 }
 

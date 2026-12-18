@@ -1,6 +1,6 @@
 import type { UiPopupDefinition } from './popup-definition.js';
 
-/** Decision-only popup; Save is visibly unavailable until real persistence exists. */
+/** Decision-only popup; Save eligibility is a fixed opening-time capability. */
 export const UNSAVED_CHANGES_POPUP: UiPopupDefinition = {
   id: 'semantic.unsavedChanges',
   presentation: { variant: 'unsaved' },
@@ -51,7 +51,7 @@ export const UNSAVED_CHANGES_POPUP: UiPopupDefinition = {
         icon: 'bi-check-lg',
         type: 'button',
         primary: true,
-        enabledWhen: 'false',
+        enabledWhen: '#control.invocation.params.allowSaving',
       },
     ],
   },

@@ -1,11 +1,14 @@
 import type { MultilingualLiteral } from '../../multilingual/metadata/index.js';
+import type { SysBOFieldMetadata } from '../bo/types.js';
 /** Stable subsystem ownership domain. Platform-owned subsystems name their platform id. */
 export type ManatOSSubsystemOwner =
   Readonly<{ kind: 'manatos' }> | Readonly<{ kind: 'platform'; platformId: string }>;
 
 export interface ManatOSEnumValueMetadata {
-  value: string;
+  value: string | number;
   label?: string | MultilingualLiteral;
+  /** Optional plural caption for collective presentations such as List SuperFilters. */
+  pluralLabel?: string | MultilingualLiteral;
   icon?: string;
   tone?: 'primary' | 'secondary' | 'success' | 'danger' | 'warning' | 'info';
   toneStrength?: 'soft' | 'normal' | 'strong';
@@ -22,6 +25,12 @@ export interface ManatOSEnumMetadata {
   calculatedProperties?: Readonly<Record<string, Readonly<{ expression: string }>>>;
 }
 
+/** Optional, one-to-one physical fields belonging to the same logical entity. */
+export interface ManatOSEntityExtensionMetadata {
+  readonly fieldDefinition: Readonly<Record<string, SysBOFieldMetadata>>;
+  readonly storage?: Readonly<{ collection: string; optional: true }>;
+}
+
 /** Canonical subsystem definition. Entity membership is derived from BO metadata. */
 export interface ManatOSSubsystemMetadata {
   key: string;
@@ -31,4 +40,10 @@ export interface ManatOSSubsystemMetadata {
   owner: ManatOSSubsystemOwner;
   /** Canonical enums contributed by this subsystem. */
   enums?: Readonly<Record<string, ManatOSEnumMetadata>>;
+  /** Overrides of symbolic members of an existing enum, selected with this subsystem. */
+  enumValueOverrides?: Readonly<
+    Record<string, Readonly<Record<string, Partial<ManatOSEnumValueMetadata>>>>
+  >;
+  /** Additive fields on canonical entities, owned by this selected subsystem. */
+  entityExtensions?: Readonly<Record<string, ManatOSEntityExtensionMetadata>>;
 }

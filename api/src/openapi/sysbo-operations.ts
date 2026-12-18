@@ -1,3 +1,4 @@
+import { RECORD_SAVING_PATH } from '@manatos/shared/modern';
 import { failureResponse } from './common.js';
 
 export const sysBOUIMetadataOperation = (name: string, tag: string) => ({
@@ -197,7 +198,7 @@ export function entityCollectionCapabilitiesOperation() {
                   data: {
                     type: 'object',
                     properties: {
-                      platformId: { type: 'string' },
+                      platformId: { type: ['string', 'null'] },
                       entities: {
                         type: 'object',
                         additionalProperties: {
@@ -235,6 +236,55 @@ export function sysBOCapabilityPaths(basePath: string, name: string, tag: string
   };
 
   return {
+    [`${basePath}/$draft`]: {
+      get: {
+        summary: `Prepare an authorized ${name} create draft`,
+        description:
+          'Evaluates canonical create defaults without writing a record. Requires Create authorization; values supplied in a later Create request retain precedence over defaults. Includes empty owner-mediated collection projections and their write admission when declared.',
+        tags: [tag],
+        security: [{ bearerAuth: [] }],
+        responses: {
+          '200': {
+            description: 'Prepared non-persisted field values.',
+            content: { 'application/json': { schema: { type: 'object' } } },
+          },
+          '401': failureResponse('Authentication required.'),
+          '403': failureResponse('Create permission denied.'),
+        },
+      },
+    },
+    [`${basePath}/$reference-choice`]: {
+      post: {
+        summary: `Verify ${name} reference candidate eligibility`,
+        description:
+          'Authoritative owner/target authorization, relationship policy, and exact uniqueness verification across the full storage collection; not limited by List paging. Does not mutate the Entry. Saving must revalidate uniqueness.',
+        tags: [tag],
+        security: [{ bearerAuth: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['sourceId', 'field', 'candidateId'],
+                properties: {
+                  sourceId: { type: 'string', description: 'Existing owner GUID or new.' },
+                  field: { type: 'string' },
+                  candidateId: { type: 'string', format: 'uuid' },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '200': { description: 'Authorized, eligible presentation candidate.' },
+          '400': failureResponse('Invalid reference selection.'),
+          '401': failureResponse('Authentication required.'),
+          '403': failureResponse('Unauthorized or ineligible reference.'),
+          '404': failureResponse('Owner or candidate is unavailable.'),
+        },
+      },
+    },
     [`${basePath}/$capabilities`]: {
       get: {
         summary: `Get current ${name} collection capabilities`,
@@ -355,6 +405,13 @@ export function genericItemOperations(name: string, tag = 'System Business Objec
       parameters: [
         ...parameters,
         { name: 'includeReferences', in: 'query', schema: { type: 'boolean', default: false } },
+        {
+          name: 'includeRelated',
+          in: 'query',
+          description:
+            'all or comma-separated declared related collection keys (omission returns only the primary record)',
+          schema: { type: 'string' },
+        },
         {
           name: 'variant',
           in: 'query',
@@ -555,6 +612,125 @@ export function picturesCollectionOperation(name: string, tag = 'System Business
   };
 }
 
+/** Independently authorized refresh of a complete related collection. */
+export function relatedCollectionOperation(name: string, tag = 'System Business Objects') {
+  return {
+    get: {
+      summary: `Read a complete ${name} related collection`,
+      description:
+        'Returns every authorized row of a declared related collection in one response. ' +
+        'The UI applies local sorting and pagination. Oversized collections fail explicitly; ' +
+        'failures must never masquerade as empty results. Owner-mediated junction collections include writeAllowed, which requires owner authority and complete writable membership; Saving still revalidates the operation.',
+      tags: [tag],
+      security: [{ bearerAuth: [] }],
+      parameters: [
+        idParameter(),
+        { name: 'collection', in: 'path', required: true, schema: { type: 'string' } },
+      ],
+      responses: {
+        '200': {
+          description: 'A complete authorized collection with rows, total, error and references.',
+        },
+        '400': failureResponse('Unknown collection selection or unsupported cursor.'),
+        '401': failureResponse('Authentication required.'),
+        '403': failureResponse('The owner or related collection is not readable.'),
+        '404': failureResponse('Owning record not found.'),
+      },
+    },
+  };
+}
+
+/** Independent ordinary Record Saving. Other capabilities remain reserved until implemented. */
+export function recordSavingOperation(name: string, tag: string) {
+  const record = { type: 'object', additionalProperties: true };
+  return {
+    post: {
+      summary: `Save one independent ${name} record`,
+      description:
+        'Independent Record Saving. The API owns all persistence ' +
+        'decisions and the transaction. Omitted Fields are unchanged on Update or defaulted on ' +
+        'Create. A supplied related collection represents complete intended membership. ' +
+        'Picture values contain new base64 uploads or retained collection identities. Protected operations ' +
+        'must be declared by effective BO metadata and require trusted internal authority in addition to the authorized Bearer subject. ' +
+        'No caller-owned transaction is accepted.',
+      tags: [tag],
+      security: [{ bearerAuth: [] }],
+      requestBody: {
+        required: true,
+        content: {
+          'application/json': {
+            schema: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['submissionId'],
+              properties: {
+                recover: {
+                  type: 'boolean',
+                  const: true,
+                  description:
+                    'Resolve the receipt for this actor, platform and Entity. If no receipt exists, durably close the submission identity so a delayed write cannot commit. No business record mutation is admitted.',
+                },
+                recordId: { type: ['string', 'null'], format: 'uuid' },
+                revision: { type: ['string', 'null'], pattern: '\\S' },
+                submissionId: { type: 'string', format: 'uuid' },
+                record,
+                relatedCollections: {
+                  type: 'object',
+                  additionalProperties: {
+                    type: 'object',
+                    additionalProperties: false,
+                    required: ['rows'],
+                    properties: { rows: { type: 'array', items: record } },
+                  },
+                },
+                deletionConfirmation: {
+                  type: 'string',
+                  pattern: '^[a-f0-9]{64}$',
+                  description:
+                    'Token returned in error.deletionConfirmation for the exact authorized deletion consequences.',
+                },
+                operations: {
+                  type: 'object',
+                  additionalProperties: record,
+                  description:
+                    'Metadata-declared protected inputs; child operations use __recordSavingOperations in their row.',
+                },
+              },
+              oneOf: [
+                {
+                  required: ['recordId', 'revision', 'record'],
+                  not: { required: ['recover'] },
+                  properties: { recordId: { type: 'null' }, revision: { type: 'null' } },
+                },
+                {
+                  required: ['recordId', 'revision', 'record'],
+                  not: { required: ['recover'] },
+                  properties: { recordId: { type: 'string' }, revision: { type: 'string' } },
+                },
+                { required: ['recover'], maxProperties: 2 },
+              ],
+            },
+          },
+        },
+      },
+      responses: {
+        '400': failureResponse('Invalid Record Saving payload.'),
+        '401': failureResponse('Authentication required.'),
+        '403': failureResponse('Not authorized.'),
+        '404': failureResponse(`${name} not found.`),
+        '413': failureResponse('Record Saving payload exceeds its permitted size.'),
+        '200': {
+          description:
+            'Authoritative saved record and revision. Receipt recovery or replay sets __recordSavingReplayChanged when the aggregate has changed since commit. An independent post-commit notification failure may set __recordSavingNotice.',
+        },
+        '409': failureResponse(
+          'Stale revision, submission identity conflict, restricted deletion, deletion confirmation required or unavailable/unresolved receipt.',
+        ),
+      },
+    },
+  };
+}
+
 export function genericSysBOPaths(
   basePath: string,
   name: string,
@@ -563,12 +739,14 @@ export function genericSysBOPaths(
 ) {
   return {
     [basePath]: genericOperations(name, tag),
+    [`${basePath}${RECORD_SAVING_PATH}`]: recordSavingOperation(name, tag),
     [`${basePath}/$metadata`]: sysBOMetadataOperation(name, tag),
     ...(options.uiMetadata === false
       ? {}
       : { [`${basePath}/$metadata-ui`]: sysBOUIMetadataOperation(name, tag) }),
     ...sysBOCapabilityPaths(basePath, name, tag),
     [`${basePath}/{id}`]: genericItemOperations(name, tag),
+    [`${basePath}/{id}/$related/{collection}`]: relatedCollectionOperation(name, tag),
     [`${basePath}/{id}/$delete-impact`]: deleteImpactOperation(name, tag),
     [`${basePath}/{id}/$picture/{field}`]: pictureOperations(name, tag),
     [`${basePath}/{id}/$pictures/{field}`]: picturesCollectionOperation(name, tag),

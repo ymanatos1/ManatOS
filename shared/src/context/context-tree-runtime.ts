@@ -1,15 +1,41 @@
 import { GlobalContextStatistics } from './global-context-statistics.js';
-import { MODERN_CTX_ALIASES, resolveContextMember } from './manatos-context.js';
+import { CtxEvalEnvironment } from './ctx-eval-environment.js';
+import { appendContextPathMember, tokenizeContextPath } from './context-path.js';
+import type { ContextPathMember } from './context-path.js';
+import {
+  MODERN_CTX_ALIASES,
+  canonicalContextRootMembers,
+  contextPathOf,
+  isContextRootAliasName,
+  lookupContextMembers,
+  resolveContextMember,
+} from './manatos-context.js';
+import {
+  evaluateExpression as evaluateExpressionWithRoot,
+  evaluateCompiledExpression as evaluateCompiledExpressionWithRoot,
+  evaluateExpressionAsync as evaluateExpressionAsyncWithRoot,
+  evaluateCompiledExpressionAsync as evaluateCompiledExpressionAsyncWithRoot,
+} from '../expressions/evaluator.js';
+import type {
+  CompiledExpression,
+  ExpressionEvaluationCaller,
+  ScopedExpressionEvaluationOptions,
+  ExpressionExecutionContext,
+} from '../expressions/types.js';
 
-export type ContextPathMember = string | number;
-export type ContextPath = 'ctx' | `ctx.${string}` | `ctx[${string}`;
+// Preserve the legacy public path API while the implementation lives in one neutral module.
+export { appendContextPathMember, tokenizeContextPath } from './context-path.js';
+export type { ContextPath, ContextPathMember } from './context-path.js';
 
 export type ContextTreeMutationKind = 'set-root-members' | 'set' | 'add' | 'delete';
 
 export interface ContextTreeNodeDescription {
   readonly path: string;
   readonly kind: string;
+  /** Declared producer type where available, otherwise the live JavaScript type. */
   readonly type: string;
+  /** Always derived from the CURRENT raw value, independent of declared Type. */
+  readonly javascriptType: string;
   readonly childCount: number;
   readonly calculated: boolean;
   readonly pointer: boolean;
@@ -28,6 +54,14 @@ export interface ContextTreeMutation {
   readonly path: string;
   /** Every root/member path changed by one atomic mutation. */
   readonly paths: readonly string[];
+  /**
+   * SETTLED MANATOS ENGINEERING DECISION: one reactive cascade keeps the FULL
+   * canonical CTX pathname of the VARIABLE whose change started it. A->B->C->A
+   * must stop BEFORE recalculating A. B and C NEVER become new cascade roots.
+   * A multi-member independent atomic write has no single origin; consumers
+   * start a separate origin for each changed path rather than inventing one.
+   */
+  readonly originPath: string | null;
 }
 
 export interface ContextTreeSubscriptionInfo {
@@ -53,49 +87,8 @@ export type ContextTreeListener<TRoot extends object> = (
   runtime: ContextTreeRuntime<TRoot>,
 ) => void;
 
-const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
-
-/** Append one member using canonical CTX path notation. */
-export function appendContextPathMember(path: string, member: ContextPathMember): string {
-  if (typeof member === 'number') return `${path}[${member}]`;
-  return IDENTIFIER.test(member) ? `${path}.${member}` : `${path}[${JSON.stringify(member)}]`;
-}
-
-/** Tokenize canonical ctx/foo/bracket notation without host-specific assumptions. */
-export function tokenizeContextPath(path: string): readonly ContextPathMember[] {
-  const normalized = String(path || '')
-    .replace(/^\$\.?/, '')
-    .replace(/^ctx\.?/, '')
-    .replace(/\.\[/g, '[');
-  if (!normalized) return [];
-
-  const members: ContextPathMember[] = [];
-  let index = 0;
-  while (index < normalized.length) {
-    if (normalized[index] === '.') {
-      index += 1;
-      continue;
-    }
-    if (normalized[index] === '[') {
-      const end = normalized.indexOf(']', index);
-      if (end < 0) throw new Error(`Invalid CTX bracket path: ${path}`);
-      const raw = normalized.slice(index + 1, end).trim();
-      if (/^\d+$/.test(raw)) members.push(Number(raw));
-      else if (raw.startsWith('"') && raw.endsWith('"')) members.push(JSON.parse(raw));
-      else if (raw.startsWith("'") && raw.endsWith("'")) {
-        members.push(raw.slice(1, -1).replace(/\\'/g, "'"));
-      } else throw new Error(`Invalid CTX bracket member: ${raw}`);
-      index = end + 1;
-      continue;
-    }
-
-    const match = /^[A-Za-z_$][A-Za-z0-9_$]*/.exec(normalized.slice(index));
-    if (!match) throw new Error(`Invalid CTX identifier in path: ${path}`);
-    members.push(match[0]);
-    index += match[0].length;
-  }
-  return members;
-}
+/** CTX-owned evaluation options. Standalone records use recordEvalEnvironment directly. */
+export type ContextTreeEvaluationOptions = ScopedExpressionEvaluationOptions;
 
 function pathContains(parent: string, child: string): boolean {
   if (parent === child) return true;
@@ -111,9 +104,18 @@ function pathContains(parent: string, child: string): boolean {
  */
 export class ContextTreeRuntime<TRoot extends object> {
   private revisionValue = 0;
+  /** Propagation origin is synchronous scope, NOT an evaluator/call-stack identity.
+   * Async callers must explicitly restore it when publishing their results.
+   * The owner-approved rule is A changes -> B -> C -> A: skip A, end that branch.
+   */
+  private readonly originPathStack: string[] = [];
   /** Per-path semantic descriptions: aliases may share an object but have distinct roles. */
   private readonly semanticKinds = new Map<string, string>();
+  /** Producer-declared types attach to CTX paths, never to boxed/cached values. */
+  private readonly declaredTypes = new Map<string, string>();
   private readonly globalStatistics: GlobalContextStatistics;
+  /** One environment instance for every evaluation owned by this CTX tree. */
+  private readonly evalEnvironment = new CtxEvalEnvironment(this);
   /** Optional diagnostic consumer; reporting never interferes with committed mutations. */
   private diagnosticSink: ((message: string) => void) | null = null;
   private subscriptionSequence = 0;
@@ -143,18 +145,51 @@ export class ContextTreeRuntime<TRoot extends object> {
     this.globalStatistics = new GlobalContextStatistics(rootValue);
   }
 
-  /** Resolve convenience names only on modern runtime roots; legacy CTX is unaffected. */
-  private canonicalPath(path: string): string {
-    const members = [...tokenizeContextPath(path)];
-    if (
-      (this.rootValue as Record<symbol, unknown>)[MODERN_CTX_ALIASES] === true &&
-      (members[0] === 'entities' || members[0] === 'enums' || members[0] === 'user')
-    ) {
-      members.unshift('runtime');
-    }
+  /** Canonicalize a CTX path using the same root aliases as expression evaluation. */
+  canonicalPath(path: string): string {
+    const tokenized = tokenizeContextPath(path);
+    // Restore the existing public `$entities` / `$enums` / `$user` path
+    // spellings without broadening `$` stripping for ordinary CTX keys.
+    // The ONE authoritative alias table decides which `$name` spellings are
+    // historical path prefixes. `ctx.$name` remains a literal member path.
+    const first = tokenized[0];
+    const useLegacyAliasSpelling =
+      path.startsWith('$') &&
+      !path.startsWith('$.') &&
+      !path.startsWith('$[') &&
+      typeof first === 'string' &&
+      first.startsWith('$') &&
+      isContextRootAliasName(first.slice(1));
+    // On an unmarked root the historical `$name` path points to the ordinary
+    // root member; on a marked root it points to that alias's runtime target.
+    const members = canonicalContextRootMembers(
+      this.rootValue,
+      useLegacyAliasSpelling ? [first.slice(1), ...tokenized.slice(1)] : tokenized,
+    );
     let canonical = 'ctx';
     for (const member of members) canonical = appendContextPathMember(canonical, member);
     return canonical;
+  }
+
+  /**
+   * AUTHORIZED ORIGIN-VARIABLE CYCLE CONTRACT. A derived publication inherits
+   * the original variable's FULL CTX pathname; it must never reroot at B/C.
+   * This scope is intentionally synchronous: retaining it across an await
+   * would leak the origin into unrelated concurrent changes. Reenter on async
+   * completion with the captured originPath before publishing.
+   */
+  withOriginPath<T>(originPath: string, publish: () => T): T {
+    this.originPathStack.push(this.canonicalPath(originPath));
+    try {
+      return publish();
+    } finally {
+      this.originPathStack.pop();
+    }
+  }
+
+  /** Capture the immutable changed-variable pathname before an async boundary. */
+  get currentOriginPath(): string | null {
+    return this.originPathStack[this.originPathStack.length - 1] ?? null;
   }
 
   /** Register an optional observer-error reporter; failures never abort CTX mutations. */
@@ -165,6 +200,89 @@ export class ContextTreeRuntime<TRoot extends object> {
   /** Return the owned tree root without creating a defensive copy. */
   root(): TRoot {
     return this.rootValue;
+  }
+
+  /** Resolve the declared Type of the actual CTX member, never its cached raw value. */
+  declaredTypeOfMember(owner: unknown, member: string | number): string | undefined {
+    // Semantic Type ownership may be attached to getter-backed CTX nodes.
+    // Unlike observational diagnostics, this lookup intentionally follows
+    // such edges to preserve the producer's declared-type contract.
+    const parentPath = contextPathOf(this.rootValue, owner, 'semantic-owner');
+    return parentPath
+      ? this.declaredTypes.get(appendContextPathMember(parentPath, member))
+      : undefined;
+  }
+
+  /**
+   * The EXACT producer declaration for a CTX path. Numeric and quoted string
+   * index registrations remain independent; legacy array comparison precedence
+   * is a separate evaluation-time rule, never a metadata-path fallback.
+   */
+  declaredTypeOfPath(rootPath: readonly ContextPathMember[]): string | undefined {
+    const members = canonicalContextRootMembers(this.rootValue, rootPath);
+    let path = 'ctx';
+    for (const member of members) path = appendContextPathMember(path, member);
+    return this.declaredTypes.get(path);
+  }
+
+  /** Evaluate in this owning CTX tree; external records use the neutral record evaluator. */
+  evaluateExpression(
+    expression: string,
+    currentCtxNode: unknown,
+    caller: ExpressionEvaluationCaller,
+    options: ContextTreeEvaluationOptions = {},
+  ): unknown {
+    return evaluateExpressionWithRoot(expression, this.rootValue, currentCtxNode, caller, {
+      ...options,
+      environment: this.evalEnvironment,
+    });
+  }
+
+  evaluateCompiledExpression(
+    compiled: CompiledExpression,
+    currentCtxNode: unknown,
+    caller: ExpressionEvaluationCaller,
+    options: ContextTreeEvaluationOptions = {},
+  ): unknown {
+    return evaluateCompiledExpressionWithRoot(compiled, this.rootValue, currentCtxNode, caller, {
+      ...options,
+      environment: this.evalEnvironment,
+    });
+  }
+
+  /** Root and type provenance cannot silently move between independent CTX owners. */
+  private assertOwnedExecution(execution: ExpressionExecutionContext): void {
+    if (execution.root !== this.rootValue) {
+      throw new Error(
+        'CTX evaluation root does not belong to this ContextTreeRuntime; use the owning runtime or a record environment.',
+      );
+    }
+  }
+
+  async evaluateExpressionAsync(
+    expression: string,
+    execution: ExpressionExecutionContext,
+    caller: ExpressionEvaluationCaller,
+    options: ContextTreeEvaluationOptions = {},
+  ): Promise<unknown> {
+    this.assertOwnedExecution(execution);
+    return evaluateExpressionAsyncWithRoot(expression, execution, caller, {
+      ...options,
+      environment: this.evalEnvironment,
+    });
+  }
+
+  async evaluateCompiledExpressionAsync(
+    compiled: CompiledExpression,
+    execution: ExpressionExecutionContext,
+    caller: ExpressionEvaluationCaller,
+    options: ContextTreeEvaluationOptions = {},
+  ): Promise<unknown> {
+    this.assertOwnedExecution(execution);
+    return evaluateCompiledExpressionAsyncWithRoot(compiled, execution, caller, {
+      ...options,
+      environment: this.evalEnvironment,
+    });
   }
 
   /** Monotonic structural/value revision. It changes once per committed mutation. */
@@ -188,6 +306,29 @@ export class ContextTreeRuntime<TRoot extends object> {
     this.semanticKinds.delete(this.canonicalPath(path));
   }
 
+  /**
+   * Declare the metadata-defined Type of a CTX value node, without changing its
+   * value, JavaScript type, revision or observers. No Enum registry lookup occurs.
+   * The producer owns the declaration until disposal; value/record replacement
+   * must not erase a Field's declared type.
+   */
+  registerDeclaredType(path: string, type: string): void {
+    if (!type.trim()) throw new Error('CTX declared type cannot be empty.');
+    this.declaredTypes.set(this.canonicalPath(path), type);
+  }
+
+  /** Release one producer-owned declared type. */
+  unregisterDeclaredType(path: string): void {
+    this.declaredTypes.delete(this.canonicalPath(path));
+  }
+
+  /** Physical deletion, unlike value replacement, retires all descendant types. */
+  private clearDeclaredTypeSubtree(path: string): void {
+    for (const existing of this.declaredTypes.keys()) {
+      if (pathContains(path, existing)) this.declaredTypes.delete(existing);
+    }
+  }
+
   /** Retire semantic roles for a replaced or deleted subtree. */
   private clearSemanticSubtree(path: string, includeRoot: boolean): void {
     for (const existing of this.semanticKinds.keys()) {
@@ -200,22 +341,20 @@ export class ContextTreeRuntime<TRoot extends object> {
     }
   }
 
-  /** Canonical read-only semantic description; never traverses descendants. */
+  /**
+   * Canonical read-only semantic description; never traverses descendants.
+   * Use CTX's authoritative presence-aware lookup, NOT `get() === undefined`
+   * or an own-property-only retry. An inherited or own undefined value is
+   * present and describable; a genuinely missing member returns null.
+   * One lookup also prevents repeated reads of getter-backed members.
+   */
   describe(path: string): ContextTreeNodeDescription | null {
     const canonicalPath = this.canonicalPath(path);
-    const value = this.get(canonicalPath);
-    if (canonicalPath !== 'ctx' && value === undefined) {
-      // Undefined is a legal CTX member value. Only return null when the
-      // member is absent, not when an existing member contains undefined.
-      const members = [...tokenizeContextPath(canonicalPath)];
-      const key = members.pop();
-      let parentPath = 'ctx';
-      for (const member of members) parentPath = appendContextPathMember(parentPath, member);
-      const parent = this.get(parentPath);
-      if (key === undefined || !parent || typeof parent !== 'object' || !Object.hasOwn(parent, key))
-        return null;
-    }
-    const type = value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
+    const lookedUp = lookupContextMembers(this.rootValue, tokenizeContextPath(canonicalPath));
+    if (!lookedUp.found) return null;
+    const value = lookedUp.value;
+    const javascriptType = value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
+    const type = this.declaredTypes.get(canonicalPath) ?? javascriptType;
     const record = value && typeof value === 'object' ? (value as Record<string, unknown>) : null;
     const calculated = typeof record?.['expression'] === 'string';
     const pointer = record?.['kind'] === 'pointer' && Object.hasOwn(record, 'value');
@@ -269,6 +408,7 @@ export class ContextTreeRuntime<TRoot extends object> {
     return Object.freeze({
       path: canonicalPath,
       type,
+      javascriptType,
       kind,
       childCount: Array.isArray(value) ? value.length : record ? Object.keys(record).length : 0,
       calculated,
@@ -406,14 +546,17 @@ export class ContextTreeRuntime<TRoot extends object> {
     this.emit('set-root-members', 'ctx', paths);
   }
 
-  /** Resolve a CTX path, including modern root aliases, without modifying the tree. */
+  /**
+   * Public VALUE-only CTX path API (including canonical root aliases).
+   * An absent path and a present undefined path both return undefined here;
+   * callers requiring existence MUST use CTX's presence-aware lookup.
+   */
   get(path: string): unknown {
-    let value: unknown = this.rootValue;
-    for (const member of tokenizeContextPath(this.canonicalPath(path))) {
-      value = resolveContextMember(value, member);
-      if (value === undefined) return undefined;
-    }
-    return value;
+    const lookedUp = lookupContextMembers(
+      this.rootValue,
+      tokenizeContextPath(this.canonicalPath(path)),
+    );
+    return lookedUp.found ? lookedUp.value : undefined;
   }
 
   /** Atomically update an existing object's direct members while keeping its
@@ -446,9 +589,16 @@ export class ContextTreeRuntime<TRoot extends object> {
   /** Assign one CTX member; preserve its path role while replacing descendant roles. */
   set(path: string, value: unknown): void {
     const { canonicalPath, key, parent } = this.resolveMutationTarget(path, 'replaced');
+    // ENFORCE THE SETTLED A->B->C->A RULE at the event boundary too: a derived
+    // publication within A's active cascade cannot republish the original A
+    // as if it were a fresh independent variable change. Bootstrap/direct user
+    // writes run without inherited origin and remain unaffected.
+    if (this.currentOriginPath === canonicalPath) return;
     const member = String(key);
     const previous = (parent as Record<string | number, unknown>)[key];
     const hadMember = Object.hasOwn(parent, key);
+    // A CTX event starts a cascade only when the variable actually changes.
+    if (hadMember && Object.is(previous, value)) return;
     if (hadMember) {
       this.globalStatistics.detach(previous, member);
       if (previous !== value) this.clearSemanticSubtree(canonicalPath, false);
@@ -493,16 +643,19 @@ export class ContextTreeRuntime<TRoot extends object> {
       delete (parent as Record<string | number, unknown>)[key];
     }
     this.clearSemanticSubtree(canonicalPath, true);
+    this.clearDeclaredTypeSubtree(canonicalPath);
     this.emit('delete', canonicalPath, [canonicalPath]);
   }
 
   /** Publish one committed revision; async delivery is opt-in per subscriber. */
   private emit(kind: ContextTreeMutationKind, path: string, paths: readonly string[]): void {
+    const inheritedOrigin = this.originPathStack[this.originPathStack.length - 1];
     const mutation: ContextTreeMutation = Object.freeze({
       revision: ++this.revisionValue,
       kind,
       path,
       paths: Object.freeze([...paths]),
+      originPath: inheritedOrigin ?? (paths.length === 1 ? paths[0]! : null),
     });
 
     for (const sub of this.subscriptions.values()) {
@@ -537,7 +690,11 @@ export class ContextTreeRuntime<TRoot extends object> {
     mutation: ContextTreeMutation,
   ): void {
     try {
-      listener(mutation, this);
+      // The original changed variable remains the root even when a subscriber
+      // synchronously changes B or C. On returning to A, consumers must skip A.
+      if (mutation.originPath)
+        this.withOriginPath(mutation.originPath, () => listener(mutation, this));
+      else listener(mutation, this);
     } catch (error) {
       const message = `CTX observer ${info.label} failed at revision ${mutation.revision}: ${String(error)}`;
       try {

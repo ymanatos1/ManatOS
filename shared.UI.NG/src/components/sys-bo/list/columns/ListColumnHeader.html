@@ -7,8 +7,9 @@
   [attr.data-list-sort-field]="sortable() ? field() : null"
   (click)="sort()"
   (keydown.enter)="sort()"
-  (keydown.space)="sort(); $event.preventDefault()"
-  [attr.tabindex]="sortable() ? 0 : null"
+  (keydown.space)="sortable() && $event.preventDefault(); sort()"
+  [attr.tabindex]="sortable() && !embeddedLoading() ? 0 : null"
+  [attr.aria-disabled]="sortable() && embeddedLoading() ? true : null"
   [attr.aria-sort]="sortable() ? (sortState()?.sort === field() ? (sortState()?.direction === 'asc' ? 'ascending' : 'descending') : 'none') : null"
 >
   <span data-list-column-caption>{{ caption() }}</span>

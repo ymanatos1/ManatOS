@@ -1,5 +1,10 @@
-import { uiEntryFieldTools, type UiEntryFieldPresentation } from '../entry/EntryMetadata.js';
+import {
+  uiEntryFieldTools,
+  type UiEntryFieldPresentation,
+  type UiEntryFieldTool,
+} from '../entry/EntryMetadata.js';
 import { createUiFieldBehavior } from './registry.js';
+import type { UiRuntimeCatalogue } from '../../runtime/ctx2-ui-root.js';
 
 /** Platform adapters own only the overlay portal and the semantic Entry command. */
 export interface UiFieldToolsAdapter {
@@ -25,10 +30,12 @@ export class UiFieldToolsView {
   private open = false;
   private field: UiEntryFieldPresentation | null = null;
   private actions = new Set<string>();
+  private menuActions: readonly UiEntryFieldTool[] = [];
 
   constructor(
     private readonly slot: HTMLElement,
     private readonly adapter: UiFieldToolsAdapter,
+    private readonly runtime?: UiRuntimeCatalogue,
   ) {
     const document = slot.ownerDocument;
     this.root = document.createElement('span');
@@ -55,45 +62,81 @@ export class UiFieldToolsView {
   /** Recompute from the authoritative Field presentation, not DOM state. */
   update(field: UiEntryFieldPresentation, inspectorAllowed: boolean): void {
     this.field = field;
-    const policy = createUiFieldBehavior(field.entityKey, field.field).control;
-    if (!policy.tools.length) {
-      this.setOpen(false);
-      this.actions.clear();
-      this.root.hidden = true;
-      return;
-    }
-    this.root.hidden = false;
+    const policy = createUiFieldBehavior(field.entityKey, field.field, this.runtime).control;
+    this.menuActions = policy.tools.length
+      ? uiEntryFieldTools(field, { inspectCtx: inspectorAllowed }, this.runtime).filter(
+          (action) => action.visible !== false && (action.id !== 'inspect-ctx' || inspectorAllowed),
+        )
+      : [];
+    this.actions = new Set(
+      this.menuActions
+        .filter(
+          (action) => action.enabled && (action.id !== 'edit' || field.canEditRelated === true),
+        )
+        .map((action) => action.id),
+    );
     this.icon.className = `bi bi-${policy.icon}`;
     this.button.setAttribute('aria-label', `Field tools: ${field.label}`);
+    this.root.hidden = this.menuActions.length === 0;
+    if (this.root.hidden) {
+      this.setOpen(false);
+      this.menu.replaceChildren();
+    } else if (this.open) this.paintMenu();
+    else {
+      // Do not localize a closed menu, but retire obsolete or disabled actions now.
+      const available = new Set<string>(this.menuActions.map((action) => action.id));
+      for (const item of this.menu.querySelectorAll<HTMLButtonElement>(
+        '[data-entry-field-action]',
+      )) {
+        const id = item.dataset['entryFieldAction'] ?? '';
+        if (!available.has(id)) item.remove();
+        else item.disabled = !this.actions.has(id);
+      }
+    }
+  }
+
+  private paintMenu(): void {
     const document = this.menu.ownerDocument;
     const children: HTMLElement[] = [];
-    this.actions.clear();
+    const existing = new Map(
+      Array.from(this.menu.querySelectorAll<HTMLButtonElement>('[data-entry-field-action]')).map(
+        (button) => [button.dataset['entryFieldAction'], button],
+      ),
+    );
+    const dividers = Array.from(this.menu.querySelectorAll<HTMLElement>('[role="separator"]'));
     let preceding: string | null = null;
-    for (const action of uiEntryFieldTools(field, { inspectCtx: true })) {
-      if (action.visible === false || (action.id === 'inspect-ctx' && !inspectorAllowed)) continue;
+    for (const action of this.menuActions) {
       if (
         preceding &&
         (action.id === 'inspect-ctx' || (commonAction(preceding) && !commonAction(action.id)))
       ) {
-        const divider = document.createElement('span');
+        const divider = dividers.shift() ?? document.createElement('span');
         divider.className = 'manatos-field-tool-divider';
         divider.setAttribute('role', 'separator');
         children.push(divider);
       }
-      const item = document.createElement('button');
-      item.type = 'button';
-      item.setAttribute('role', 'menuitem');
-      item.dataset['entryFieldAction'] = action.id;
-      item.disabled = !action.enabled || (action.id === 'edit' && field.canEditRelated !== true);
-      if (!item.disabled) this.actions.add(action.id);
-      const icon = document.createElement('i');
-      icon.className = `bi bi-${action.icon}`;
-      icon.setAttribute('aria-hidden', 'true');
-      item.append(icon, document.createTextNode(` ${action.label}`));
+      let item = existing.get(action.id);
+      if (!item) {
+        item = document.createElement('button');
+        item.type = 'button';
+        item.setAttribute('role', 'menuitem');
+        item.dataset['entryFieldAction'] = action.id;
+        const icon = document.createElement('i');
+        icon.setAttribute('aria-hidden', 'true');
+        item.append(icon, document.createTextNode(''));
+      }
+      item.disabled = !this.actions.has(action.id);
+      if (item.firstElementChild) item.firstElementChild.className = `bi bi-${action.icon}`;
+      if (item.lastChild) item.lastChild.textContent = ` ${action.label}`;
       children.push(item);
       preceding = action.id;
     }
-    this.menu.replaceChildren(...children);
+    for (const [index, child] of children.entries()) {
+      const anchor = this.menu.children.item(index);
+      if (anchor !== child) this.menu.insertBefore(child, anchor);
+    }
+    for (const child of Array.from(this.menu.children))
+      if (!children.includes(child as HTMLElement)) child.remove();
   }
 
   /** The current shared policy is authoritative even for adapter callbacks. */
@@ -117,6 +160,7 @@ export class UiFieldToolsView {
       this.button.setAttribute('aria-expanded', 'false');
       return;
     }
+    this.paintMenu();
     this.menu.hidden = false;
     this.release = this.adapter.mountOverlay(this.menu, this.button, () => {
       this.setOpen(false);

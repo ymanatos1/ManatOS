@@ -33,7 +33,7 @@
       <div
         class="manatos-picture-editor-batch"
         role="group"
-        [attr.aria-label]="language()==='EL' ? 'Επιλεγμένες φωτογραφίες' : 'Selected pictures'"
+        [attr.aria-label]="uiText('PictureSelectedPictures', language())"
       >
         @for (file of request().files; track $index; let i = $index) {
         <button
@@ -53,7 +53,7 @@
       } @if (imagePreparing() && !editor()?.error()) {
       <div class="manatos-picture-editor-loading" role="status" aria-live="polite">
         <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
-        {{ language() === 'EL' ? 'Προετοιμασία εικόνας…' : 'Preparing image…' }}
+        {{ uiText('PicturePreparingImage', language()) }}
       </div>
       }
       <manatos-picture-editor [file]="currentFile()" [policy]="policy()" [language]="language()" />
@@ -63,7 +63,7 @@
     </div>
     <footer class="manatos-picture-editor-actions" data-picture-editor-actions>
       <button type="button" (click)="close()" [disabled]="busy()">
-        {{ language()==='EL' ? 'Άκυρον' : 'Cancel' }}
+        {{ uiText('PictureCancel', language()) }}
       </button>
       <button
         type="button"
@@ -72,8 +72,8 @@
         [disabled]="busy() || !editor()?.ready()"
       >
         <i class="bi bi-crop" aria-hidden="true"></i>
-        {{ index()+1 < count() ? (language()==='EL' ? 'Επόμενη φωτογραφία' : 'Next picture') :
-        (language()==='EL' ? 'Χρήση φωτογραφίας' : 'Use photo') }}
+        {{ index()+1 < count() ? (uiText('PictureNextPicture', language())) :
+        (uiText('PictureUsePhoto', language())) }}
       </button>
     </footer>
   </section>

@@ -245,7 +245,7 @@ function matchesRelationshipValues(
  * mapping semantics as navigateRelationship().
  */
 export function relationshipCandidateMatches(
-  definition: ResolvedRelationshipDefinition,
+  definition: Pick<ResolvedRelationshipDefinition, 'relationship'>,
   direction: RelationshipNavigationDirection,
   record: RelationshipRecord,
   candidate: RelationshipRecord,

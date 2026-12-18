@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { ContextTreeRuntime, type ManatOSRuntimeRootContext } from '@manatos/shared';
 import { UiSurfaceHostRuntime } from '../../src/runtime/surface/host-runtime.js';
-import { dirtyEntryInUiChain } from '../../src/runtime/surface/entry-dirty-level.js';
+import { legacyDirtyEntryInUiChain as dirtyEntryInUiChain } from '../../src/runtime/surface/legacy-entry-dirty-level.js';
 import { UiListPageRuntime } from '../../src/components/list/ListPageRuntime.js';
 import { UiEntryPageRuntime } from '../../src/components/entry/EntryRuntime.js';
+import { resolveUiPageRoute, isUiEntryPageRoute } from '../../src/pages/page.js';
 
 /** List→Entry is a continuation of the same page hierarchy, not a second root. */
 describe('nested page Entry lifecycle and dirty-close authority', () => {
@@ -48,6 +49,48 @@ describe('nested page Entry lifecycle and dirty-close authority', () => {
       expect(tree.get('ctx.ui.level.level')).toBeUndefined();
       list.dispose();
     }
+  });
+
+  it('routes New Entries through the same Page runtime and retains their List parent', () => {
+    const route = resolveUiPageRoute('/bo/sys-users/new');
+    expect(isUiEntryPageRoute(route)).toBe(true);
+    expect(route?.recordId).toBe('new');
+    const tree = new ContextTreeRuntime({
+      ui: {},
+    }) as unknown as ContextTreeRuntime<ManatOSRuntimeRootContext>;
+    const list = new UiListPageRuntime(tree, 'sys-users');
+    const owner = tree.get(list.levelPath);
+    const entry = new UiEntryPageRuntime(tree, 'sys-users', 'new', undefined, {
+      host: 'page',
+      parentLevelPath: list.levelPath,
+      mode: 'create',
+    });
+    expect(entry.level.state.entry.mode).toBe('create');
+    expect(entry.levelPath).toBe(`${list.levelPath}.level`);
+    expect(tree.get(list.levelPath)).toBe(owner);
+    entry.dispose();
+    expect(tree.get(list.levelPath)).toBe(owner);
+    list.dispose();
+  });
+
+  it('routes Create through the canonical ListAdd intent with host authorization', () => {
+    const tree = new ContextTreeRuntime({
+      ui: {},
+    }) as unknown as ContextTreeRuntime<ManatOSRuntimeRootContext>;
+    let allowed = false;
+    let requests = 0;
+    const list = new UiListPageRuntime(tree, 'sys-users', undefined, {
+      canCreate: () => allowed,
+      onCreateRequested: () => {
+        requests++;
+      },
+    });
+    list.dispatchAction('list-add', 'create');
+    expect(requests).toBe(0);
+    allowed = true;
+    list.dispatchAction('list-add', 'create');
+    expect(requests).toBe(1);
+    list.dispose();
   });
 
   it('supports a List Page as a nested follow-up Page, not only as a popup', () => {

@@ -1,0 +1,136 @@
+/* Shared NG1/EJS1 action-button presentation. Ownership and behavior remain with each component. */
+:is(button, a):is(.manatos-list-btn, .manatos-surface-action, .manatos-entry-ui-view-trigger) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 6px 12px;
+  border: 1px solid #bac9da;
+  border-radius: 6px;
+  background: #fff;
+  color: #33465f;
+  font-family: inherit;
+  font-weight: 400;
+  line-height: 1.25;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+/* Entry Page/Popup actions: including the caption View selector and the footer actions. */
+:is(button, a):is(.manatos-surface-action, .manatos-entry-ui-view-trigger) {
+  font-size: calc(13px * var(--manatos-font-scale, 1));
+  min-height: max(36px, calc(36px * var(--manatos-font-scale, 1)));
+}
+
+/* List toolbar and Row actions: whether standalone, popup or embedded in Entry. */
+:is(button, a).manatos-list-btn,
+.manatos-list-page-host :is(button, a).manatos-surface-action {
+  font-size: calc(12px * var(--manatos-font-scale, 1));
+  min-height: max(34px, calc(34px * var(--manatos-font-scale, 1)));
+}
+
+:is(button, a).manatos-list-btn:hover:not(:disabled):not(.manatos-list-primary),
+:is(button, a).manatos-surface-action:hover:not(:disabled):not(.is-primary),
+:is(button, a).manatos-entry-ui-view-trigger:hover:not(:disabled) {
+  background: #edf4ff;
+  border-color: #85ade2;
+}
+
+:is(button, a).manatos-list-btn:focus-visible,
+:is(button, a).manatos-surface-action:focus-visible,
+:is(button, a).manatos-entry-ui-view-trigger:focus-visible {
+  outline: 2px solid #4386f7;
+  outline-offset: 2px;
+}
+
+:is(button, a).manatos-list-btn:disabled,
+:is(button, a).manatos-surface-action:disabled,
+:is(button, a).manatos-entry-ui-view-trigger:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* Independent super-filter groups share the List tools row, including narrow popups. */
+.manatos-list-super-filters,
+.manatos-list-super-filter-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0;
+}
+.manatos-list-super-filters {
+  gap: 12px 25px;
+}
+.manatos-list-super-filters[hidden] {
+  display: none;
+}
+/* Keep the selected state distinct even while the pointer remains over a clicked button. */
+button.manatos-list-btn.manatos-list-super-filter[aria-pressed='true']:not(:disabled),
+button.manatos-list-btn.manatos-list-super-filter[aria-pressed='true']:disabled {
+  background: #e3edf8;
+  border-color: #7295be;
+  color: #244e7a;
+}
+.manatos-list-btn.manatos-list-super-filter[aria-pressed='false'] {
+  opacity: 0.75;
+}
+.manatos-list-btn.manatos-list-super-filter:disabled[aria-pressed='false'] {
+  opacity: 0.45;
+}
+
+/* Primary actions retain their semantic color while sharing sizing and focus behavior. */
+.manatos-list-btn.manatos-list-primary {
+  background: #146ef5;
+  border-color: #146ef5;
+  color: #fff;
+}
+
+.manatos-surface-action.is-primary {
+  background: #256ac2;
+  border-color: #256ac2;
+  color: #fff;
+}
+
+.manatos-list-btn.manatos-list-primary:hover:not(:disabled),
+.manatos-surface-action.is-primary:hover:not(:disabled) {
+  background: #1857af;
+  border-color: #1857af;
+  color: #fff;
+}
+
+/* Entry footer follows the same leading/trailing action regions as its metadata. */
+.manatos-entry-action-bar > manatos-surface-actions,
+.manatos-entry-action-bar > .manatos-entry-footer {
+  width: 100%;
+}
+.manatos-entry-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 1.5rem;
+}
+.manatos-entry-footer-leading,
+.manatos-entry-footer-trailing {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.manatos-entry-footer-trailing {
+  margin-inline-start: auto;
+}
+.manatos-entry-footer .btn {
+  font-size: calc(13px * var(--manatos-font-scale, 1));
+}
+.manatos-entry-footer [hidden] {
+  display: none !important;
+}
+
+.manatos-entry-footer-options {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}

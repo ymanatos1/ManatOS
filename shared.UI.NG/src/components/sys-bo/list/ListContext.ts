@@ -1,13 +1,11 @@
-import { Injectable, inject, computed, signal } from '@angular/core';
-import { NgUiSurfaceManager } from '../../../runtime/surfaces/uiSurfaceManager';
+import { uiInvocationEntityKey } from '@manatos/shared-ui';
+import { resolveMetadataText } from '@manatos/shared/modern';
+import { Injectable, computed, signal } from '@angular/core';
+import type { MetadataLanguage } from '@manatos/shared/modern';
 import {
-  ContextTreeRuntime,
-  type ManatOSRuntimeRootContext,
-  type MetadataLanguage,
-} from '@manatos/shared';
-import {
-  UiListPageRuntime,
-  createUiBrowserSurfaceResourcePort,
+  Ctx2UiListRuntime,
+  type Ctx2UiRoot,
+  type Ctx2UiSurfaceRuntime,
   uiListColumns,
   uiListAvailableViews,
   uiListFilterFields,
@@ -15,107 +13,133 @@ import {
   multilingual,
   type UiListPageLevel,
   type UiFieldBehavior,
+  uiListHideEmptyToolbarActions,
+  uiListHasActiveFilters,
 } from '@manatos/shared-ui';
 
 /** Components share their Host's single canonical CTX; no copies of row data. */
 @Injectable()
 /** UIS ownership: a single Angular projection of the List Surface state and dispatch functions, not an alternate state store. */
 export class ListContext {
-  private readonly surfaces = inject(NgUiSurfaceManager, { optional: true });
-  private runtime: UiListPageRuntime | null = null;
-  private owningTree: ContextTreeRuntime<ManatOSRuntimeRootContext> | null = null;
+  private runtime: Ctx2UiListRuntime | null = null;
+  private nativeRoot: Ctx2UiRoot | null = null;
+  runtimeCatalogue(): Ctx2UiRoot | undefined {
+    return this.runtime?.isActive ? (this.nativeRoot ?? undefined) : undefined;
+  }
+  private nativeStop: (() => void) | null = null;
   private unsubscribe: (() => void) | null = null;
   readonly level = signal<UiListPageLevel | null>(null);
   readonly language = signal<MetadataLanguage>('EN');
+  readonly createAllowed = signal(false);
   readonly levelPath = computed(() => (this.level() ? (this.runtime?.levelPath ?? null) : null));
 
-  open(
-    tree: ContextTreeRuntime<ManatOSRuntimeRootContext>,
+  /** Bind the already-created physical CTX2 List; Angular does not create a second owner. */
+  bindNative(
+    nativeRoot: Ctx2UiRoot,
+    runtime: Ctx2UiListRuntime,
     entityKey: string,
     language: MetadataLanguage,
     options: {
       host?: 'page' | 'popup';
-      parentLevelPath?: string | null;
-      selectionMode?: 'none' | 'single' | 'multiple';
+      parentSurface?: Ctx2UiSurfaceRuntime | null;
     } = {},
   ): void {
-    this.language.set(language);
-    const hostKind = options.host ?? 'page';
-    // A semantic path can be reused after disposal; only the actual Surface
-    // instance and owning ContextTreeRuntime are reliable identities.
-    const existing = this.runtime;
-    let validOwner = false;
-    if (existing && this.owningTree === tree) {
-      try {
-        validOwner = tree.get(existing.levelPath) === existing.level;
-      } catch {
-        validOwner = false;
-      }
-    }
+    const host = options.host ?? 'page';
+    const parent = options.parentSurface ?? null;
+    // Validate BOTH the node and its physical parent, never the path alone.
     if (
-      existing &&
-      validOwner &&
-      existing.level.control.invocation.params['entityKey'] === entityKey &&
-      existing.level.control.host === hostKind &&
-      (hostKind === 'page' ||
-        options.parentLevelPath == null ||
-        existing.levelPath === `${options.parentLevelPath}.level`)
-    )
+      !nativeRoot.isReady ||
+      !runtime.isActive ||
+      nativeRoot.context.getNode(runtime.levelPath) !== runtime.surface.level ||
+      runtime.level.control.kind !== 'list' ||
+      runtime.level.control.host !== host ||
+      uiInvocationEntityKey(runtime.level.control.invocation.entityName) !== entityKey ||
+      (host === 'popup'
+        ? !parent ||
+          !parent.isActive ||
+          nativeRoot.context.getNode(parent.levelPath) !== parent.level ||
+          parent.level.getChild('level') !== runtime.surface.level
+        : !!parent || runtime.levelPath !== 'ctx.ui.level')
+    ) {
+      throw new Error('Native Angular List owner, parent, or invocation mismatch');
+    }
+    if (this.runtime === runtime && this.nativeRoot === nativeRoot) {
+      this.language.set(language);
       return;
+    }
     this.dispose();
-    const runtime = new UiListPageRuntime(
-      tree,
-      entityKey,
-      createUiBrowserSurfaceResourcePort(),
-      options,
-    );
+    this.language.set(language);
     this.runtime = runtime;
-    this.owningTree = tree;
-    this.level.set(this.snapshot(runtime.level));
-    this.unsubscribe = runtime.subscribe((level) => this.level.set(this.snapshot(level)));
+    this.nativeRoot = nativeRoot;
+    try {
+      this.level.set(this.snapshot(runtime.level));
+      this.unsubscribe = runtime.subscribe((level) => {
+        if (this.runtime === runtime && runtime.isActive) this.level.set(this.snapshot(level));
+      });
+      this.nativeStop = nativeRoot.context.subscribe(
+        runtime.surface.level,
+        'deleting',
+        () => {
+          // Pre-detach is for UI retirement, never for a reentrant CTX deletion.
+          if (this.runtime !== runtime) return;
+          this.unsubscribe?.();
+          this.unsubscribe = null;
+          this.nativeStop?.();
+          this.nativeStop = null;
+          this.runtime = null;
+          this.nativeRoot = null;
+          this.level.set(null);
+        },
+        { includeDescendants: false, label: 'ng-native-list:owner-retirement' },
+      );
+      if (!runtime.isActive) throw new Error('Native Angular List retired while binding');
+    } catch (error) {
+      this.dispose();
+      throw error;
+    }
   }
+
   /** Column's mounted semantic header owns the prepared FieldBehavior. */
   fieldBehaviorForColumn(index: number): UiFieldBehavior | undefined {
     return this.runtime?.fieldBehaviorForColumn(index);
   }
   readonly columns = () =>
     uiListColumns(
-      String(this.level()?.control.invocation.params['entityKey'] ?? ''),
+      String(uiInvocationEntityKey(this.level()?.control.invocation.entityName) ?? ''),
       this.language(),
       this.level()?.state.list.view ?? 'main',
+      this.runtimeCatalogue(),
     );
   readonly views = () =>
     uiListAvailableViews(
-      String(this.level()?.control.invocation.params['entityKey'] ?? ''),
+      String(uiInvocationEntityKey(this.level()?.control.invocation.entityName) ?? ''),
       this.language(),
     );
   readonly filterFields = () =>
     uiListFilterFields(
-      String(this.level()?.control.invocation.params['entityKey'] ?? ''),
+      String(uiInvocationEntityKey(this.level()?.control.invocation.entityName) ?? ''),
       this.language(),
       this.level()?.state.list.view ?? 'main',
+      this.runtimeCatalogue(),
     );
+  readonly hideEmptyToolbarActions = () => uiListHideEmptyToolbarActions(this.level());
   readonly entityLabel = () => {
     const name = this.level()?.control.entityName;
     return name
       ? multilingual(this.language(), []).resolve(name)
       : uiListEntityLabel(
-          String(this.level()?.control.invocation.params['entityKey'] ?? ''),
+          String(uiInvocationEntityKey(this.level()?.control.invocation.entityName) ?? ''),
           this.language(),
+          this.runtimeCatalogue(),
         );
   };
   readonly emptyMessage = () =>
     multilingual(this.language(), []).resolve(
-      this.level()?.data.filters.search ||
-        Object.entries(this.level()?.data.filters ?? {}).some(
-          ([key, value]) => key !== 'search' && Boolean(value),
-        )
-        ? '@CM.NoEntriesMatchFilters'
-        : '@CM.NoEntriesFound',
+      uiListHasActiveFilters(this.level()) ? '@CM.NoEntriesMatchFilters' : '@CM.NoEntriesFound',
     );
   readonly searchPlaceholder = () =>
     multilingual(this.language(), []).format(
-      this.language() === 'EL' ? 'Αναζήτηση {entity}' : 'Search {entity}',
+      resolveMetadataText('@UIS.ListSearchEntity', this.language()),
       { entity: this.entityLabel().toLocaleLowerCase(this.language() === 'EL' ? 'el' : 'en') },
     );
 
@@ -167,17 +191,15 @@ export class ListContext {
   }
   dispose(): void {
     const runtime = this.runtime;
-    if (runtime && this.owningTree?.get(`${runtime.levelPath}.level`) !== undefined) {
-      if (!this.surfaces) throw new Error('No popup manager to close nested List surfaces.');
-      this.surfaces.closeDescendants(runtime.levelPath);
-      if (this.owningTree?.get(`${runtime.levelPath}.level`) !== undefined)
-        throw new Error('Cannot replace List while a nested Surface remains active.');
-    }
     this.unsubscribe?.();
     this.unsubscribe = null;
+    this.nativeStop?.();
+    this.nativeStop = null;
     this.runtime = null;
     this.level.set(null);
-    this.owningTree = null;
+    this.nativeRoot = null;
+    // An old native List can only dispose its own physical node. A child may
+    // delay physical retirement; CTX2, not Angular, owns that sequencing.
     runtime?.dispose();
   }
 }

@@ -1,3 +1,5 @@
+import { uiInvocationEntityKey } from '@manatos/shared-ui';
+import { resolveMetadataText } from '@manatos/shared/modern';
 import { NgTemplateOutlet } from '@angular/common';
 import { multilingual } from '@manatos/shared-ui';
 import {
@@ -10,7 +12,9 @@ import {
   OnDestroy,
   OnInit,
   computed,
+  effect,
   inject,
+  linkedSignal,
   signal,
   viewChild,
 } from '@angular/core';
@@ -19,29 +23,47 @@ import {
   appendContextPathMember,
   tokenizeContextPath,
   type RuntimeUserIdentity,
-} from '@manatos/shared';
+  type UiAuthenticationMethod,
+} from '@manatos/shared/modern';
 
 import {
-  ApplicationState,
+  Ctx2ApplicationState,
   UiDirtyCloseCoordinator,
-  entryDirtyClosePresentation,
+  entryPageDirtyClosePresentation,
+  captureEntryDiscardApproval,
+  type UiDiscardApproval,
+  entryRestoredCreate,
+  entrySaveBlocksClose,
   dirtyEntryInUiChain,
   applyDocumentFontScale,
   BrowserApiTransport,
+  apiTrafficHistory,
+  setUiRichTooltipsSuspended,
+  uiBrowserDiagnosticScope,
   ManatosApiClient,
   UiBootstrapClient,
   UiBootstrapRuntime,
+  uiBootstrapConnectionBlocked,
+  uiMutationDispatchGeneration,
+  verifyUiProtectedNavigationSession,
+  uiBootstrapRecoveryTransition,
+  uiTransportSessionSuspension,
+  uiBootstrapHeaderStatus,
+  uiBootstrapOutageCaption,
   UiBusyRuntime,
   UiExpressionCapabilityClient,
   createBrowserUiStateRuntime,
   documentationPopupState,
-  getUiPlatforms,
+  loadUiPlatformAuthorization,
+  verifyUiReSignIn,
+  recoverUiRetainedSession,
   resolveUiPlatformIdentity,
   UI_DOCUMENTATION_PAGE,
   UI_NOT_FOUND_PAGE,
   UI_NOT_FOUND_PAGE_PRESENTATION,
   createUiPageContext,
   resolveUiPageRoute,
+  resolveUiAccountEntryRoute,
   isUiListPageRoute,
   isUiEntryPageRoute,
   isUiProtectedPageRoute,
@@ -51,12 +73,23 @@ import {
   type UiMenuItem,
   type UiNavigationItem,
   type UiTheme,
+  type UiLanguageDefinition,
   type UiPublicExternalAuthProvider,
   UiBrowserAuthClient,
+  type UiBrowserSessionStatus,
   UiBrowserAuthError,
-  runtimeUserWithoutPlatform,
+  uiEntryUIViewOptions,
   FlowRunner,
+  runEntryProviderCredentialAction,
   ApiHandler,
+  type Ctx2UiEntryPageRuntime,
+  type Ctx2UiListRuntime,
+  type Ctx2UiSurfaceRuntime,
+  type UiSurfaceHandle,
+  openReSignInPopup,
+  registerUiBrowserSessionRecovery,
+  registerUiBrowserPlatformReader,
+  uiPlatformImageUrl,
 } from '@manatos/shared-ui';
 
 import {
@@ -70,10 +103,12 @@ import {
   Page,
   CtxDiagnostics,
   Debugger,
+  resolveNgDebuggerContext,
   BusyOverlay,
   Footer,
   Header,
   NgUiSurfaceManager,
+  UiTransientMenuCoordinator,
   SurfacesHost,
   PlatformSelector,
   Preferences,
@@ -85,6 +120,7 @@ import {
   WorkspaceNavigation,
 } from '@manatos/shared-ui-ng';
 import { getNg1RuntimeConfig } from '../runtime-config';
+import { NgNativePageOwner, type NgNativePageRoute } from './ng-native-page-owner';
 
 type AuthNotice = Readonly<{
   severity: 'danger' | 'warning';
@@ -126,25 +162,73 @@ type AuthNotice = Readonly<{
 export class AppComponent implements OnInit, OnDestroy {
   protected readonly preferences = viewChild.required(Preferences);
   protected readonly pageHost = viewChild(PageHost);
-  /** Entry hosts rendered through ngTemplateOutlet are registered explicitly. */
-  private readonly mountedEntryViewHost = signal<EntryPageHost | null>(null);
-  protected readonly entryViewHost = computed(() => {
-    const host = this.mountedEntryViewHost();
+  /** Page-title presentation reads the active Entry CTX, never a child query. */
+  private readonly entryTitleRevision = signal(0);
+  protected readonly entryUIViewRequest = signal<{
+    id: number;
+    entityKey: string;
+    recordId: string;
+    key: string;
+  } | null>(null);
+  private readonly entryUIViewErrorState = signal<{ path: string; error: string } | null>(null);
+  protected readonly entryUIViewError = computed(() => {
     const route = this.entryPageRoute();
-    if (!host || !route) return null;
-    return host.entityKey() === route.entityKey && host.recordId() === route.recordId ? host : null;
+    const error = this.entryUIViewErrorState();
+    return error !== null && route?.path === error.path ? error.error : '';
   });
-  protected registerEntryViewHost(host: EntryPageHost): void {
+  protected readonly entryUIViewTitle = computed(() => {
+    this.entryTitleRevision();
     const route = this.entryPageRoute();
-    if (route?.entityKey === host.entityKey() && route.recordId === host.recordId())
-      this.mountedEntryViewHost.set(host);
+    if (!route || route.path === '/account') return null;
+    const candidate = this.nativeEntryRuntime()?.isActive ? this.nativeEntryRuntime()!.level : null;
+    const valid =
+      candidate?.control?.kind === 'entry' &&
+      candidate.control.host === 'page' &&
+      uiInvocationEntityKey(candidate.control.invocation.entityName) === route.entityKey &&
+      candidate.control.invocation.recordId === route.recordId;
+    const entry = valid && candidate ? candidate.state.entry : null;
+    const key = entry?.uiViewKey ?? 'main';
+    const mode = entry?.mode ?? 'edit';
+    const language = this.currentLanguage().id === 'el' ? 'EL' : 'EN';
+    return {
+      key,
+      views: uiEntryUIViewOptions(route.entityKey, key, mode, language, this.state.nativeRoot),
+      busy:
+        this.entryUIViewRequest() !== null ||
+        !entry ||
+        entry.loading ||
+        entry.saving ||
+        entry.switching ||
+        entry.recoveryFailed === true,
+    };
+  });
+  protected requestEntryUIView(key: string): void {
+    const route = this.entryPageRoute();
+    const title = this.entryUIViewTitle();
+    if (
+      !route ||
+      !title ||
+      title.busy ||
+      key === title.key ||
+      !title.views.some((view) => view.key === key && view.available)
+    )
+      return;
+    this.entryUIViewErrorState.set(null);
+    this.entryUIViewRequest.update((previous) => ({
+      id: (previous?.id ?? 0) + 1,
+      entityKey: route.entityKey,
+      recordId: route.recordId,
+      key,
+    }));
   }
-  protected unregisterEntryViewHost(host: EntryPageHost): void {
-    if (this.mountedEntryViewHost() === host) this.mountedEntryViewHost.set(null);
+  protected setEntryUIViewError(path: string, error: string): void {
+    this.entryUIViewErrorState.set(error ? { path, error } : null);
+    this.entryUIViewRequest.set(null);
   }
   private readonly configurationHost = viewChild(ConfigurationPageHost);
   /** Per-application surface registry and presenter; concrete popup classes stay private. */
   private readonly surfaces = inject(NgUiSurfaceManager);
+  private readonly transientMenus = inject(UiTransientMenuCoordinator);
   protected openEntryChangeReport(report: import('@manatos/shared-ui').UiChangeReport): void {
     this.surfaces.open('semantic.changeReport', {
       params: { report },
@@ -166,17 +250,95 @@ export class AppComponent implements OnInit, OnDestroy {
   private authGeneration = 0;
   private authMutationInFlight = false;
   private pendingSignIn: Promise<void> | null = null;
+  private pendingSignOut: Promise<void> | null = null;
+  private reSignInPopup: UiSurfaceHandle | null = null;
+  private reSignInWait: { promise: Promise<boolean>; finish: (verified: boolean) => void } | null =
+    null;
+  private unregisterSessionRecovery: () => void = () => {};
+  private unregisterDiagnosticScope: () => void = () => {};
+  private unregisterPlatformReader: () => void = () => {};
+
+  /** One shared wait per interruption; each resource retains its own request identity. */
+  private awaitReSignIn(): Promise<boolean> {
+    if (this.systemOutage()) return Promise.resolve(false);
+    if (this.sessionStatus() !== 'interrupted' || this.pendingLogout) return Promise.resolve(false);
+    if (!this.reSignInWait) {
+      let finish!: (verified: boolean) => void;
+      const promise = new Promise<boolean>((resolve) => {
+        finish = resolve;
+      });
+      this.reSignInWait = { promise, finish };
+    }
+    const waiting = this.reSignInWait;
+    queueMicrotask(() => {
+      if (this.reSignInWait === waiting) this.tryOpenReSignInPopup();
+    });
+    return waiting.promise;
+  }
+
+  private settleReSignIn(verified: boolean): void {
+    const waiting = this.reSignInWait;
+    this.reSignInWait = null;
+    waiting?.finish(verified);
+  }
   private pendingLogout = false;
+  private outageReSignInRequired = false;
+  private pendingFreshSignIn = false;
   private sessionCheckInFlight = false;
   private recoveryTimer: ReturnType<typeof setInterval> | null = null;
-  protected readonly sessionStatus = signal<
-    'anonymous' | 'restoring' | 'authenticated' | 'unverified' | 'signing-out'
-  >('restoring');
+  protected readonly sessionStatus = signal<UiBrowserSessionStatus>('restoring');
+  private setSessionStatus(status: UiBrowserSessionStatus): void {
+    this.sessionStatus.set(status);
+    setUiRichTooltipsSuspended(
+      document,
+      this.systemOutage() || (status !== 'authenticated' && status !== 'anonymous'),
+    );
+    apiTrafficHistory.synchronizeScope();
+  }
+  private setSystemOutage(outage: boolean): void {
+    this.systemOutage.set(outage);
+    const status = this.sessionStatus();
+    setUiRichTooltipsSuspended(
+      document,
+      outage || (status !== 'authenticated' && status !== 'anonymous'),
+    );
+    apiTrafficHistory.synchronizeScope();
+  }
+  private diagnosticScope() {
+    return uiBrowserDiagnosticScope(
+      this.state,
+      this.sessionStatus(),
+      this.systemOutage() || uiBootstrapConnectionBlocked(this.bootstrap()),
+      this.pendingLogout,
+    );
+  }
   protected readonly photoVersion = signal(0);
+  protected accountPhotoUrl(): string {
+    this.platformRevision();
+    return uiPlatformImageUrl(
+      '/_manatos/auth/photo?v=' + this.photoVersion(),
+      this.state.currentPlatformId,
+    );
+  }
+
+  constructor() {
+    effect(() => {
+      const status = this.sessionStatus();
+      this.state.setUserSession(
+        status === 'authenticated' ? 'active' : status === 'interrupted' ? 'expired' : 'unverified',
+      );
+      if ((status === 'unverified' || status === 'restoring') && this.currentIdentity()) {
+        this.closeMenus();
+        this.transientMenus.dismiss();
+      }
+    });
+    // Browser title follows the same effective route as the visible Page.
+    effect(() => this.applyPageTitle());
+  }
 
   protected readonly authNotice = signal<AuthNotice | null>(null);
 
-  /** Latched system outage. Only an explicit successful Retry can clear it. */
+  /** Keep the outage gate until verified host recovery completes. */
   protected readonly systemOutage = signal(false);
   protected readonly systemRetrying = signal(false);
   protected readonly systemRetryStatus = signal('');
@@ -186,6 +348,7 @@ export class AppComponent implements OnInit, OnDestroy {
   /** An explicitly requested protected List route, never a persisted credential or page state. */
   private pendingProtectedPage: string | null = null;
   private protectedSignInInFlight = false;
+  private protectedNavigationRevision = 0;
 
   /** Global busy state for explicitly tracked foreground operations. */
   protected readonly busy = new UiBusyRuntime();
@@ -200,18 +363,82 @@ export class AppComponent implements OnInit, OnDestroy {
 
   private readonly uiState = createBrowserUiStateRuntime();
 
-  protected readonly state = new ApplicationState('Angular', '1', this.uiState);
+  /** Atomic NG1 activation: exactly one physical CTX2 application authority. */
+  protected readonly state = new Ctx2ApplicationState('Angular', '1', this.uiState);
+  /** Single read-only presentation facade; follows whichever owner NG1 instantiates. */
+  protected readonly debuggerContext = resolveNgDebuggerContext(this.state);
+  private readonly unsubscribeEntryTitle = this.state.context.subscribe(
+    'ctx.ui',
+    'change',
+    () => this.entryTitleRevision.update((revision) => revision + 1),
+    { includeDescendants: true, label: 'ng1-native-entry-title' },
+  );
+
+  private readonly nativePages = new NgNativePageOwner(this.state.nativeRoot, {
+    register: (surface) => this.surfaces.registerNativeSurface(this.state.nativeRoot, surface),
+    closeChildren: (surface) => this.surfaces.closeNativeChildren(this.state.nativeRoot, surface),
+    canCreate: (entityKey) => this.canCreateEntry(entityKey),
+    onCreateRequested: (entityKey) => this.createEntryFromList(entityKey),
+  });
+  private nativePageReady = false;
+  private readonly nativePageRevision = signal(0);
+  protected readonly nativeListRuntime = computed<Ctx2UiListRuntime | null>(() => {
+    this.nativePageRevision();
+    return this.nativePages.listRuntime;
+  });
+  protected readonly nativeEntryRuntime = computed<Ctx2UiEntryPageRuntime | null>(() => {
+    this.nativePageRevision();
+    return this.nativePages.entryRuntime;
+  });
+  protected readonly nativeEntryParent = computed<Ctx2UiSurfaceRuntime | null>(() => {
+    this.nativePageRevision();
+    return this.nativePages.entryParent;
+  });
+  /** Reconcile only outside CTX2 notifications, against the exact live Page. */
+  private syncNativePage(initialSaveNotice?: string): void {
+    if (!this.surfaces.isNativeOwner(this.state.nativeRoot)) return;
+    const route = this.pageRoute();
+    let native: NgNativePageRoute = { kind: 'ordinary' };
+    if (isUiListPageRoute(route)) native = { kind: 'list', entityKey: route.entityKey };
+    else if (isUiEntryPageRoute(route))
+      native = {
+        kind: 'entry',
+        entityKey: route.entityKey,
+        recordId: route.recordId,
+        ...(initialSaveNotice ? { initialSaveNotice } : {}),
+        ...(route.path === '/account' ? { viewKey: 'quickView' as const } : {}),
+        retainList:
+          this.retainedListEntity() === route.entityKey &&
+          this.nativePages.listRuntime?.isActive === true,
+      };
+    this.nativePages.sync(native);
+    this.nativePageRevision.update((value) => value + 1);
+  }
+  private nativeSyncQueued = false;
+  private queueNativePageSync(): void {
+    if (this.nativeSyncQueued) return;
+    this.nativeSyncQueued = true;
+    queueMicrotask(() => {
+      this.nativeSyncQueued = false;
+      if (this.state.nativeRoot.isReady) this.syncNativePage();
+    });
+  }
 
   /** All Flow API requests use a shared delayed spinner through UiSurfaceManager. */
-  private readonly flowApi = new ApiHandler(this.apiClient, this.browserAuth, this.surfaces);
+  private readonly flowApi = new ApiHandler(this.apiClient, this.browserAuth, this.surfaces, () =>
+    this.state.refreshAccount(),
+  );
   /** Central hardcoded Flow registry: application entry points use only flow names. */
-  private readonly flows = new FlowRunner(this.state.context, this.surfaces, this.flowApi, {
-    signedIn: async (user) => {
-      if (this.systemOutage() || this.pendingLogout) throw new Error('Sign In is unavailable.');
+  private readonly flows = new FlowRunner(this.state.nativeRoot, this.surfaces, this.flowApi, {
+    signedIn: async (user, method = 'password') => {
+      if (this.systemOutage() || this.pendingLogout || this.sessionStatus() === 'interrupted')
+        throw new Error('Sign In is unavailable.');
+      this.pendingFreshSignIn = false;
       const generation = ++this.authGeneration;
       this.photoVersion.update((value) => value + 1);
-      await this.acceptAuthenticatedUser(user, generation);
+      await this.acceptAuthenticatedUser(user, generation, method);
     },
+    afterSignIn: () => this.navigateAfterSignIn(),
   });
 
   showAlert(params: Readonly<Record<string, unknown>>): void {
@@ -236,15 +463,12 @@ export class AppComponent implements OnInit, OnDestroy {
   /** API connectivity presentation comes from the existing bootstrap heartbeat. */
   protected readonly apiHeaderStatus = computed<'checking' | 'retrying' | 'online' | 'offline'>(
     () => {
-      const health = this.bootstrap();
-      // Once unavailable, the status remains red through explicit Retry.
-      // A transient connection check must not restart the visible countdown.
-      if (this.systemOutage() || health.unavailable) return 'offline';
-      if (this.systemRetrying()) return 'checking';
-      if (health.consecutiveFailures > 0) return 'retrying';
-      if (!health.ready) return 'checking';
-      return health.serverAlive ? 'online' : 'checking';
+      return uiBootstrapHeaderStatus(this.bootstrap());
     },
+  );
+
+  protected readonly bootstrapOutageCaption = computed(() =>
+    uiBootstrapOutageCaption(this.bootstrap()),
   );
 
   private readonly platformRevision = signal(0);
@@ -256,16 +480,48 @@ export class AppComponent implements OnInit, OnDestroy {
 
   protected readonly platforms = computed(() => {
     this.languageRevision();
-    return getUiPlatforms(this.state.currentLanguageId.toUpperCase() as 'EN' | 'EL');
+    this.runtimeRevision();
+    return this.state.availablePlatforms;
+  });
+
+  private readonly platformLockRevision = signal(0);
+  protected readonly platformSelectionLocked = computed(() => {
+    this.platformLockRevision();
+    return this.state.platformSelectionLocked;
+  });
+
+  protected readonly allowNonePlatformSelection = computed(() => {
+    this.runtimeRevision();
+    return this.state.allowNonePlatformSelection;
   });
 
   // Read the canonical authenticated-user projection from ApplicationState.
   // The revision signal makes the Angular view react to runtime changes.
-  protected readonly signedIn = computed(() => {
+  protected readonly workspaceSuspended = computed(() => {
     this.runtimeRevision();
     return (
-      this.sessionStatus() === 'authenticated' && this.state.context.root().runtime.user !== null
+      (this.sessionStatus() === 'interrupted' ||
+        this.sessionStatus() === 'restoring' ||
+        this.sessionStatus() === 'unverified') &&
+      this.currentIdentity() !== null
     );
+  });
+
+  protected readonly workspaceVerificationPending = computed(
+    () =>
+      this.systemOutage() || (this.workspaceSuspended() && this.sessionStatus() !== 'interrupted'),
+  );
+
+  protected readonly outageReSignInReady = computed(
+    () =>
+      this.systemOutage() &&
+      this.sessionStatus() === 'interrupted' &&
+      !uiBootstrapConnectionBlocked(this.bootstrap()),
+  );
+
+  protected readonly signedIn = computed(() => {
+    this.runtimeRevision();
+    return this.sessionStatus() === 'authenticated' && this.currentIdentity() !== null;
   });
 
   protected readonly accountIdentity = computed(() => {
@@ -273,19 +529,57 @@ export class AppComponent implements OnInit, OnDestroy {
     return this.currentIdentity();
   });
 
+  protected readonly accountSessionStatus = computed<'active' | 'expired' | 'unverified'>(() => {
+    this.runtimeRevision();
+    const status = this.state.context.getNode('$user.session.status')?.getValue();
+    return status === 'active' || status === 'expired' ? status : 'unverified';
+  });
+
   /**
    * Local authentication through the NG1 Node host.
    * API credentials never pass into Angular.
    */
-  /** Full-page OAuth redirect; cookies and provider tokens stay on the Node host. */
+  /** The existing Login popup starts OAuth through the shared browser auth client. */
   protected startExternalSignIn(provider: string): void {
-    if (this.systemOutage() || this.pendingLogout || this.signedIn()) return;
+    if (this.sessionStatus() === 'interrupted') {
+      this.openReSignInPopup();
+      return;
+    }
+    if (
+      this.systemOutage() ||
+      this.pendingLogout ||
+      this.signedIn() ||
+      this.authMutationInFlight ||
+      this.browserAuth.externalSignInInFlight
+    )
+      return;
     if (!['google', 'microsoft', 'github', 'facebook'].includes(provider)) return;
-    window.location.assign('/auth/oauth/' + encodeURIComponent(provider) + '/start');
+    const generation = ++this.authGeneration;
+    void this.browserAuth.startExternalSignIn(provider).then(
+      async (session) => {
+        if (generation !== this.authGeneration || this.pendingLogout || this.systemOutage()) return;
+        await this.acceptAuthenticatedUser(session.user, generation, session.authMethod);
+      },
+      (error: unknown) => {
+        if (generation !== this.authGeneration || this.pendingLogout || this.systemOutage()) return;
+        this.authNotice.set({
+          severity: 'warning',
+          message: error instanceof Error ? error.message : 'External Sign In failed.',
+          retry: false,
+        });
+      },
+    );
   }
 
   protected readonly signIn = async (identity: string, password: string): Promise<void> => {
-    if (this.systemOutage() || this.authMutationInFlight || this.pendingLogout) return;
+    if (
+      this.systemOutage() ||
+      this.authMutationInFlight ||
+      this.pendingLogout ||
+      this.sessionStatus() === 'interrupted' ||
+      this.browserAuth.externalSignInInFlight
+    )
+      return;
     this.authMutationInFlight = true;
     const generation = ++this.authGeneration;
 
@@ -293,7 +587,7 @@ export class AppComponent implements OnInit, OnDestroy {
       const user = await this.browserAuth.signIn(identity, password);
       if (generation !== this.authGeneration) return;
       this.photoVersion.update((version) => version + 1);
-      await this.acceptAuthenticatedUser(user, generation);
+      await this.acceptAuthenticatedUser(user, generation, 'password');
     })();
     this.pendingSignIn = operation;
     try {
@@ -304,18 +598,150 @@ export class AppComponent implements OnInit, OnDestroy {
     }
   };
 
+  /** Confirmed expiry keeps the same CTX2 identity and mounted Page/Popup owners. */
+  private interruptSession(): void {
+    if (this.sessionStatus() === 'interrupted' || this.pendingLogout || this.systemOutage()) return;
+    const owner = this.currentIdentity();
+    if (!owner) return;
+    ++this.authGeneration;
+    this.setSessionStatus('interrupted');
+    apiTrafficHistory.clear();
+    this.authNotice.set(null);
+    this.stopRecovery();
+  }
+
+  /** A presentation error must not leave a protected operation waiting indefinitely. */
+  private tryOpenReSignInPopup(): void {
+    try {
+      this.openReSignInPopup();
+      if (!this.reSignInPopup?.isOpen()) this.settleReSignIn(false);
+    } catch (error) {
+      console.error('[ReSignIn] Cannot open existing Sign In popup', error);
+      if (this.restoringHistoryMove) this.restoringHistoryMove.resume = () => {};
+      this.settleReSignIn(false);
+    }
+  }
+
+  private openReSignInPopup(): void {
+    if (
+      this.sessionStatus() !== 'interrupted' ||
+      this.pendingLogout ||
+      uiBootstrapConnectionBlocked(this.bootstrapRuntime.snapshot()) ||
+      (this.systemOutage() && !this.outageReSignInReady())
+    )
+      return;
+    if (this.reSignInPopup?.isOpen()) return;
+    const user = this.currentIdentity();
+    if (!user) return;
+    const sessionGeneration = this.state.nativeRoot.sessionGeneration;
+    const recoveringOutage = this.systemOutage();
+    this.reSignInPopup = openReSignInPopup(this.surfaces, this.flowApi, {
+      outageRecovery: recoveringOutage,
+      onVerified: () =>
+        this.settleReSignIn(this.state.nativeRoot.sessionGeneration === sessionGeneration),
+      onClosed: () => {
+        this.reSignInPopup = null;
+        if (!this.signedIn() && this.restoringHistoryMove)
+          this.restoringHistoryMove.resume = () => {};
+        this.settleReSignIn(false);
+        if (recoveringOutage)
+          queueMicrotask(() => this.resumeRecoveredOutageEntry(sessionGeneration));
+      },
+      username: user.name,
+      method: this.state.authenticationMethod,
+      verify: (isCurrent) => this.verifyReSignIn(undefined, isCurrent),
+      externalProvider: async (provider, signal) => {
+        const session = await this.browserAuth.startExternalSignIn(provider, signal);
+        if (signal.aborted) return;
+        await this.verifyReSignIn(session, () => !signal.aborted);
+      },
+      onPasswordAttempt: (operation) => {
+        this.pendingSignIn = operation;
+        void operation.finally(() => {
+          if (this.pendingSignIn === operation) this.pendingSignIn = null;
+        });
+      },
+    });
+  }
+
+  private resumeRecoveredOutageEntry(sessionGeneration: number): void {
+    if (!this.signedIn() || this.systemOutage()) return;
+    const page = this.nativeEntryRuntime();
+    const route = this.entryPageRoute();
+    const restored =
+      page?.isActive && this.state.nativeRoot.sessionGeneration === sessionGeneration
+        ? entryRestoredCreate(page.level, true)
+        : null;
+    if (restored && route?.recordId === 'new')
+      this.openSavedEntryPage(route.entityKey, restored.record, restored.notice);
+  }
+
+  /** Server-confirmed same user, method and permissions are the ONLY release condition. */
+  private async verifyReSignIn(
+    checkedSession?: Awaited<ReturnType<UiBrowserAuthClient['session']>>,
+    isCurrent: () => boolean = () => true,
+    expectedStatus: 'interrupted' | 'unverified' | 'restoring' = 'interrupted',
+  ): Promise<void> {
+    if (
+      this.sessionStatus() !== expectedStatus ||
+      uiBootstrapConnectionBlocked(this.bootstrapRuntime.snapshot())
+    )
+      throw new Error('No interrupted session ready for verification.');
+    const original = this.currentIdentity();
+    if (!original) throw new Error('The original session owner is unavailable.');
+    const method = this.state.authenticationMethod;
+    if (expectedStatus === 'interrupted') ++this.authGeneration;
+    await verifyUiReSignIn({
+      expectedStatus,
+      auth: this.browserAuth,
+      state: this.state,
+      owner: original,
+      method,
+      lifecycle: () => ({
+        generation: this.authGeneration,
+        status: this.sessionStatus(),
+        logoutPending: this.pendingLogout,
+        connectivityVerified: !uiBootstrapConnectionBlocked(this.bootstrapRuntime.snapshot()),
+      }),
+      isCurrent,
+      commit: (authorization) => {
+        this.state.applyPlatformAuthorization(authorization);
+        this.setSessionStatus('authenticated');
+        if (this.systemOutage()) {
+          this.outageReSignInRequired = false;
+          this.setSystemOutage(false);
+          this.systemRetryStatus.set('');
+        }
+        this.photoVersion.update((value) => value + 1);
+        this.queueNativePageSync();
+        this.authNotice.set(null);
+        this.stopRecovery();
+      },
+      checkedSession,
+    });
+  }
+
   /** Restore an existing browser session without automatically opening a popup. */
-  private async restoreSession(): Promise<void> {
+  private async restoreSession(freshSignIn = false): Promise<void> {
+    if (freshSignIn && !this.currentIdentity() && !this.pendingLogout)
+      this.pendingFreshSignIn = true;
     if (this.systemOutage()) return;
     if (this.pendingLogout) {
       await this.signOut();
       return;
     }
-    if (this.authMutationInFlight || this.sessionCheckInFlight) return;
+    if (
+      this.authMutationInFlight ||
+      this.sessionCheckInFlight ||
+      this.sessionStatus() === 'interrupted' ||
+      uiBootstrapConnectionBlocked(this.bootstrapRuntime.snapshot())
+    )
+      return;
 
     this.sessionCheckInFlight = true;
     const generation = ++this.authGeneration;
-    this.sessionStatus.set('restoring');
+    let freshAuthenticated = false;
+    this.setSessionStatus('restoring');
     // While checking an existing session, hide privileged UI but preserve
     // user preferences and CTX until the host confirms or rejects the session.
 
@@ -325,24 +751,56 @@ export class AppComponent implements OnInit, OnDestroy {
       if (generation !== this.authGeneration) return;
 
       if (session.status === 'anonymous') {
-        this.state.setRuntimeUser(null);
-        this.sessionStatus.set('anonymous');
-        this.authNotice.set(null);
-        this.stopRecovery();
+        this.pendingFreshSignIn = false;
+        if (this.currentIdentity()) this.interruptSession();
+        else {
+          this.state.setRuntimeUser(null);
+          this.setSessionStatus('anonymous');
+          this.authNotice.set(null);
+          this.stopRecovery();
+        }
+      } else if (this.currentIdentity()) {
+        const isCurrent = () =>
+          generation === this.authGeneration &&
+          !this.systemOutage() &&
+          !this.pendingLogout &&
+          !uiBootstrapConnectionBlocked(this.bootstrapRuntime.snapshot());
+        await recoverUiRetainedSession(
+          () => this.verifyReSignIn(session, isCurrent, 'restoring'),
+          isCurrent,
+          () => this.interruptSession(),
+        );
       } else {
         this.photoVersion.update((version) => version + 1);
-        await this.acceptAuthenticatedUser(session.user, generation);
+        await this.acceptAuthenticatedUser(
+          session.user,
+          generation,
+          session.authMethod,
+          session,
+          !this.pendingFreshSignIn,
+        );
+        freshAuthenticated = this.pendingFreshSignIn;
+        this.pendingFreshSignIn = false;
       }
     } catch (error) {
       if (generation === this.authGeneration) {
-        this.state.setRuntimeUser(null);
-        this.sessionStatus.set('unverified');
-        this.authNotice.set(this.sessionFailureNotice(error));
-        this.startRecovery();
+        if (this.currentIdentity()) {
+          // An uncertain session check is not a verified Logout. Keep the
+          // original Page/Popup owner inaccessible until a trusted result.
+          if (this.sessionStatus() !== 'interrupted') this.setSessionStatus('unverified');
+          this.authNotice.set(this.sessionFailureNotice(error));
+          if (this.sessionStatus() === 'unverified') this.startRecovery();
+        } else {
+          this.state.setRuntimeUser(null);
+          this.setSessionStatus('unverified');
+          this.authNotice.set(this.sessionFailureNotice(error));
+          this.startRecovery();
+        }
       }
     } finally {
       this.sessionCheckInFlight = false;
     }
+    if (freshAuthenticated && generation === this.authGeneration) this.navigateAfterSignIn();
     this.settleProtectedPageRequest();
   }
 
@@ -375,9 +833,11 @@ export class AppComponent implements OnInit, OnDestroy {
     };
   }
 
-  protected retryAuthentication(): void {
+  protected retryAuthentication(checkConnectivity = true): void {
     if (this.pendingLogout) void this.signOut();
-    else void this.restoreSession();
+    else if (uiBootstrapConnectionBlocked(this.bootstrapRuntime.snapshot())) {
+      if (checkConnectivity) void this.bootstrapRuntime.retry();
+    } else void this.restoreSession();
   }
 
   protected dismissAuthNotice(): void {
@@ -386,7 +846,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   private startRecovery(): void {
     if (this.systemOutage() || this.recoveryTimer) return;
-    this.recoveryTimer = setInterval(() => this.retryAuthentication(), 10000);
+    this.recoveryTimer = setInterval(() => this.retryAuthentication(false), 10000);
   }
 
   private stopRecovery(): void {
@@ -395,98 +855,65 @@ export class AppComponent implements OnInit, OnDestroy {
     this.recoveryTimer = null;
   }
 
-  /** Establish identity first, then hydrate effective API permissions. */
+  /** Publish identity and effective permissions only after trusted verification. */
   private async acceptAuthenticatedUser(
     user: RuntimeUserIdentity,
     generation: number,
+    method: UiAuthenticationMethod | null,
+    checkedSession?: Awaited<ReturnType<UiBrowserAuthClient['session']>>,
+    preservePlatform = checkedSession !== undefined,
   ): Promise<void> {
-    this.state.setRuntimeUser(runtimeUserWithoutPlatform(user, this.state.currentPlatformId));
-    this.sessionStatus.set('authenticated');
+    const platformId = this.state.currentPlatformId;
+    const authorizationGeneration = this.state.nativeRoot.authorizationGeneration;
+    const authorization = await loadUiPlatformAuthorization(
+      this.browserAuth,
+      user,
+      method,
+      preservePlatform ? platformId : undefined,
+      checkedSession,
+    );
+    if (
+      generation !== this.authGeneration ||
+      this.pendingLogout ||
+      this.systemOutage() ||
+      this.state.currentPlatformId !== platformId ||
+      this.state.nativeRoot.authorizationGeneration !== authorizationGeneration
+    )
+      throw new Error('The authentication session has changed.');
+    if (uiBootstrapConnectionBlocked(this.bootstrapRuntime.snapshot())) {
+      this.setSessionStatus('unverified');
+      this.state.setUserSession('unverified');
+      this.startRecovery();
+      throw new Error('Connectivity must be verified before accepting the session.');
+    }
+    this.state.applyPlatformAuthorization(authorization);
+    this.setSessionStatus('authenticated');
+    this.queueNativePageSync();
     this.authNotice.set(null);
     this.stopRecovery();
-
-    await this.refreshAuthorization(user, generation);
-  }
-
-  /**
-   * Refresh platform permissions without retaining permissions from
-   * a previously selected platform or an earlier asynchronous request.
-   */
-  private async refreshAuthorization(user: RuntimeUserIdentity, generation: number): Promise<void> {
-    const platformId = this.state.currentPlatformId;
-
-    // Identity remains authenticated when the platform selector is None.
-    if (platformId === null) return;
-
-    try {
-      const projection = await this.browserAuth.authorization(platformId);
-
-      if (generation === this.authGeneration && this.state.currentPlatformId === platformId) {
-        if (projection.user.id !== user.id) {
-          throw new Error('Session identity mismatch.');
-        }
-
-        this.state.applyAuthorizationContext(projection);
-        this.authNotice.set(null);
-        this.stopRecovery();
-      }
-    } catch (error) {
-      if (generation !== this.authGeneration) return;
-
-      if (error instanceof UiBrowserAuthError && error.status === 401) {
-        this.state.setRuntimeUser(null);
-        this.sessionStatus.set('anonymous');
-        this.authNotice.set({
-          severity: 'warning',
-          message: 'Your session has expired. Please sign in again.',
-          retry: false,
-        });
-      } else {
-        // The selected platform retains only an explicit deny projection.
-        this.authNotice.set({
-          severity: 'warning',
-          message: 'Platform permissions are temporarily unavailable.',
-          retry: true,
-        });
-        this.startRecovery();
-      }
-    }
   }
 
   /** Identity is always read from the canonical ApplicationState CTX. */
   private currentIdentity(): RuntimeUserIdentity | null {
-    const user = this.state.context.root().runtime.user;
-
-    const id = user?.fields['id']?.value;
-    const name = user?.fields['name']?.value;
-    const role = user?.fields['role']?.value;
+    const id = this.state.context.getNode('$user.fields.id.value')?.getValue();
+    const name = this.state.context.getNode('$user.fields.name.value')?.getValue();
+    const role = this.state.context.getNode('$user.fields.role.value')?.getValue();
 
     return typeof id === 'string' && typeof name === 'string' && typeof role === 'string'
       ? { id, name, role }
       : null;
   }
 
-  /** A platform change must invalidate previous platform grants immediately. */
-  private refreshSelectedPlatformAuthorization(): void {
-    const user = this.currentIdentity();
-    if (!user) return;
-
-    const generation = ++this.authGeneration;
-
-    this.state.setRuntimeUser(runtimeUserWithoutPlatform(user, this.state.currentPlatformId));
-
-    void this.refreshAuthorization(user, generation);
-  }
-
   /** Sign Out is a host operation, never a Header or popup operation. */
   protected async signOut(approved = false): Promise<void> {
     this.closeMenus();
+    if (this.pendingSignOut) return this.pendingSignOut;
     if (this.sessionStatus() === 'signing-out') return;
     if (!approved && this.entryHasUnsavedChanges()) {
       this.dirtyClose.requestExit(
         () => this.entryHasUnsavedChanges(),
-        () => {
-          void this.signOut(true);
+        (_discarded, approval) => {
+          void this.signOut(approval?.() === true);
         },
         this.surfaces,
         this.dirtyEntryPresentation(),
@@ -494,52 +921,64 @@ export class AppComponent implements OnInit, OnDestroy {
       return;
     }
     this.pendingLogout = true;
+    this.pendingFreshSignIn = false;
+    this.settleReSignIn(false);
     ++this.authGeneration;
-    this.sessionStatus.set('signing-out');
+    this.setSessionStatus('signing-out');
+    this.reSignInPopup?.close('host');
+    this.reSignInPopup = null;
     // Revoke the browser's authority immediately, even if the host is down.
     this.state.setRuntimeUser(null);
     this.navigateUiPage('/', true, true);
     this.authNotice.set({ severity: 'warning', message: 'Signing out…', retry: false });
 
-    try {
-      // A concurrent Sign In must finish issuing its cookie BEFORE logout.
-      // Its generation has already been invalidated; it cannot restore CTX.
-      if (this.pendingSignIn) {
-        try {
-          await this.pendingSignIn;
-        } catch {
-          /* Still close the session. */
-        }
-      }
-      await this.browserAuth.signOut();
-      this.pendingLogout = false;
-      this.sessionStatus.set('anonymous');
-      this.authNotice.set(null);
-      this.stopRecovery();
-      this.navigateUiPage('/');
-    } catch {
-      // An interrupted response may still have revoked the server session.
+    const operation = (async () => {
       try {
-        const session = await this.browserAuth.session();
-        if (session.status === 'anonymous') {
-          this.pendingLogout = false;
-          this.sessionStatus.set('anonymous');
-          this.authNotice.set(null);
-          this.stopRecovery();
-          this.navigateUiPage('/');
-          return;
+        // A concurrent Sign In must finish issuing its cookie BEFORE logout.
+        // Its generation has already been invalidated; it cannot restore CTX.
+        if (this.pendingSignIn) {
+          try {
+            await this.pendingSignIn;
+          } catch {
+            /* Still close the session. */
+          }
         }
+        await this.browserAuth.signOut();
+        this.pendingLogout = false;
+        this.setSessionStatus('anonymous');
+        this.authNotice.set(null);
+        this.stopRecovery();
+        this.navigateUiPage('/');
       } catch {
-        /* Cannot establish local revocation while the host is down. */
+        // An interrupted response may still have revoked the server session.
+        try {
+          const session = await this.browserAuth.verifySession();
+          if (session.status === 'anonymous') {
+            this.pendingLogout = false;
+            this.setSessionStatus('anonymous');
+            this.authNotice.set(null);
+            this.stopRecovery();
+            this.navigateUiPage('/');
+            return;
+          }
+        } catch {
+          /* Cannot establish local revocation while the host is down. */
+        }
+        this.setSessionStatus('unverified');
+        this.authNotice.set({
+          severity: 'danger',
+          message:
+            'Sign Out could not be confirmed. The local session is blocked; retry to finish signing out.',
+          retry: true,
+        });
+        this.startRecovery();
       }
-      this.sessionStatus.set('unverified');
-      this.authNotice.set({
-        severity: 'danger',
-        message:
-          'Sign Out could not be confirmed. The local session is blocked; retry to finish signing out.',
-        retry: true,
-      });
-      this.startRecovery();
+    })();
+    this.pendingSignOut = operation;
+    try {
+      await operation;
+    } finally {
+      if (this.pendingSignOut === operation) this.pendingSignOut = null;
     }
   }
 
@@ -553,21 +992,7 @@ export class AppComponent implements OnInit, OnDestroy {
    */
   protected readonly debuggerAllowed = computed(() => {
     this.runtimeRevision();
-    // Previously authenticated UI cannot expose its debugger while the
-    // session is being revalidated or logout is unresolved.
-    if (
-      this.sessionStatus() === 'restoring' ||
-      this.sessionStatus() === 'unverified' ||
-      this.sessionStatus() === 'signing-out'
-    )
-      return false;
-
-    const root = this.state.context.root();
-
-    return (
-      root.system.runtime.developerMode === true ||
-      root.runtime.user?.permissions.userRole === 'Admin'
-    );
+    return this.diagnosticScope().access === 'active';
   });
 
   /**
@@ -595,16 +1020,51 @@ export class AppComponent implements OnInit, OnDestroy {
   };
 
   protected readonly pageRoute = computed(() => {
+    this.platformRevision();
+    this.runtimeRevision();
     this.languageRevision();
-    const route = resolveUiPageRoute(
+    const language = this.workspacePresentationLanguage().id === 'el' ? 'EL' : 'EN';
+    const requested = resolveUiPageRoute(
       this.pagePath(),
       this.state.company,
-      this.state.currentLanguageId.toUpperCase() as 'EN' | 'EL',
+      language,
+      this.state.nativeRoot.isReady ? this.state.nativeRoot : undefined,
     );
-    // Never instantiate a privileged surface before the trusted host confirms the session.
-    return isUiProtectedPageRoute(route) && !this.signedIn()
-      ? resolveUiPageRoute('/', this.state.company)
-      : route;
+    const route =
+      requested?.kind === 'account' &&
+      (this.signedIn() || this.workspaceSuspended()) &&
+      this.accountIdentity()
+        ? resolveUiAccountEntryRoute(
+            requested,
+            this.accountIdentity()!.id,
+            this.state.company,
+            language,
+            this.state.nativeRoot.isReady ? this.state.nativeRoot : undefined,
+          )
+        : requested;
+    // Never instantiate a privileged native Page before verified session and
+    // effective per-entity API grants. During platform reauthorization the old
+    // physical owner must retire rather than display old List/Entry content.
+    if (isUiProtectedPageRoute(route) && !this.signedIn() && !this.workspaceSuspended())
+      return resolveUiPageRoute('/', this.state.company);
+    if (this.workspaceSuspended()) return route;
+    this.runtimeRevision();
+    if (this.state.accountOnly && isUiProtectedPageRoute(route) && route?.path !== '/account')
+      return resolveUiPageRoute('/', this.state.company);
+    // Own Account is authorized by the API's record boundary, not collection grants.
+    if (route?.path === '/account' && this.signedIn()) return route;
+    if (isUiListPageRoute(route) || isUiEntryPageRoute(route)) {
+      const grants = this.state.entityCapabilitiesFor(route.entityKey);
+      if (
+        isUiListPageRoute(route)
+          ? grants.read !== true
+          : route.recordId === 'new'
+            ? grants.create !== true
+            : grants.read !== true
+      )
+        return resolveUiPageRoute('/', this.state.company);
+    }
+    return route;
   });
   protected readonly currentPage = computed(() => this.pageRoute()?.page ?? UI_NOT_FOUND_PAGE);
   protected readonly systemSettingsPageActive = computed(
@@ -626,18 +1086,42 @@ export class AppComponent implements OnInit, OnDestroy {
   protected readonly entityPopupPermissions = (
     entityKey: string,
   ): Readonly<Record<string, boolean>> => this.state.entityCapabilitiesFor(entityKey);
+  protected canCreateEntry(entityKey: string): boolean {
+    this.runtimeRevision();
+    return this.signedIn() && this.state.entityCapabilitiesFor(entityKey).create === true;
+  }
+  protected createEntryFromList(entityKey: string): void {
+    if (this.listPageEntityKey() !== entityKey || !this.canCreateEntry(entityKey)) return;
+    this.navigateUiPage(`/bo/${encodeURIComponent(entityKey)}/new`);
+  }
   protected readonly displayedListEntityKey = computed(() => {
     const list = this.listPageEntityKey();
     if (list) return list;
     const entry = this.entryPageRoute();
-    return entry && entry.entityKey === this.retainedListEntity()
+    // Do not render an unowned List merely because a legacy navigation
+    // breadcrumb remembers the same entity name after a session transition.
+    return entry &&
+      entry.entityKey === this.retainedListEntity() &&
+      this.nativeListRuntime()?.isActive === true
       ? this.retainedListEntity()
       : null;
   });
-  protected readonly entryParentLevelPath = computed(() =>
-    this.entryPageRoute()?.entityKey === this.retainedListEntity() && this.retainedListEntity()
-      ? 'ctx.ui.level'
-      : null,
+  // The retained List is not visible while its Entry child is displayed.
+  // Only localization is deferred; its runtime, grants and data remain live.
+  protected readonly displayedListLanguage = linkedSignal<'EN' | 'EL' | null, 'EN' | 'EL'>({
+    source: () =>
+      this.listPageEntityKey()
+        ? this.workspacePresentationLanguage().id === 'el'
+          ? 'EL'
+          : 'EN'
+        : null,
+    computation: (language, previous) =>
+      language ??
+      previous?.value ??
+      (this.workspacePresentationLanguage().id === 'el' ? 'EL' : 'EN'),
+  });
+  protected readonly entryParentLevelPath = computed(
+    () => this.nativeEntryParent()?.levelPath ?? null,
   );
   private reconcileListEntryNavigation(path: string): void {
     const destination = resolveUiPageRoute(path, this.state.company);
@@ -662,7 +1146,7 @@ export class AppComponent implements OnInit, OnDestroy {
       ? createUiPageContext(
           route,
           this.state.company,
-          this.state.currentLanguageId.toUpperCase() as 'EN' | 'EL',
+          this.workspacePresentationLanguage().id === 'el' ? 'EL' : 'EN',
         )
       : { company: this.state.company, requestPath: this.pagePath() };
 
@@ -676,11 +1160,26 @@ export class AppComponent implements OnInit, OnDestroy {
     const base = route?.presentation ?? UI_NOT_FOUND_PAGE_PRESENTATION;
     if (!route || !isUiEntryPageRoute(route)) return base;
     const loaded = this.entryPageCaption();
-    const caption = loaded?.path === route.path ? loaded.caption : '';
+    if (route.path === '/account') {
+      const accountCaption = this.currentIdentity()?.name.trim() ?? '';
+      return {
+        ...base,
+        title: {
+          ...base.title,
+          title: accountCaption ? `${route.title} - [${accountCaption}]` : route.title,
+        },
+      };
+    }
+    const caption = route.recordId !== 'new' && loaded?.path === route.path ? loaded.caption : '';
     const prefix =
-      (this.state.currentLanguageId.toUpperCase() === 'EL' ? 'Επεξεργασία' : 'Edit') +
-      ' ' +
-      route.title;
+      route.recordId === 'new'
+        ? route.title
+        : resolveMetadataText(
+            '@UIS.UiEdit',
+            this.workspacePresentationLanguage().id === 'el' ? 'EL' : 'EN',
+          ) +
+          ' ' +
+          route.title;
     return {
       ...base,
       title: { ...base.title, title: caption || prefix },
@@ -715,26 +1214,23 @@ export class AppComponent implements OnInit, OnDestroy {
         );
   });
 
-  protected readonly platformNavigation = computed(() => {
+  private readonly visibleNavigation = computed(() => {
     this.navigationRevision();
-    return this.sessionStatus() === 'restoring' || this.sessionStatus() === 'unverified'
+    this.languageRevision();
+    return this.systemOutage() ||
+      this.sessionStatus() === 'restoring' ||
+      this.sessionStatus() === 'unverified'
       ? null
-      : this.state.platformNavigation;
+      : this.state.navigation;
   });
 
-  protected readonly primaryNavigation = computed(() => {
-    this.navigationRevision();
-    return this.sessionStatus() === 'restoring' || this.sessionStatus() === 'unverified'
-      ? []
-      : this.state.primaryNavigation;
-  });
-
-  protected readonly workspaceNavigation = computed(() => {
-    this.navigationRevision();
-    return this.sessionStatus() === 'restoring' || this.sessionStatus() === 'unverified'
-      ? []
-      : this.state.workspaceNavigation;
-  });
+  protected readonly platformNavigation = computed(
+    () => this.visibleNavigation()?.platform ?? null,
+  );
+  protected readonly primaryNavigation = computed(() => this.visibleNavigation()?.primary ?? []);
+  protected readonly workspaceNavigation = computed(
+    () => this.visibleNavigation()?.workspace ?? [],
+  );
 
   protected readonly multilingual = computed(() =>
     multilingual(this.currentLanguage().id === 'el' ? 'EL' : 'EN', [
@@ -742,14 +1238,26 @@ export class AppComponent implements OnInit, OnDestroy {
       'DismissNotification',
       'Account',
       'ManatOsSystemUnavailable',
+      'SystemUnavailableTitle',
       'ManatOsUnresponsive',
-      'Ng1PollingStopped',
+      'ManatOsRecoveryPending',
+      'BootstrapUnavailable',
+      'OutageWorkspaceRetained',
+      'OutageAccessSuspended',
     ] as const),
   );
 
   protected readonly currentLanguage = computed(() => {
     this.languageRevision();
     return this.state.currentLanguage;
+  });
+
+  protected readonly workspacePresentationLanguage = linkedSignal<
+    UiLanguageDefinition | null,
+    UiLanguageDefinition
+  >({
+    source: () => (this.workspaceVerificationPending() ? null : this.currentLanguage()),
+    computation: (language, previous) => language ?? previous?.value ?? this.currentLanguage(),
   });
 
   protected readonly preferencesTheme = computed(() => {
@@ -761,6 +1269,10 @@ export class AppComponent implements OnInit, OnDestroy {
     this.preferencesRevision();
     return this.state.preferences.fontScalePercent;
   });
+
+  protected readonly workspaceNavigationAvailable = computed(
+    () => (this.signedIn() || this.sessionStatus() === 'interrupted') && !this.systemOutage(),
+  );
 
   protected readonly workspaceNavigationCollapsed = computed(() => {
     this.uiStateRevision();
@@ -801,61 +1313,88 @@ export class AppComponent implements OnInit, OnDestroy {
     return this.state.debugMenu;
   });
 
-  private readonly unsubscribeBootstrap = this.bootstrapRuntime.subscribe((state) => {
-    const wasDisconnected = this.bootstrap().consecutiveFailures > 0;
+  private readonly unsubscribeBootstrap = this.bootstrapRuntime.subscribe((state, verified) => {
+    const previous = this.bootstrap();
     this.bootstrap.set(state);
-
-    if (state.unavailable && !this.systemOutage()) {
+    const transition = uiBootstrapRecoveryTransition(
+      previous,
+      state,
+      this.systemOutage(),
+      this.sessionStatus(),
+      verified,
+    );
+    if (transition === 'suspend-outage') {
       this.enterSystemOutage();
-    } else if (!this.systemOutage() && state.consecutiveFailures > 0) {
-      // Fail closed even during the first two API transport failures.
-      if (this.sessionStatus() === 'authenticated') this.sessionStatus.set('unverified');
-    } else if (
-      !this.systemOutage() &&
-      wasDisconnected &&
-      state.serverAlive &&
-      this.sessionStatus() === 'unverified'
-    ) {
+    } else if (transition === 'suspend-transport') {
+      this.blockForTransportFailure();
+    } else if (transition === 'reverify') {
       // Never re-expose earlier grants merely because /health works again.
       void this.restoreSession();
+    } else if (transition === 'recover-outage') {
+      void this.retrySystemOutage(true);
     }
+    apiTrafficHistory.synchronizeScope();
   });
 
-  /**
-   * An API outage invalidates the browser's *verified* authorization, not its
-   * persisted preferences. No migrated NG1 entity editor owns dirty edits yet:
-   * do not claim to have captured EJS0's IndexedDB recovery package here.
-   */
+  /** Uncertain connectivity or session verification suspends the same retained owner. */
+  private blockForTransportFailure(error?: unknown): void {
+    const suspension = uiTransportSessionSuspension(
+      this.sessionStatus(),
+      this.systemOutage(),
+      this.pendingLogout,
+    );
+    if (!suspension) return;
+    ++this.authGeneration;
+    if (suspension === 'invalidate') return;
+    this.setSessionStatus('unverified');
+    this.state.setUserSession('unverified');
+    this.authNotice.set(
+      error === undefined
+        ? {
+            severity: 'warning',
+            message: 'Session verification is temporarily unavailable. Reconnecting…',
+            retry: true,
+          }
+        : this.sessionFailureNotice(error),
+    );
+    this.startRecovery();
+  }
+
+  /** Keep the live Page/Popup owners and drafts suspended, not signed out. */
   private enterSystemOutage(): void {
-    this.systemOutage.set(true);
+    this.outageReSignInRequired ||= this.sessionStatus() === 'interrupted';
+    this.setSystemOutage(true);
     ++this.authGeneration;
     this.stopRecovery();
     this.closeMenus();
-    this.sessionStatus.set('unverified');
-    this.state.setRuntimeUser(null);
+    this.setSessionStatus('unverified');
+    this.state.setUserSession('unverified');
+    this.settleReSignIn(false);
+    this.reSignInPopup?.close('host');
+    this.reSignInPopup = null;
+    this.pendingProtectedPage = null;
+    if (this.restoringHistoryMove) this.restoringHistoryMove.resume = () => {};
     this.authNotice.set(null);
     this.systemRetryStatus.set('');
-    document.title =
-      this.currentLanguage().id === 'el'
-        ? 'Το σύστημα δεν είναι διαθέσιμο - ManatOS'
-        : 'System unavailable - ManatOS';
+    this.applyPageTitle();
   }
 
-  /** EJS0-style explicit recovery: verify API, end the ambiguous session, sign in afresh. */
-  protected async retrySystemOutage(): Promise<void> {
+  /** Manual and automatic recovery share the same verified host-session path. */
+  protected async retrySystemOutage(verified = false): Promise<void> {
     if (!this.systemOutage() || this.systemRetrying()) return;
     this.systemRetrying.set(true);
     this.systemRetryStatus.set('Checking connectivity…');
+    let generation: number | undefined;
 
     try {
-      if (!(await this.bootstrapRuntime.retry())) {
+      if (!verified && !(await this.bootstrapRuntime.retry())) {
         this.systemRetryStatus.set('ManatOS is still unavailable.');
         return;
       }
 
-      this.systemRetryStatus.set('Connected. Closing the previous session…');
-      // As in EJS0, a recovered connection must not revive the identity that
-      // existed before the outage. UI-host logout revokes its session first.
+      if (!this.systemOutage()) return;
+      generation = this.authGeneration;
+      // An earlier Sign In must settle before offering the original-owner prompt.
       if (this.pendingSignIn) {
         try {
           await this.pendingSignIn;
@@ -863,26 +1402,78 @@ export class AppComponent implements OnInit, OnDestroy {
           // The login attempt was already invalidated by authGeneration.
         }
       }
-      await this.browserAuth.signOut();
+      const pendingSignOut = this.pendingSignOut;
+      if (pendingSignOut) await pendingSignOut;
+      if (
+        generation !== this.authGeneration ||
+        uiBootstrapConnectionBlocked(this.bootstrapRuntime.snapshot())
+      )
+        throw new Error('Outage recovery was superseded.');
+      if (this.currentIdentity() && !this.pendingLogout) {
+        if (this.sessionCheckInFlight) return;
+        const sessionGeneration = this.state.nativeRoot.sessionGeneration;
+        const isCurrent = () =>
+          generation === this.authGeneration &&
+          this.systemOutage() &&
+          !this.pendingLogout &&
+          !uiBootstrapConnectionBlocked(this.bootstrapRuntime.snapshot());
+        const recovered = await recoverUiRetainedSession(
+          () => this.verifyReSignIn(undefined, isCurrent, 'unverified'),
+          isCurrent,
+          () => {
+            this.outageReSignInRequired = true;
+            this.setSessionStatus('interrupted');
+            apiTrafficHistory.clear();
+            this.state.setUserSession('expired');
+            this.systemRetryStatus.set(
+              'Connected. Sign in again with the original account to recover your workspace.',
+            );
+          },
+          this.outageReSignInRequired,
+        );
+        if (recovered) this.resumeRecoveredOutageEntry(sessionGeneration);
+        else if (!verified) this.tryOpenReSignInPopup();
+        return;
+      }
+      this.systemRetryStatus.set('Connected. Closing the previous session…');
+      if (!pendingSignOut || this.pendingLogout || this.sessionStatus() !== 'anonymous')
+        await this.browserAuth.signOut();
+      if (
+        generation !== this.authGeneration ||
+        uiBootstrapConnectionBlocked(this.bootstrapRuntime.snapshot())
+      )
+        throw new Error('Outage recovery was superseded.');
       this.state.setRuntimeUser(null);
       this.pendingLogout = false;
-      this.sessionStatus.set('anonymous');
+      this.outageReSignInRequired = false;
+      this.setSessionStatus('anonymous');
       this.authNotice.set(null);
-      this.systemOutage.set(false);
+      this.setSystemOutage(false);
       this.navigateUiPage('/');
       this.openSignIn();
     } catch {
-      this.systemRetryStatus.set('Could not close the previous session. Retry when connected.');
+      if (this.systemOutage() && (generation === undefined || generation === this.authGeneration))
+        this.systemRetryStatus.set(
+          'Session recovery is incomplete. Retry when the session service is available.',
+        );
     } finally {
       this.systemRetrying.set(false);
     }
   }
 
   private readonly unsubscribeState = this.state.subscribe((change) => {
+    if (change === 'runtime' || change === 'platform') {
+      apiTrafficHistory.synchronizeScope();
+      this.queueNativePageSync();
+    }
     switch (change) {
       case 'platform':
         this.platformRevision.update((value) => value + 1);
-        this.refreshSelectedPlatformAuthorization();
+        break;
+
+      case 'platformLock':
+        this.platformLockRevision.update((value) => value + 1);
+        if (this.state.platformSelectionLocked && this.openMenu() === 'platform') this.closeMenus();
         break;
 
       case 'runtime':
@@ -910,6 +1501,30 @@ export class AppComponent implements OnInit, OnDestroy {
   });
 
   ngOnInit(): void {
+    this.unregisterDiagnosticScope = apiTrafficHistory.registerScope(() => this.diagnosticScope());
+    this.state.configureAccountRefresh(
+      () => this.browserAuth.session(),
+      () => this.interruptSession(),
+      () => this.photoVersion.update((value) => value + 1),
+    );
+    this.unregisterPlatformReader = registerUiBrowserPlatformReader(
+      () => this.state.nativeRoot.currentPlatformId,
+    );
+    this.unregisterSessionRecovery = registerUiBrowserSessionRecovery(
+      (intent) => {
+        if (intent !== 'interrupted-operation') this.interruptSession();
+        return intent === 'passive-expiry' ? Promise.resolve(false) : this.awaitReSignIn();
+      },
+      () =>
+        uiMutationDispatchGeneration(
+          this.bootstrapRuntime.snapshot(),
+          this.sessionStatus(),
+          this.systemOutage(),
+          this.pendingLogout,
+          this.authGeneration,
+          this.state.hasVerifiedSession,
+        ),
+    );
     // EJS0-equivalent host redirect: /?auth=signin&next=<local entity route>.
     const query = new URLSearchParams(window.location.search);
     const requested = query.get('auth') === 'signin' ? query.get('next') : null;
@@ -937,25 +1552,48 @@ export class AppComponent implements OnInit, OnDestroy {
       this.pendingProtectedPage =
         window.location.pathname + window.location.search + window.location.hash;
     }
+    let resetToken: string | null = null;
     if (window.location.pathname === '/auth/password/reset') {
-      const token = new URLSearchParams(window.location.search).get('token') ?? '';
+      resetToken = new URLSearchParams(window.location.search).get('token') ?? '';
       // Do not leave the one-time recovery credential in browser history.
       window.history.replaceState(window.history.state, '', '/');
       this.pagePath.set('/');
-      afterNextRender(
-        () => {
-          void this.flows.run('auth.resetPassword', { token }).catch((error: unknown) => {
-            console.warn('Password reset Flow could not start', error);
-          });
-        },
-        { injector: this.injector },
-      );
     }
+    // Bind the ONLY native root and register its real Page BEFORE starting
+    // any Flow, especially one-time password-recovery callbacks.
+    afterNextRender(
+      () => {
+        this.syncNativePage();
+        // restoreSession() can finish before the first Angular render. A Flow
+        // needs BOTH the actual Page registration and the attached popup outlet.
+        if (
+          !this.surfaces.isNativeOwner(this.state.nativeRoot) ||
+          this.nativePages.activeSurface?.isActive !== true
+        )
+          throw new Error('Native NG1 startup has no registered physical Page');
+        this.nativePageReady = true;
+        this.requestProtectedSignIn();
+        if (resetToken !== null)
+          void this.flows
+            .run('auth.resetPassword', { token: resetToken })
+            .catch((error: unknown) => {
+              console.warn('Password reset Flow could not start', error);
+            });
+      },
+      { injector: this.injector },
+    );
     this.applyPageTitle();
     this.applyTheme(this.state.preferences.theme);
     applyDocumentFontScale(document, this.state.preferences.fontScalePercent);
     void this.bootstrapRuntime.start();
-    const oauthResult = new URLSearchParams(window.location.search).get('externalAuth');
+    const callbackQuery = new URLSearchParams(window.location.search);
+    const oauthResult = callbackQuery.get('externalAuth');
+    const emailVerified = callbackQuery.get('emailVerified') === 'success';
+    if (emailVerified) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('emailVerified');
+      window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+    }
     if (oauthResult) {
       // Remove one-time result from the URL without another navigation.
       const url = new URL(window.location.href);
@@ -984,19 +1622,26 @@ export class AppComponent implements OnInit, OnDestroy {
           });
         });
       } else {
-        void this.restoreSession();
+        void this.restoreSession(oauthResult === 'success');
       }
     } else {
-      void this.restoreSession();
+      void this.restoreSession(emailVerified);
     }
   }
 
   ngOnDestroy(): void {
+    this.unregisterPlatformReader();
+    this.unregisterSessionRecovery();
+    this.unregisterDiagnosticScope();
+    this.settleReSignIn(false);
     ++this.authGeneration;
     this.stopRecovery();
     this.documentationPopupManager.destroy();
+    this.nativePageReady = false;
+    this.nativePages.dispose();
     this.surfaces.detach();
     this.unsubscribeState();
+    this.unsubscribeEntryTitle();
     this.unsubscribeBootstrap();
     this.bootstrapRuntime.stop();
     this.state.destroy();
@@ -1030,6 +1675,17 @@ export class AppComponent implements OnInit, OnDestroy {
   protected handleDocumentClick(event: MouseEvent): void {
     const target = event.target;
     if (target instanceof Element && !event.defaultPrevented) {
+      const entryFlow = target.closest<HTMLButtonElement>('[data-entry-auth-flow]');
+      if (entryFlow) {
+        event.preventDefault();
+        if (!entryFlow.disabled) {
+          if (entryFlow.dataset['entryAuthFlow']?.startsWith('auth.credentials.'))
+            void runEntryProviderCredentialAction(entryFlow, this.browserAuth, this.busy);
+          else if (entryFlow.dataset['entryAuthFlow'] === 'auth.changePassword')
+            this.openChangePassword();
+        }
+        return;
+      }
       const authFlow =
         target.closest<HTMLElement>('[data-home-auth-flow]')?.dataset['homeAuthFlow'];
       if (authFlow === 'auth.signin' || authFlow === 'auth.register') {
@@ -1040,21 +1696,33 @@ export class AppComponent implements OnInit, OnDestroy {
       }
     }
 
-    if (!event.defaultPrevented) {
-      const anchor = (event.target as HTMLElement | null)?.closest<HTMLAnchorElement>('a[href]');
-
-      if (anchor?.matches('.brand[href="/"]')) return; // Normal browser reload, even during outage.
-
-      if (anchor && !anchor.target && anchor.origin === window.location.origin) {
+    if (
+      !event.defaultPrevented &&
+      event.button === 0 &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.shiftKey &&
+      !event.altKey &&
+      target instanceof Element
+    ) {
+      const anchor = target.closest<HTMLAnchorElement>('a[href]');
+      if (
+        anchor &&
+        !anchor.target &&
+        !anchor.hasAttribute('download') &&
+        anchor.origin === window.location.origin
+      ) {
+        event.preventDefault();
         const url = new URL(anchor.href);
-
-        if (resolveUiPageRoute(url.pathname, this.state.company)) {
-          event.preventDefault();
-
+        if (anchor.matches('.brand[href="/"]')) {
+          // Preserve the brand's explicit full reload, including during an outage.
+          this.navigateHostRoute(url.href);
+        } else if (url.pathname === '/auth/logout') {
+          if (!this.systemOutage()) void this.signOut();
+        } else if (!this.systemOutage()) {
           this.navigateUiPage(`${url.pathname}${url.search}${url.hash}`);
-
-          return;
         }
+        return;
       }
     }
 
@@ -1064,59 +1732,117 @@ export class AppComponent implements OnInit, OnDestroy {
   @HostListener('window:popstate')
   protected handlePopState(): void {
     const targetIndex = window.history.state?.__manatosUiIndex;
-    if (this.undoingHistoryMove) {
-      this.undoingHistoryMove = false;
-      return;
-    }
-    if (this.acceptingHistoryMove) {
-      this.acceptingHistoryMove = false;
-      if (typeof targetIndex === 'number') this.uiHistoryIndex = targetIndex;
-    } else if (this.entryHasUnsavedChanges()) {
-      const destination = window.location.pathname + window.location.search + window.location.hash;
-      const delta = typeof targetIndex === 'number' ? this.uiHistoryIndex - targetIndex : 0;
-      if (delta) {
-        // Restore the actual history cursor, leaving the destination entry intact.
-        this.undoingHistoryMove = true;
-        window.history.go(delta);
-        this.dirtyClose.requestExit(
-          () => this.entryHasUnsavedChanges(),
-          () => {
-            this.acceptingHistoryMove = true;
-            window.history.go(-delta);
-          },
-          this.surfaces,
-          this.dirtyEntryPresentation(),
-        );
+    const destination = window.location.pathname + window.location.search + window.location.hash;
+    const restoring = this.restoringHistoryMove;
+    this.restoringHistoryMove = null;
+    if (restoring && restoring.revision === this.protectedNavigationRevision) {
+      if (restoring.index !== targetIndex) {
+        // Inner documentation history may contain unindexed entries between
+        // indexed UI pages. Finish the same restoration before any exit check.
+        const step =
+          typeof targetIndex === 'number'
+            ? restoring.index - targetIndex
+            : Math.sign(restoring.offset);
+        if (Math.sign(step) === Math.sign(restoring.offset)) {
+          restoring.offset += step;
+          this.restoringHistoryMove = restoring;
+          window.history.go(step);
+          return;
+        }
       } else {
-        // An older/external history entry lacks our index: keep the Surface,
-        // but do not claim to have preserved its unreachable history position.
+        restoring.resume(restoring.offset);
+        return;
+      }
+    }
+    const accepted = this.acceptingHistoryMove;
+    this.acceptingHistoryMove = null;
+    const leaving = this.pagePath() !== window.location.pathname;
+    const matchesReplay =
+      accepted !== null && accepted.index === targetIndex && accepted.destination === destination;
+    const ownsReplay =
+      matchesReplay &&
+      accepted.revision === this.protectedNavigationRevision &&
+      accepted.sessionGeneration === this.state.nativeRoot.sessionGeneration &&
+      accepted.authGeneration === this.authGeneration;
+    const replay =
+      ownsReplay &&
+      !accepted.resume &&
+      (this.sessionStatus() === 'authenticated' ||
+        (this.sessionStatus() === 'anonymous' &&
+          !isUiProtectedPageRoute(
+            resolveUiPageRoute(window.location.pathname, this.state.company),
+          ))) &&
+      !entrySaveBlocksClose(dirtyEntryInUiChain(this.state.context)?.state.entry) &&
+      (accepted.discardApproval?.() === true || !this.entryHasUnsavedChanges());
+    const abandonReplay = matchesReplay && (!ownsReplay || !!accepted.resume);
+    const revision = ++this.protectedNavigationRevision;
+    const guarded =
+      (leaving || abandonReplay) &&
+      !replay &&
+      (abandonReplay ||
+        this.entryHasUnsavedChanges() ||
+        (this.sessionStatus() !== 'authenticated' && this.sessionStatus() !== 'anonymous') ||
+        isUiProtectedPageRoute(resolveUiPageRoute(window.location.pathname, this.state.company)));
+    if (guarded) {
+      const sourceIndex = this.uiHistoryIndex;
+      const sessionGeneration = this.state.nativeRoot.sessionGeneration;
+      const delta = matchesReplay
+        ? -accepted.offset
+        : typeof targetIndex === 'number'
+          ? sourceIndex - targetIndex
+          : 0;
+      const resume = (offset: number) => {
+        if (
+          revision !== this.protectedNavigationRevision ||
+          sessionGeneration !== this.state.nativeRoot.sessionGeneration ||
+          sourceIndex !== this.uiHistoryIndex
+        )
+          return;
+        if (abandonReplay) {
+          accepted.resume?.();
+          return;
+        }
+        if (entrySaveBlocksClose(dirtyEntryInUiChain(this.state.context)?.state.entry)) return;
+        this.navigateUiPage(destination, false, false, false, undefined, {
+          index: offset ? targetIndex : null,
+          offset: -offset,
+          sourceIndex,
+          sessionGeneration,
+        });
+      };
+      if (delta) {
+        // Restore the physical cursor before opening Pending Changes or ReSignIn.
+        this.restoringHistoryMove = { index: sourceIndex, revision, offset: delta, resume };
+        window.history.go(delta);
+      } else {
+        // Unindexed legacy/documentation entries cannot be traversed by a known delta.
         window.history.replaceState(
-          { ...(window.history.state ?? {}), __manatosUiIndex: this.uiHistoryIndex },
+          { ...(window.history.state ?? {}), __manatosUiIndex: sourceIndex },
           '',
           this.pagePath(),
         );
-        this.dirtyClose.requestExit(
-          () => this.entryHasUnsavedChanges(),
-          () => this.navigateUiPage(destination, false, true),
-          this.surfaces,
-          this.dirtyEntryPresentation(),
-        );
+        resume(0);
       }
       return;
-    } else if (typeof targetIndex === 'number') {
-      this.uiHistoryIndex = targetIndex;
     }
-    if (this.pagePath() === window.location.pathname) return;
+    if (typeof targetIndex === 'number') this.uiHistoryIndex = targetIndex;
+    if (!leaving) return;
     this.reconcileListEntryNavigation(window.location.pathname);
     this.pagePath.set(window.location.pathname);
-    if (isUiProtectedPageRoute(resolveUiPageRoute(window.location.pathname, this.state.company))) {
-      this.navigateUiPage(
-        window.location.pathname + window.location.search + window.location.hash,
-        true,
-      );
-      return;
-    }
+    this.syncNativePage();
     this.applyPageTitle();
+  }
+
+  /** A fresh ordinary Sign In defaults to Account, not a restored workspace. */
+  private navigateAfterSignIn(): void {
+    if (
+      this.signedIn() &&
+      !this.systemOutage() &&
+      !this.pendingLogout &&
+      !this.pendingProtectedPage &&
+      !this.protectedSignInInFlight
+    )
+      this.navigateUiPage('/account');
   }
 
   /**
@@ -1127,6 +1853,10 @@ export class AppComponent implements OnInit, OnDestroy {
     if (this.systemOutage() || this.pendingLogout) return;
 
     this.closeMenus();
+    if (this.sessionStatus() === 'interrupted') {
+      this.tryOpenReSignInPopup();
+      return;
+    }
     void this.flows.run('auth.signin');
   }
 
@@ -1141,8 +1871,13 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   protected openChangePassword(): void {
-    if (this.systemOutage() || this.pendingLogout || !this.signedIn()) return;
+    if (this.systemOutage() || this.pendingLogout) return;
     this.closeMenus();
+    if (this.sessionStatus() === 'interrupted') {
+      this.tryOpenReSignInPopup();
+      return;
+    }
+    if (!this.signedIn()) return;
     void this.flows.run('auth.changePassword');
   }
 
@@ -1154,8 +1889,25 @@ export class AppComponent implements OnInit, OnDestroy {
     this.state.savePreferences(theme);
   }
 
-  protected selectPlatform(platformId: string | null): void {
+  protected selectPlatform(platformId: string | null, approved = false): void {
     this.closeMenus();
+    if (this.state.platformSelectionLocked) return;
+    if (
+      this.systemOutage() ||
+      (this.sessionStatus() !== 'authenticated' && this.sessionStatus() !== 'anonymous')
+    )
+      return;
+    if (platformId === this.state.currentPlatformId) return;
+    if (entrySaveBlocksClose(dirtyEntryInUiChain(this.state.context)?.state.entry)) return;
+    if (!approved && this.entryHasUnsavedChanges()) {
+      this.dirtyClose.requestExit(
+        () => this.entryHasUnsavedChanges(),
+        (_discarded, approval) => this.selectPlatform(platformId, approval?.() === true),
+        this.surfaces,
+        this.dirtyEntryPresentation(),
+      );
+      return;
+    }
     this.state.selectPlatform(platformId);
   }
 
@@ -1184,26 +1936,7 @@ export class AppComponent implements OnInit, OnDestroy {
       return;
     }
 
-    if (item.url) {
-      const url = new URL(item.url, window.location.origin);
-
-      if (resolveUiPageRoute(url.pathname, this.state.company)) {
-        this.navigateUiPage(item.url);
-
-        return;
-      }
-
-      if (this.entryHasUnsavedChanges()) {
-        this.dirtyClose.requestExit(
-          () => this.entryHasUnsavedChanges(),
-          () => this.navigateHostRoute(item.url!),
-          this.surfaces,
-          this.dirtyEntryPresentation(),
-        );
-      } else {
-        this.navigateHostRoute(item.url);
-      }
-    }
+    if (item.url) this.navigateUiPage(item.url);
   }
 
   protected openDocumentation(): void {
@@ -1242,7 +1975,7 @@ export class AppComponent implements OnInit, OnDestroy {
    */
   /** Flow icon always selects the opening step, even if the debugger was foregrounded. */
   protected revealPopupFlowStep(stepPath: string): void {
-    if (!this.debuggerAllowed() || this.state.context.get(stepPath) === undefined) return;
+    if (!this.debuggerAllowed() || this.state.context.getNode(stepPath) === null) return;
     this.popupDebuggerForeground.set(false);
     this.revealPopupContext(stepPath);
   }
@@ -1257,15 +1990,14 @@ export class AppComponent implements OnInit, OnDestroy {
   );
   protected readonly pageFlowStepPath = computed(() => {
     const path = `${this.activePageLevelPath()}.flow`;
-    const flow = this.state.context.get(path);
-    return flow && typeof flow === 'object' ? path : null;
+    return this.state.context.getNode(path) !== null ? path : null;
   });
 
   protected revealPageContext(): void {
     this.revealSurfaceContext(this.activePageLevelPath(), false);
   }
   protected revealPageFlowStep(stepPath: string): void {
-    if (this.state.context.get(stepPath) !== undefined) this.revealSurfaceContext(stepPath, false);
+    if (this.state.context.getNode(stepPath) !== null) this.revealSurfaceContext(stepPath, false);
   }
 
   protected revealPopupContext(path: string): void {
@@ -1282,7 +2014,7 @@ export class AppComponent implements OnInit, OnDestroy {
       return;
     }
 
-    if (this.state.context.get(path) === undefined) return;
+    if (this.state.context.getNode(path) === null) return;
 
     const view = this.state.debuggerState.ctxView('ctx');
 
@@ -1319,7 +2051,9 @@ export class AppComponent implements OnInit, OnDestroy {
     const path = (event.detail as { path?: unknown } | null)?.path;
     if (
       typeof path !== 'string' ||
-      !/^ctx\.ui(?:\.level)+\.(?:state\.fields|data\.current)(?:\.|\[)/.test(path)
+      !/^ctx\.ui(?:\.level)+\.(?:(?:state\.fields|data\.current)(?:\.|\[)|data\.relatedCollections$)/.test(
+        path,
+      )
     )
       return;
     this.revealSurfaceContext(path, false);
@@ -1344,8 +2078,22 @@ export class AppComponent implements OnInit, OnDestroy {
   /** Only a confirmed session may enter an entity-backed List surface. */
   private readonly dirtyClose = new UiDirtyCloseCoordinator();
   private uiHistoryIndex = this.initializeUiHistory();
-  private undoingHistoryMove = false;
-  private acceptingHistoryMove = false;
+  private restoringHistoryMove: {
+    index: number;
+    revision: number;
+    offset: number;
+    resume: (offset: number) => void;
+  } | null = null;
+  private acceptingHistoryMove: {
+    index: number;
+    destination: string;
+    offset: number;
+    revision: number;
+    sessionGeneration: number;
+    authGeneration: number;
+    discardApproval?: UiDiscardApproval;
+    resume?: () => void;
+  } | null = null;
 
   private initializeUiHistory(): number {
     const current = window.history.state;
@@ -1369,50 +2117,246 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   private dirtyEntryPresentation() {
-    const level = dirtyEntryInUiChain(this.state.context);
     const language = this.state.currentLanguageId.toUpperCase() === 'EL' ? 'EL' : 'EN';
-    return level
-      ? entryDirtyClosePresentation(level, language)
-      : { ownerLabel: language === 'EL' ? 'Ρυθμίσεις' : 'Configuration' };
+    const page = this.nativeEntryRuntime();
+    const route = this.entryPageRoute();
+    const presentation = entryPageDirtyClosePresentation(
+      this.state.nativeRoot,
+      language,
+      page,
+      (record, notice) => {
+        if (
+          page === this.nativeEntryRuntime() &&
+          route?.recordId === 'new' &&
+          this.pagePath() === route.path
+        )
+          this.openSavedEntryPage(route.entityKey, record, notice);
+      },
+    ) ?? { ownerLabel: resolveMetadataText('@UIS.UiConfiguration', language) };
+    return {
+      ...presentation,
+      captureDiscardApproval: () => {
+        const entryApproval = captureEntryDiscardApproval(this.state.context);
+        const configuration = this.configurationHost();
+        const configurationApproval = configuration?.hasUnsavedChanges()
+          ? configuration.captureDiscardApproval()
+          : undefined;
+        return () =>
+          entryApproval() &&
+          (configurationApproval
+            ? configuration === this.configurationHost() && configurationApproval()
+            : this.configurationHost()?.hasUnsavedChanges() !== true);
+      },
+    };
   }
 
   /** Complete a follow-up Entry without rebuilding its still-mounted List ancestor. */
-  protected closeEntryPage(): void {
-    const entry = this.entryPageRoute();
-    if (!entry) return;
-    this.navigateUiPage(`/bo/${encodeURIComponent(entry.entityKey)}`, true);
+  protected navigateAccount(): void {
+    this.closeMenus();
+    if (this.sessionStatus() === 'interrupted') {
+      this.tryOpenReSignInPopup();
+      return;
+    }
+    if (this.signedIn() && this.accountIdentity()) this.navigateUiPage('/account');
   }
 
-  private approvedHostUnload = false;
-  /** Deliberate in-app host navigation has already passed the semantic dirty-close decision. */
+  protected openSavedEntryPage(
+    entityKey: string,
+    record: Readonly<Record<string, unknown>>,
+    notice?: string,
+    close = false,
+  ): void {
+    const page = this.nativeEntryRuntime();
+    const route = this.entryPageRoute();
+    if (
+      !this.signedIn() ||
+      !page?.isActive ||
+      route?.recordId !== 'new' ||
+      route.entityKey !== entityKey ||
+      uiInvocationEntityKey(page.level.control.invocation.entityName) !== entityKey ||
+      typeof record.id !== 'string' ||
+      entryRestoredCreate(page.level, true)?.record.id !== record.id
+    )
+      return;
+    const listPath = `/bo/${encodeURIComponent(entityKey)}`;
+    // The committed Create has already authorized this record. Close directly to
+    // its List; never mount an intermediate Entry that could obstruct the exit.
+    const path = close && !notice ? listPath : `${listPath}/${encodeURIComponent(record.id)}`;
+    this.navigateUiPage(path, true, false, true, notice);
+  }
+
+  protected closeEntryPage(committed = false): void {
+    const entry = this.entryPageRoute();
+    if (!entry) return;
+    this.navigateUiPage(
+      entry.path === '/account' ? '/' : `/bo/${encodeURIComponent(entry.entityKey)}`,
+      true,
+      false,
+      committed,
+    );
+  }
+
   private navigateHostRoute(url: string): void {
-    this.approvedHostUnload = true;
-    window.location.assign(url);
+    this.dirtyClose.requestHostNavigation(
+      url,
+      window.location,
+      () => this.entryHasUnsavedChanges(),
+      this.surfaces,
+      () => this.dirtyEntryPresentation(),
+    );
   }
 
   @HostListener('window:beforeunload', ['$event'])
   protected protectUnsavedEntryOnUnload(event: BeforeUnloadEvent): void {
-    if (this.approvedHostUnload || !this.entryHasUnsavedChanges()) return;
-    event.preventDefault();
-    event.returnValue = '';
+    this.dirtyClose.protectUnload(event, () => this.entryHasUnsavedChanges());
   }
 
-  private navigateUiPage(url: string, replace = false, approved = false): void {
+  private navigateUiPage(
+    url: string,
+    replace = false,
+    approved: boolean | UiDiscardApproval = false,
+    sessionChecked = false,
+    initialSaveNotice?: string,
+    historyMove?: {
+      index: number | null;
+      offset: number;
+      sourceIndex: number;
+      sessionGeneration: number;
+    },
+  ): void {
+    if (this.workspaceVerificationPending()) return;
+    const traversal = this.restoringHistoryMove ?? this.acceptingHistoryMove;
+    if (traversal) {
+      const generation = this.state.nativeRoot.sessionGeneration;
+      const authGeneration = this.authGeneration;
+      traversal.resume = () => {
+        if (
+          generation === this.state.nativeRoot.sessionGeneration &&
+          (!sessionChecked || authGeneration === this.authGeneration)
+        )
+          this.navigateUiPage(
+            url,
+            replace,
+            approved,
+            sessionChecked,
+            initialSaveNotice,
+            historyMove,
+          );
+      };
+      return;
+    }
+    if (
+      historyMove &&
+      (historyMove.sourceIndex !== this.uiHistoryIndex ||
+        historyMove.sessionGeneration !== this.state.nativeRoot.sessionGeneration)
+    )
+      return;
     const destination = new URL(url, window.location.origin);
-    if (!approved && destination.pathname !== this.pagePath() && this.entryHasUnsavedChanges()) {
+    if (
+      destination.origin !== window.location.origin ||
+      (historyMove === undefined && !resolveUiPageRoute(destination.pathname, this.state.company))
+    ) {
+      this.navigateHostRoute(destination.href);
+      return;
+    }
+    const exitApproved = typeof approved === 'function' ? approved() : approved;
+    if (
+      exitApproved &&
+      destination.pathname !== this.pagePath() &&
+      entrySaveBlocksClose(dirtyEntryInUiChain(this.state.context)?.state.entry)
+    )
+      return;
+    if (
+      !exitApproved &&
+      destination.pathname !== this.pagePath() &&
+      !(historyMove !== undefined && this.sessionStatus() === 'interrupted') &&
+      this.entryHasUnsavedChanges()
+    ) {
       this.dirtyClose.requestExit(
         () => this.entryHasUnsavedChanges(),
-        () => this.navigateUiPage(url, replace, true),
+        (_discarded, approval, committed) =>
+          this.navigateUiPage(
+            url,
+            replace,
+            approval ?? false,
+            committed === true,
+            initialSaveNotice,
+            historyMove,
+          ),
         this.surfaces,
         this.dirtyEntryPresentation(),
       );
       return;
     }
-    const target = new URL(url, window.location.origin);
+    const target = destination;
+    const protectedRoute = isUiProtectedPageRoute(
+      resolveUiPageRoute(target.pathname, this.state.company),
+    );
     if (
-      isUiProtectedPageRoute(resolveUiPageRoute(target.pathname, this.state.company)) &&
-      !this.signedIn()
+      !sessionChecked &&
+      protectedRoute &&
+      target.pathname === this.pagePath() &&
+      this.sessionStatus() === 'interrupted' &&
+      historyMove === undefined
     ) {
+      this.tryOpenReSignInPopup();
+      return;
+    }
+    if (
+      !sessionChecked &&
+      (protectedRoute || (historyMove !== undefined && this.sessionStatus() === 'interrupted')) &&
+      target.pathname !== this.pagePath() &&
+      this.currentIdentity() &&
+      (this.sessionStatus() === 'authenticated' || this.sessionStatus() === 'interrupted')
+    ) {
+      const originalPath = this.pagePath();
+      const revision = ++this.protectedNavigationRevision;
+      const sessionGeneration = this.state.nativeRoot.sessionGeneration;
+      const authGeneration = this.authGeneration;
+      const ownsNavigation = () =>
+        revision === this.protectedNavigationRevision &&
+        this.pagePath() === originalPath &&
+        this.state.nativeRoot.sessionGeneration === sessionGeneration;
+      void (async () => {
+        try {
+          if (this.sessionStatus() === 'authenticated') {
+            const owner = this.currentIdentity();
+            if (!owner) return;
+            const verification = await verifyUiProtectedNavigationSession(
+              this.browserAuth,
+              owner,
+              this.state.authenticationMethod,
+            );
+            // A stale verification must not suspend or interrupt a newer authenticated session.
+            if (
+              !ownsNavigation() ||
+              this.authGeneration !== authGeneration ||
+              this.sessionStatus() !== 'authenticated'
+            )
+              return;
+            if (verification.status === 'unverified') {
+              this.blockForTransportFailure(verification.error);
+              return;
+            }
+            if (verification.status === 'interrupted') this.interruptSession();
+          }
+          if (this.sessionStatus() === 'interrupted' && !(await this.awaitReSignIn())) return;
+          if (!ownsNavigation() || !this.signedIn()) return;
+          this.navigateUiPage(url, replace, approved, true, initialSaveNotice, historyMove);
+        } catch (error) {
+          if (ownsNavigation() && this.authGeneration === authGeneration)
+            this.authNotice.set(this.sessionFailureNotice(error));
+        }
+      })();
+      return;
+    }
+    if (
+      historyMove !== undefined &&
+      this.sessionStatus() !== 'authenticated' &&
+      this.sessionStatus() !== 'anonymous'
+    )
+      return;
+    if (protectedRoute && !this.signedIn()) {
       this.pendingProtectedPage = target.pathname + target.search + target.hash;
       if (this.pagePath() !== '/') this.navigateUiPage('/', true);
       if (this.sessionStatus() === 'anonymous') this.requestProtectedSignIn();
@@ -1421,10 +2365,28 @@ export class AppComponent implements OnInit, OnDestroy {
 
     // A route transition closes only popup descendants first. The page-branch
     // owns child Entry and retained List disposal in canonical child-first order.
-    if (target.pathname !== this.pagePath()) this.surfaces.closeDescendants('ctx.ui.level');
+    // Native descendants close by exact parent identity in NgNativePageOwner.
+    // Path-based legacy descendant traversal is forbidden on the new root.
+    if (historyMove && typeof historyMove.index === 'number' && historyMove.offset) {
+      this.acceptingHistoryMove = {
+        index: historyMove.index,
+        offset: historyMove.offset,
+        destination: target.pathname + target.search + target.hash,
+        revision: ++this.protectedNavigationRevision,
+        sessionGeneration: this.state.nativeRoot.sessionGeneration,
+        authGeneration: this.authGeneration,
+        discardApproval: typeof approved === 'function' ? approved : undefined,
+      };
+      window.history.go(historyMove.offset);
+      return;
+    }
+    ++this.protectedNavigationRevision;
+    this.restoringHistoryMove = null;
+    this.acceptingHistoryMove = null;
     this.reconcileListEntryNavigation(target.pathname);
     this.commitUiHistory(target.pathname + target.search + target.hash, replace);
     this.pagePath.set(target.pathname);
+    this.syncNativePage(initialSaveNotice);
     this.closeMenus();
     this.applyPageTitle();
   }
@@ -1432,6 +2394,9 @@ export class AppComponent implements OnInit, OnDestroy {
   private requestProtectedSignIn(): void {
     if (
       !this.pendingProtectedPage ||
+      !this.nativePageReady ||
+      !this.surfaces.isNativeOwner(this.state.nativeRoot) ||
+      this.nativePages.activeSurface?.isActive !== true ||
       this.protectedSignInInFlight ||
       this.sessionStatus() !== 'anonymous' ||
       this.systemOutage() ||
@@ -1494,13 +2459,12 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   private applyPageTitle(): void {
-    const route = resolveUiPageRoute(
-      this.pagePath(),
-      this.state.company,
-      this.state.currentLanguageId.toUpperCase() as 'EN' | 'EL',
-    );
-
-    document.title = `${route ? uiPageTitle(route) : 'Page not found'} · ManatOS NG1`;
+    const outage = this.systemOutage();
+    const route = outage ? null : this.pageRoute();
+    const title = outage
+      ? this.multilingual().SystemUnavailableTitle
+      : `${route ? uiPageTitle(route) : 'Page not found'} · ManatOS NG1`;
+    if (document.title !== title) document.title = title;
   }
 
   private applyTheme(theme: UiTheme): void {

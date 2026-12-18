@@ -3,56 +3,155 @@
   class="manatos-entry-related"
   [attr.data-entry-layout-id]="item().layoutId"
   [attr.data-entry-related]="item().reference"
-  [style.grid-column]="'span ' + item().span"
+  [style.--manatos-entry-span]="item().span"
 >
   @if (collection(); as definition) {
   <header class="manatos-entry-related-header">
     @if (definition.icon) { <i [class]="'bi bi-' + definition.icon" aria-hidden="true"></i> }
     <strong>{{ title() }}</strong>
-    <div class="manatos-entry-related-views">
+    @if (definition.multiView) {
+    <div #modeSelector hidden></div>
+    }
+    <div class="manatos-entry-related-tools">
       <button
-        class="manatos-list-btn"
+        class="manatos-list-btn manatos-entry-related-refresh"
         type="button"
-        (click)="viewsOpen.set(!viewsOpen())"
-        [attr.aria-expanded]="viewsOpen()"
-        [attr.aria-label]="entry.language() === 'EL' ? 'Προβολή' : 'View'"
+        [disabled]="!resource() || resource()?.loading"
+        (click)="entry.refreshRelated(item().reference)"
+        [attr.title]="uiText('EntryRefreshRelatedEntries', language())"
+        [attr.aria-label]="uiText('EntryRefreshRelatedEntries', language())"
       >
-        <i class="bi bi-grid" aria-hidden="true"></i>{{entry.language() === 'EL' ? 'Προβολή' :
-        'View'}} ({{ view()?.label }})
+        <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>
       </button>
-      @if (viewsOpen()) {
-      <div class="manatos-entry-related-view-menu" role="group">
-        @for (candidate of views(); track candidate.key) {
+      @if (!definition.multiView) {
+      <div class="manatos-entry-related-views" [hidden]="hideEmptyViews()">
         <button
+          [hidden]="hideEmptyViews()"
+          [attr.title]="uiText('EntryView', language())"
+          #viewsAnchor
+          class="manatos-list-btn"
           type="button"
-          [attr.aria-pressed]="candidate.key === view()?.key"
-          (click)="entry.selectRelatedView(item().reference, candidate.key); viewsOpen.set(false)"
+          [disabled]="!resource() || resource()?.loading"
+          (click)="viewsOpen.set(!viewsOpen())"
+          [attr.aria-expanded]="viewsOpen() && !resource()?.loading && !hideEmptyViews()"
+          [attr.aria-label]="uiText('EntryView', language())"
         >
-          {{candidate.label}}
+          <i class="bi bi-grid" aria-hidden="true"></i>
         </button>
+        @if (viewsOpen() && !resource()?.loading && !hideEmptyViews()) {
+        <div
+          class="manatos-entry-related-view-menu manatos-uis-view-menu"
+          role="menu"
+          [manatosTransientMenu]="viewsAnchor"
+          [onTransientDismiss]="dismissViews"
+        >
+          @for (candidate of views(); track candidate.key) {
+          <button
+            type="button"
+            [disabled]="resource()?.loading === true"
+            class="manatos-uis-view-option"
+            role="menuitemradio"
+            [attr.aria-checked]="candidate.key === view().key"
+            (click)="selectView(candidate.key)"
+          >
+            <i class="bi bi-check-lg manatos-uis-view-check" aria-hidden="true"></i>
+            <span>{{ candidate.label }}</span>
+          </button>
+          }
+        </div>
         }
       </div>
+      } @if (inspectAllowed()) {
+      <button
+        type="button"
+        class="manatos-list-btn"
+        data-entry-related-inspect
+        (click)="inspectRelated()"
+        [attr.title]="inspectLabel()"
+        [attr.aria-label]="inspectLabel()"
+      >
+        <i class="bi bi-bug" aria-hidden="true"></i>
+      </button>
       }
     </div>
   </header>
-  @if (resource()?.loading) {
-  <p role="status">{{entry.language() === 'EL' ? 'Φόρτωση…' : 'Loading…'}}</p>
-  } @else if (resource()?.error) {
+  @if ((!resource() || resource()?.error) && !resource()?.rows?.length) { @if (resource()?.error) {
   <p role="alert">{{resource()?.error}}</p>
-  } @else if (view() && list().rows.length > 0) {
+  @if (resource()?.retryable !== false) {
+  <button
+    type="button"
+    class="manatos-list-btn"
+    [disabled]="resource()?.loading === true"
+    (click)="entry.retryRelated(item().reference)"
+  >
+    {{ uiText('EntryRetry', language()) }}
+  </button>
+  } } @else {
+  <p role="status">{{uiText('EntryLoading', language())}}</p>
+  } } @else { @if (resource()?.error) {
+  <p role="alert">{{resource()?.error}}</p>
+  @if (resource()?.retryable !== false) {
+  <button
+    type="button"
+    class="manatos-list-btn"
+    [disabled]="resource()?.loading === true"
+    (click)="entry.retryRelated(item().reference)"
+  >
+    {{ uiText('EntryRetry', language()) }}
+  </button>
+  } } @else if (resource()?.loading) {
+  <p role="status">
+    {{uiText(resource()?.rows?.length ? 'EntryRefreshing' : 'EntryLoading', language())}}
+  </p>
+  } @if (definition.multiView) { @if (resource(); as multiResource) {
+  <manatos-multi-view-expandable-list
+    [collection]="definition"
+    [rows]="multiResource.rows"
+    [ownerKey]="multiViewOwner()"
+    [language]="language()"
+    [references]="references()"
+    [runtime]="entry.runtimeCatalogue()"
+    [loading]="multiResource.loading"
+    [parentLoading]="entry.level()?.state?.entry?.loading === true"
+    [complete]="multiResource.complete"
+    [selectorHost]="modeSelector()?.nativeElement"
+    (rowOpen)="open($event)"
+  />
+  } } @else if (view()) {
+  <ng-template #expandableRow let-row let-index="index" let-columns="columns">
+    @if (definition.nestedRows; as nested) {
+    <manatos-expandable-list-row
+      [row]="row"
+      [index]="index"
+      [columns]="columns"
+      [definition]="nested"
+      [entityKey]="entityKey()"
+      [language]="language()"
+      [references]="references()"
+      [runtime]="entry.runtimeCatalogue()"
+      [loading]="resource()?.loading === true"
+      (rowOpen)="open($event)"
+    />
+    }
+  </ng-template>
   <manatos-list
+    [embeddedRowTemplate]="definition.nestedRows ? expandableRow : null"
     [embeddedRows]="list().rows"
+    [embeddedEmptyText]="emptyMessage()"
     [embeddedColumns]="list().columns"
     [embeddedEntityKey]="entityKey()"
-    [embeddedLanguage]="entry.language()"
+    [embeddedLanguage]="language()"
     [embeddedLayout]="view()!.layout"
     [embeddedReferences]="references()"
-    [embeddedViewAction]="true"
+    [embeddedViewAction]="definition.rowViewVisible !== false"
+    [embeddedLoading]="resource()?.loading === true"
+    [embeddedParentLoading]="entry.level()?.state?.entry?.loading === true"
+    [embeddedPaging]="paging()"
+    [embeddedSortField]="resource()?.sortField ?? null"
+    [embeddedSortDirection]="resource()?.sortDirection ?? null"
+    (embeddedPageAction)="setPage($event.action, $event.value)"
+    (embeddedSort)="setPage('sort', $event)"
     (embeddedRowOpen)="open($event)"
   />
-  } @else {
-  <p class="manatos-entry-related-empty">
-    {{entry.language() === 'EL' ? 'Δεν υπάρχουν σχετικές εγγραφές.' : 'No related entries.'}}
-  </p>
-  } }
+  } } }
 </div>

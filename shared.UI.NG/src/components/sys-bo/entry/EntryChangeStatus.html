@@ -6,14 +6,9 @@
     class="manatos-entry-change-indicator"
     [disabled]="!dirty()"
     (click)="reviewRequested.emit()"
-    [attr.aria-label]="text()"
+    [attr.aria-label]="status().label"
   >
-    <i
-      class="bi"
-      [class.bi-pencil-square]="dirty()"
-      [class.bi-check-circle]="!dirty()"
-      aria-hidden="true"
-    ></i>
-    {{ text() }}
+    <i [class]="'bi ' + status().icon" aria-hidden="true"></i>
+    {{ status().label }}
   </button>
 </div>

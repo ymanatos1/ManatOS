@@ -1,4 +1,5 @@
 import { createUiFieldBehavior } from '../fields/registry.js';
+import type { UiRuntimeCatalogue } from '../../runtime/ctx2-ui-root.js';
 import type { UiFieldOption } from '../fields/field-types.js';
 import {
   allSysBOMetadata,
@@ -7,13 +8,25 @@ import {
   resolveSysBOUIListView,
   type MetadataLanguage,
   type SysBOUIMetadata,
-} from '@manatos/shared';
+  type SysBOUIListNoticeMetadata,
+} from '@manatos/shared/modern';
+
+/** One localized count caption for every List surface. */
+export function uiListCountLabel(count: number, language: MetadataLanguage): string {
+  return resolveMetadataText(count === 1 ? '@CM.EntryCountOne' : '@CM.EntryCountMany', language);
+}
 
 export interface UiListColumn {
   readonly field: string;
   readonly caption: string;
   readonly sortable?: boolean;
   readonly filterable?: boolean;
+  readonly representation?: 'badge';
+  readonly nullBadge?: Readonly<{ label: string; title: string }>;
+  /** Optional presentation-only width role; does not affect canonical field semantics. */
+  readonly sizing?: 'action' | 'compact';
+  readonly toneExpression?: string;
+  readonly icon?: string;
 }
 
 interface FieldSpec {
@@ -41,19 +54,39 @@ export function uiListResolvedColumns(
   entityKey: string,
   view = 'main',
   language: MetadataLanguage = 'EN',
+  runtime?: UiRuntimeCatalogue,
 ): UiListColumn[] {
-  const entity = (allSysBOMetadata as unknown as Readonly<Record<string, EntitySpec>>)[entityKey];
-  const ui = (allSysBOUIMetadata as unknown as Readonly<Record<string, UiEntitySpec>>)[entityKey];
+  const entity = (
+    runtime
+      ? runtime.entityMetadata(entityKey)
+      : (allSysBOMetadata as unknown as Readonly<Record<string, EntitySpec>>)[entityKey]
+  ) as EntitySpec | null;
+  const ui = runtime
+    ? runtime.entityUIMetadata(entityKey)
+    : (allSysBOUIMetadata as unknown as Readonly<Record<string, UiEntitySpec>>)[entityKey];
   if (!entity || !ui) return [];
-  const viewMetadata = resolveSysBOUIListView(ui as unknown as SysBOUIMetadata, view).metadata;
+  const uiMetadata = ui as unknown as SysBOUIMetadata;
+  const viewMetadata = resolveSysBOUIListView(uiMetadata, view).metadata;
   return viewMetadata.visibleFields
     .filter((field) => !!entity.fieldDefinition[field])
-    .map((field) => ({
-      field,
-      caption: resolveMetadataText(entity.fieldDefinition[field]!.label, language),
-      sortable: viewMetadata.sortableFields.includes(field),
-      filterable: viewMetadata.filterFields.includes(field),
-    }));
+    .map((field) => {
+      const presentation = uiMetadata.record?.fieldOverrides?.[field]?.presentation;
+      const tone = presentation?.tone;
+      const icon = presentation?.icon;
+      return {
+        field,
+        caption: resolveMetadataText(entity.fieldDefinition[field]!.label, language),
+        sortable: viewMetadata.sortableFields.includes(field),
+        filterable: viewMetadata.filterFields.includes(field),
+        ...(entity.fieldDefinition[field]!.type === 'string' && tone
+          ? { representation: 'badge' as const }
+          : {}),
+        ...(typeof tone === 'object' && tone && 'expression' in tone
+          ? { toneExpression: tone.expression }
+          : {}),
+        ...(typeof icon === 'string' ? { icon } : {}),
+      };
+    });
 }
 
 /** Canonical, metadata-driven filters shared by Page and Popup presentations. */
@@ -67,9 +100,16 @@ export function uiListFilterFields(
   entityKey: string,
   language: MetadataLanguage = 'EN',
   view = 'main',
+  runtime?: UiRuntimeCatalogue,
 ): UiListFilterField[] {
-  const entity = (allSysBOMetadata as unknown as Readonly<Record<string, EntitySpec>>)[entityKey];
-  const ui = (allSysBOUIMetadata as unknown as Readonly<Record<string, UiEntitySpec>>)[entityKey];
+  const entity = (
+    runtime
+      ? runtime.entityMetadata(entityKey)
+      : (allSysBOMetadata as unknown as Readonly<Record<string, EntitySpec>>)[entityKey]
+  ) as EntitySpec | null;
+  const ui = runtime
+    ? runtime.entityUIMetadata(entityKey)
+    : (allSysBOUIMetadata as unknown as Readonly<Record<string, UiEntitySpec>>)[entityKey];
   if (!entity || !ui) return [];
   const viewMetadata = resolveSysBOUIListView(ui as unknown as SysBOUIMetadata, view).metadata;
   return viewMetadata.filterFields
@@ -77,7 +117,7 @@ export function uiListFilterFields(
     .map((field) => {
       const spec = entity.fieldDefinition[field]!;
       // Preserve every declared option capability (including icons), not only native select labels.
-      const options = createUiFieldBehavior(entityKey, field).filterOptions(language);
+      const options = createUiFieldBehavior(entityKey, field, runtime).filterOptions(language);
       return {
         field,
         caption: resolveMetadataText(spec.label, language),
@@ -88,22 +128,55 @@ export function uiListFilterFields(
 }
 
 /** Present all resolved fields: no demonstration column limit. */
-export function uiListColumns(entityKey: string, language: MetadataLanguage, view = 'main') {
-  return uiListResolvedColumns(entityKey, view, language);
+export function uiListColumns(
+  entityKey: string,
+  language: MetadataLanguage,
+  view = 'main',
+  runtime?: UiRuntimeCatalogue,
+) {
+  return uiListResolvedColumns(entityKey, view, language, runtime);
 }
 
 export function uiListAvailableViews(
   entityKey: string,
   language: MetadataLanguage,
+  runtime?: UiRuntimeCatalogue,
 ): Array<{ key: string; label: string }> {
-  const ui = (allSysBOUIMetadata as unknown as Readonly<Record<string, UiEntitySpec>>)[entityKey];
+  const ui = runtime
+    ? runtime.entityUIMetadata(entityKey)
+    : (allSysBOUIMetadata as unknown as Readonly<Record<string, UiEntitySpec>>)[entityKey];
   return Object.entries(ui?.list.views ?? {}).map(([key, view]) => ({
     key,
     label: resolveMetadataText(view.label, language),
   }));
 }
 
-export function uiListEntityLabel(entityKey: string, language: MetadataLanguage): string {
-  const entity = (allSysBOMetadata as unknown as Readonly<Record<string, EntitySpec>>)[entityKey];
+export function uiListEntityLabel(
+  entityKey: string,
+  language: MetadataLanguage,
+  runtime?: UiRuntimeCatalogue,
+): string {
+  const entity = (
+    runtime
+      ? runtime.entityMetadata(entityKey)
+      : (allSysBOMetadata as unknown as Readonly<Record<string, EntitySpec>>)[entityKey]
+  ) as EntitySpec | null;
   return entity ? resolveMetadataText(entity.pluralLabel ?? entity.label, language) : entityKey;
+}
+
+/** Pure List helper projection from the effective, supplied entity UI metadata. */
+export function uiListNotice(
+  metadata: Readonly<SysBOUIMetadata> | null | undefined,
+  view: string,
+  language: MetadataLanguage,
+): Readonly<SysBOUIListNoticeMetadata> | null {
+  if (!metadata) return null;
+  const notice = resolveSysBOUIListView(metadata, view).metadata.notice;
+  return notice
+    ? {
+        ...notice,
+        title: notice.title ? resolveMetadataText(notice.title, language) : undefined,
+        text: resolveMetadataText(notice.text, language),
+      }
+    : null;
 }

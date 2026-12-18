@@ -7,7 +7,7 @@ A shared dictionary reference has the form `@GROUP.key`, where `GROUP` is exactl
 ```ts
 // Examples of source declarations (the keys are from real metadata usage).
 name: '@PL.Panoptes.Name'
-label: '@SS.platforms.panoptes.surveillance.label.Surveillance'
+label: '@SS.platforms.panoptes.label.Surveillance'
 ```
 
 There is also a small literal form: `{ EN: 'English label', EL: 'Ελληνική ετικέτα' }`. Both are presentation descriptions; neither belongs in a persisted business field merely to supply its label.

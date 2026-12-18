@@ -46,6 +46,7 @@ export * from './components/documentation/DocumentationPopupManager';
 export * from './runtime/modal-host';
 export * from './runtime/surfaces/uiSurfaceManager';
 export * from './runtime/surfaces/SurfacesHost';
+export { UiTransientMenuCoordinator } from './runtime/surfaces/TransientMenu';
 
 export * from './components/sys-bo/list/ListPageHost';
 export * from './components/sys-bo/list/List';
@@ -57,10 +58,15 @@ export * from './components/sys-bo/list/header/ListAdd';
 export * from './components/sys-bo/list/columns/ListColumnsRow';
 export * from './components/sys-bo/list/columns/ListColumnHeader';
 export * from './components/sys-bo/list/ListRow';
+export * from './components/sys-bo/list/ExpandableListRow';
+export * from './components/sys-bo/list/MultiViewExpandableList';
 export * from './components/sys-bo/list/ListCell';
+export * from './components/common/RichTooltip';
 export * from './components/sys-bo/list/pagination/ListPagination';
 export * from './components/sys-bo/entry/EntryPageHost';
 export * from './components/sys-bo/entry/EntryUIViewSelector';
 
 export * from './components/administration/ConfigurationPageHost';
 export * from './components/administration/StoragePageHost';
+
+export * from './runtime/ng-debugger-context';

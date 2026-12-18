@@ -38,10 +38,13 @@ export type SysBOFieldType =
  */
 export interface SysBOEnumItemMetadata {
   /** Stored enum value submitted to the domain/API. */
-  value: string;
+  value: string | number;
 
   /** Optional human-readable caption; value is the fallback. */
   label?: string | MultilingualLiteral;
+
+  /** Optional collective caption; the singular label is the fallback. */
+  pluralLabel?: string | MultilingualLiteral;
 
   /** Optional semantic icon key consumed by capable UI renderers. */
   icon?: string;
@@ -70,10 +73,7 @@ export interface SysBOFieldCalculationMetadata {
    */
   expression: string;
 
-  /**
-   * Materialize the calculated value into persisted entity data. The API
-   * recalculates these values before commit, including background/API writes.
-   */
+  /** Materialize the calculated value into persisted entity data. */
   persisted?: boolean;
 }
 
@@ -88,6 +88,9 @@ export interface SysBOFieldMetadata {
 
   required?: boolean;
   nullable?: boolean;
+
+  /** Stable child identity for a structured ordered CTX2 Entry collection. */
+  collectionKey?: string;
 
   generated?: boolean;
   readOnly?: boolean;
@@ -132,6 +135,9 @@ export interface SysBOFieldMetadata {
    */
   optionItems?: readonly SysBOEnumItemMetadata[];
 
+  /** Date Field value format (storage representation is independent). Default: yyyy-mm-dd. */
+  dateFormat?: 'yyyy-mm-dd';
+
   /** Calendar duration units exposed by a duration field. Defaults to all units. */
   durationUnits?: readonly ('years' | 'months' | 'days')[];
 
@@ -142,7 +148,8 @@ export interface SysBOFieldMetadata {
    * Optional canonical normalization formula for an editable field. The UI and
    * API evaluate this through the normal expression engine; field components
    * never name or implement the normalizer themselves. `value` is the current
-   * candidate field value in the normalization scope.
+   * candidate field value in the normalization scope, with surrounding text
+   * whitespace removed before evaluation (except sensitive inputs).
    */
   normalize?: Readonly<{ expression: string }>;
 
@@ -160,6 +167,12 @@ export type ManatOSRelationshipSelectionMetadata = Readonly<{
    * than duplicating concrete enum values in UI code.
    */
   filterEnumItemTrait?: Readonly<{ field: string; trait: string }>;
+  /** Optional constraint on candidate type from the source record's Enum member trait. */
+  targetTypesFromSourceEnum?: Readonly<{
+    sourceField: string;
+    targetField: string;
+    trait: string;
+  }>;
 
   /**
    * When true, the current source record is projected as unavailable when the
@@ -215,6 +228,26 @@ export interface ManatOSRelationshipDeletePolicy {
   confirmation?: ManatOSRelationshipConfirmationPolicy;
 }
 
+/** Opt-in write policy on the actual relationship owner. Related Lists without
+ * this declaration remain informational, irrespective of their UI presentation. */
+export type ManatOSCollectionWritePolicy = Readonly<
+  | { kind: 'children'; remove: 'unlink' | 'delete'; allowAttach?: boolean }
+  | {
+      kind: 'junction';
+      targetRelationship: string;
+      linkKeyField: string;
+      /** Owner-scoped operations are restricted to internal supporting records. */
+      authority?: 'owner';
+      resolveOrCreate?: Readonly<{
+        inputFields: readonly string[];
+        keyField: string;
+        matchField?: string;
+        /** Without an expression, identity is the folded, whitespace-normalized text tuple. */
+        keyExpression?: string;
+      }>;
+    }
+>;
+
 export interface ManatOSRelationshipMetadata {
   /** Additional subsystem dependencies beyond the declaring object's own subsystem. */
   requiredSubsystems?: readonly string[];
@@ -247,6 +280,7 @@ export interface ManatOSRelationshipMetadata {
   /** Keyed policy collection leaves room for future relationship policies. */
   policies?: Readonly<{
     delete?: ManatOSRelationshipDeletePolicy;
+    collectionWrite?: ManatOSCollectionWritePolicy;
   }>;
 }
 
@@ -343,6 +377,9 @@ export type SysBOExposure = 'standard' | 'internal';
 
 /** Canonical metadata for a systemic first-class entity exposed through generic SysBO CRUD. */
 export interface SysBOMetadata<T> extends ManatOSObjectMetadata<T> {
+  /** Trusted domain operations selectable by an independent Record Save. */
+  recordSavingOperations?: Readonly<Record<string, Readonly<{ roles: readonly string[] }>>>;
+
   /** Omitted means `standard`, preserving all existing entity behavior. */
   exposure?: SysBOExposure;
 }

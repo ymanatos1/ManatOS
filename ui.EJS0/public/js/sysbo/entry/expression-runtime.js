@@ -256,6 +256,19 @@ window.ManatOS.createEntryExpressionRuntime = ({
       const [first = '', ...rest] = Array.from(text);
       return `${first.toUpperCase()}${rest.join('')}`;
     },
+    // Explicit frozen-EJS0 compatibility exception: mirror only the canonical
+    // pure Concatenate binding. No new registry or evaluator capability policy.
+    Concatenate(args) {
+      const [values, separator] = args;
+      if (
+        !Array.isArray(values) ||
+        values.some((value) => value != null && typeof value !== 'string')
+      )
+        throw new Error('Concatenate values must be an array of nullable strings.');
+      return values
+        .filter((value) => typeof value === 'string' && value.length > 0)
+        .join(separator);
+    },
     EmailAddress(args) {
       const normalized = String(args[0] ?? '')
         .trim()
@@ -426,7 +439,11 @@ window.ManatOS.createEntryExpressionRuntime = ({
           : evaluateNode(node.whenFalse, evaluationScopePath, invocation);
       case 'function': {
         const args = (node.arguments || []).map((argument) =>
-          evaluateNode(argument, evaluationScopePath, invocation),
+          node.functionName === 'Concatenate' && argument?.kind === 'array'
+            ? (argument.items || []).map((item) =>
+                evaluateNode(item, evaluationScopePath, invocation),
+              )
+            : evaluateNode(argument, evaluationScopePath, invocation),
         );
         return executeBrowserFunction(node, args);
       }
@@ -533,8 +550,17 @@ window.ManatOS.createEntryExpressionRuntime = ({
       }
       case 'function': {
         const args = [];
-        for (const argument of node.arguments || [])
-          args.push(await evaluateOwnedNode(argument, ownedScopePath, evaluationPass));
+        for (const argument of node.arguments || []) {
+          // Canonical Concatenate uses one array-literal argument. Restrict
+          // this compatibility exception to that function; do not extend
+          // frozen EJS0's general expression semantics.
+          if (node.functionName === 'Concatenate' && argument?.kind === 'array') {
+            const values = [];
+            for (const item of argument.items || [])
+              values.push(await evaluateOwnedNode(item, ownedScopePath, evaluationPass));
+            args.push(values);
+          } else args.push(await evaluateOwnedNode(argument, ownedScopePath, evaluationPass));
+        }
         const localCapabilities = new Set(['pure', 'clock', 'ctx']);
         if (node.capability === 'entityResolver') {
           const cacheKey = `${node.functionName}:${JSON.stringify(args)}`;

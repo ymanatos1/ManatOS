@@ -15,7 +15,8 @@ import {
   output,
   viewChild,
 } from '@angular/core';
-import type { MetadataLanguage } from '@manatos/shared';
+import type { MetadataLanguage } from '@manatos/shared/modern';
+import type { Ctx2UiRoot } from '@manatos/shared-ui';
 import type {
   UiPageTemplateContext,
   UiPopupPresentation,
@@ -24,6 +25,7 @@ import type {
 import { AuthPopupContent } from '../../auth/AuthPopupContent';
 import { PopupContext } from '../../surfaces/PopupContext';
 import { MessagePopupContent } from './MessagePopupContent';
+import { ReadonlyObjectContent } from './ReadonlyObjectContent';
 
 /** Native-sensitive state stays inside the concrete body, never in CTX. */
 export interface PopupCredentialsCapability {
@@ -39,7 +41,7 @@ export interface PopupCredentialsCapability {
   } | null;
 }
 type BodyKind = NonNullable<UiPopupPresentation['content']>;
-type BodyInput = 'popup' | 'tab' | 'language' | 'contentContext' | 'featureContext';
+type BodyInput = 'popup' | 'tab' | 'language' | 'contentContext' | 'featureContext' | 'nativeRoot';
 interface BodyRegistration {
   readonly component: Type<unknown>;
   readonly inputs: readonly BodyInput[];
@@ -96,6 +98,10 @@ export const popupBodyRegistry = new AngularPopupBodyRegistry()
       );
     },
   })
+  .register('readonly-object', {
+    component: ReadonlyObjectContent,
+    inputs: ['popup', 'language', 'nativeRoot'],
+  })
   .register('message', {
     component: MessagePopupContent,
     inputs: ['popup', 'contentContext'],
@@ -111,6 +117,7 @@ export const popupBodyRegistry = new AngularPopupBodyRegistry()
 export class PopupBodyOutlet {
   readonly kind = input.required<BodyKind>();
   readonly popup = input.required<PopupContext>();
+  readonly nativeRoot = input<Ctx2UiRoot | null>(null);
   readonly tab = input.required<UiPopupTabDefinition>();
   readonly language = input.required<MetadataLanguage>();
   readonly contentContext = input.required<UiPageTemplateContext>();
@@ -130,6 +137,7 @@ export class PopupBodyOutlet {
       const kind = this.kind();
       const values = {
         popup: this.popup(),
+        nativeRoot: this.nativeRoot(),
         tab: this.tab(),
         language: this.language(),
         contentContext: this.contentContext(),

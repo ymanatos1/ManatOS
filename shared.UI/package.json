@@ -13,18 +13,28 @@
     "./node": {
       "types": "./dist/node/index.d.ts",
       "import": "./dist/node/index.js"
+    },
+    "./legacy-oracle": {
+      "types": "./dist/legacy-oracle.d.ts",
+      "import": "./dist/legacy-oracle.js"
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && node scripts/copy-page-resources.mjs",
+    "build": "tsc -p tsconfig.json && node scripts/copy-page-resources.mjs && npm run build:rich-text",
+    "predev": "npm run build:rich-text",
     "dev": "tsc -p tsconfig.json --watch --preserveWatchOutput",
-    "test": "vitest run"
+    "test": "node --test test/test-import-boundaries.contract.mjs && node scripts/check-test-imports.mjs && vitest run && npm run test:ctx2-inspection && npm run test:ctx2-ui-root",
+    "test:ctx2-inspection": "npm run build && node --test test/debugger/ctx2-inspection.contract.mjs test/debugger/ctx2-cli-viewer.contract.mjs",
+    "test:ctx2-ui-root": "npm run build && node --test test/runtime/ctx2-native-admin-field-policy.contract.mjs test/runtime/ctx2-ui-root.contract.mjs test/runtime/ctx2-w1-r1-r2-integration.contract.mjs test/runtime/ctx2-ui-surface.contract.mjs test/runtime/ctx2-ui-embedded-reactivity.contract.mjs test/runtime/ctx2-ui-list.contract.mjs test/runtime/ctx2-ui-entry-records.contract.mjs test/runtime/ctx2-ui-entry-edit.contract.mjs test/runtime/ctx2-ui-entry-page.contract.mjs test/runtime/ctx2-ui-entry-business.contract.mjs test/runtime/ctx2-version-legacy-entry-save.contract.mjs test/runtime/ctx2-date-canonical.contract.mjs test/runtime/ctx2-duration-canonical-field.contract.mjs test/runtime/ctx2-canonical-field-tools.contract.mjs test/runtime/ctx2-canonical-license-view.contract.mjs test/runtime/ctx2-ui-entry-calculations.contract.mjs test/runtime/ctx2-ui-entry-native-edit.contract.mjs test/runtime/ctx2-behavior-preservation-normalized-edit.contract.mjs test/runtime/ctx2-behavior-preservation-principal-edit.contract.mjs test/runtime/ctx2-principal-concatenate-no-cycle.contract.mjs test/runtime/ctx2-entry-generic-calculations.contract.mjs test/runtime/ctx2-synthetic-entry-cascade.contract.mjs test/runtime/ctx2-behavior-preservation-ejs0-license.contract.mjs test/runtime/ctx2-ui-entry-native-create.contract.mjs test/runtime/ctx2-ui-entry-native-view.contract.mjs test/runtime/ctx2-ui-entry-native-save.contract.mjs test/runtime/ctx2-step15g2b2b-entry-calculated-save.contract.mjs test/runtime/ctx2-ui-entry-default-views.contract.mjs test/runtime/ctx2-ui-entry-all-views.contract.mjs test/runtime/ctx2-ui-flow.contract.mjs test/runtime/ctx2-step15g0-runtime-parity.contract.mjs test/runtime/ctx2-step15g1-app-owner.contract.mjs test/runtime/ctx2-step15g1-entry-presentation.contract.mjs test/runtime/ctx2-step15g1-dirty.contract.mjs test/runtime/ctx2-step15g1-shell-parity.contract.mjs test/runtime/ctx2-step15g2-list-render.contract.mjs test/runtime/ctx2-step15g2b-popup-business.contract.mjs test/runtime/ctx2-step15g2d2b-entry-registered.contract.mjs test/runtime/ctx2-step15g2d2b-entry-field-dispatch.contract.mjs test/runtime/ctx2-step15g2d2b3-entry-presentation-expressions.contract.mjs test/runtime/ctx2-step15g2d2b6-entry-reference.contract.mjs test/runtime/ctx2-phase4-extracted-content.contract.mjs test/runtime/ctx2-round6-explicit-boundaries.contract.mjs test/runtime/panoptes-entities-metadata.contract.mjs test/runtime/panoptes-entry-policy.contract.mjs test/runtime/ctx2-ui-entry-related-saving.contract.mjs test/auth/provider-credential-saving.contract.mjs test/runtime/transport-failure.contract.mjs test/runtime/bootstrap-connectivity.contract.mjs",
+    "build:rich-text": "esbuild src/browser/rich-text-runtime.js src/browser/rich-text-crepe-entry.js --bundle --format=esm --platform=browser --target=es2022 --outdir=dist/browser/rich-text --loader:.woff=file --loader:.woff2=file --loader:.ttf=file --asset-names=fonts/[name]-[hash] --define:__VUE_OPTIONS_API__=true --define:__VUE_PROD_DEVTOOLS__=false --define:__VUE_PROD_HYDRATION_MISMATCH_DETAILS__=false"
   },
   "devDependencies": {
     "vitest": "^3.2.4",
-    "@types/node": "^24.0.0"
+    "@types/node": "^24.0.0",
+    "esbuild": "^0.28.2"
   },
   "dependencies": {
-    "@manatos/shared": "0.1.0"
+    "@manatos/shared": "0.1.0",
+    "@milkdown/crepe": "7.22.1"
   }
 }

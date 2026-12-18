@@ -1,3 +1,4 @@
+import { legacyProjectCtxNodeProperties } from '../../src/debugger/legacy-ctx-properties.js';
 import { describe, expect, it } from 'vitest';
 import {
   appendContextPathMember,
@@ -18,6 +19,8 @@ import type { UiPopupCredentialsDefinition } from '../../src/popups/popup-defini
 import { UNSAVED_CHANGES_POPUP } from '../../src/popups/unsaved-changes-definition.js';
 import { UiPopupRuntime } from '../../src/popups/popup-runtime.js';
 import { UiEntryPageRuntime } from '../../src/components/entry/EntryRuntime.js';
+import { uiEntryTabLayoutName } from '../../src/components/entry/EntryMetadata.js';
+import { projectCtxChildren } from '../../src/debugger/ctx-inspection.js';
 import { UiListPageRuntime } from '../../src/components/list/ListPageRuntime.js';
 
 const tree = () =>
@@ -133,6 +136,91 @@ describe('UIS component ownership across hosts', () => {
     single.dispose();
   });
 
+  it('names every Entry tab by stable semantic metadata in Page and Popup layouts', () => {
+    const guid = '11111111-1111-4111-8111-111111111111';
+    for (const host of ['page', 'popup'] as const) {
+      const context = tree();
+      const entry = new UiEntryPageRuntime(context, 'sys-applications', guid, undefined, { host });
+      const tabsPath = `${entry.levelPath}.layout.Entry.EntryTabs`;
+      const layout = context.get(tabsPath) as Record<string, unknown>;
+      expect(Object.keys(layout)).toEqual([
+        'navigation',
+        'generalTab',
+        'detailsTab',
+        'licensesTab',
+        'systemDetailsTab',
+      ]);
+      expect(context.get(`${tabsPath}.licensesTab`)).toBeDefined();
+      expect(context.get(`${tabsPath}.Tab0`)).toBeUndefined();
+      const projected = projectCtxChildren(context, tabsPath);
+      expect(projected.map((item) => item.displayKey ?? item.key)).toEqual([
+        'navigation',
+        'generalTab',
+        'detailsTab',
+        'licensesTab',
+        'systemDetailsTab',
+      ]);
+      entry.dispose();
+    }
+  });
+
+  it('exposes tab layout mode as node properties without an empty Summary child', () => {
+    const guid = '11111111-1111-4111-8111-111111111111';
+    for (const host of ['page', 'popup'] as const) {
+      const context = tree();
+      const entry = new UiEntryPageRuntime(context, 'sys-applications', guid, undefined, { host });
+      try {
+        const tabsPath = `${entry.levelPath}.layout.Entry.EntryTabs`;
+        const licensesPath = `${tabsPath}.licensesTab`;
+        const licenses = context.get(licensesPath) as Record<string, unknown>;
+        const metadata = (licenses as Record<symbol, unknown>)[UI_LAYOUT_NODE_PROPERTIES] as Record<
+          string,
+          unknown
+        >;
+        expect(metadata).toMatchObject({
+          kind: 'component',
+          traverseChildren: true,
+          layoutMode: 'summary',
+        });
+        expect(Object.keys(licenses).some((key) => key.startsWith('Summary'))).toBe(false);
+        expect(Object.keys(licenses).some((key) => key.startsWith('Collection'))).toBe(true);
+        expect(Object.keys(licenses)).not.toContain('layoutMode');
+        expect(legacyProjectCtxNodeProperties(context, licensesPath).properties).toContainEqual({
+          name: 'layoutMode',
+          value: 'summary',
+        });
+        const systemPath = `${tabsPath}.systemDetailsTab`;
+        const system = context.get(systemPath) as Record<string, unknown>;
+        expect(Object.keys(system)).toEqual([
+          'id',
+          'platformId',
+          'createdAt',
+          'createdBy',
+          'updatedAt',
+          'updatedBy',
+        ]);
+        expect(Object.keys(system).some((key) => key.startsWith('Summarysummary'))).toBe(false);
+        const generalPath = `${tabsPath}.generalTab`;
+        const general = context.get(generalPath) as Record<symbol, unknown>;
+        expect((general[UI_LAYOUT_NODE_PROPERTIES] as { layoutMode: string }).layoutMode).toBe(
+          'form',
+        );
+      } finally {
+        entry.dispose();
+      }
+    }
+  });
+
+  it('uses immutable semantic tab layout identities instead of localized labels or positions', () => {
+    expect(uiEntryTabLayoutName('general')).toBe('generalTab');
+    expect(uiEntryTabLayoutName('system')).toBe('systemDetailsTab');
+    expect(uiEntryTabLayoutName('system-details')).toBe('systemDetailsTab');
+    expect(uiEntryTabLayoutName('authentication')).toBe('authenticationTab');
+    expect(uiEntryTabLayoutName('quick-view')).toBe('quickViewTab');
+    expect(() => uiEntryTabLayoutName('__proto__')).toThrow();
+    expect(() => uiEntryTabLayoutName('')).toThrow();
+  });
+
   it('keeps one Field layout node and List event policy', () => {
     const context = tree();
     const entry = new UiEntryPageRuntime(
@@ -140,7 +228,7 @@ describe('UIS component ownership across hosts', () => {
       'sys-users',
       '11111111-1111-4111-8111-111111111111',
     );
-    const fieldPath = `${entry.levelPath}.layout.Entry.EntryTabs.Tab0.email`;
+    const fieldPath = `${entry.levelPath}.layout.Entry.EntryTabs.generalTab.email`;
     expect(context.get(fieldPath)).toBeDefined();
     expect(context.get(`${fieldPath}.control`)).toBeUndefined();
     expect(context.get(`${fieldPath}.tools`)).toBeUndefined();
@@ -168,7 +256,7 @@ describe('nested Entry presentation modes', () => {
       permissions: { update: true },
     });
     expect(viewer.level.state.entry.mode).toBe('view');
-    expect(viewer.level.control.invocation.params['mode']).toBe('view');
+    expect(viewer.level.control.invocation.purpose).toBe('view');
     viewer.dispose();
   });
 

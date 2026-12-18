@@ -3,6 +3,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
+import { apiPathFor } from '@manatos/shared';
 
 const testDirectory = dirname(fileURLToPath(import.meta.url));
 const source = (relativePath: string) => readFile(resolve(testDirectory, relativePath), 'utf8');
@@ -84,7 +85,9 @@ describe('SysBO route responsibility boundaries', () => {
 
     expect(permissions).toContain('export async function resolveUIEntityPermissions(');
     expect(permissions).toContain("from './api-path.js'");
-    expect(apiPath).toContain("'sys-users': 'SysUsers'");
+    expect(apiPath).toContain('allManatOSEntityDeclarations');
+    expect(apiPathFor('sys-users')).toBe('SysUsers');
+    expect(apiPathFor('sys-principals')).toBe('SysPrincipals');
     expect(permissions).toContain('/$capabilities');
     expect(permissions).toContain('capabilities.read');
     expect(permissions).toContain('capabilities.update');

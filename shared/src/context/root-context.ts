@@ -1,12 +1,18 @@
 import { canonicalEnumItems } from '../metadata/subsystems/enum-registry.js';
 import { MANATOS_COMPANY, resolvePlatform } from '../domain/company-platform.js';
-import { allManatOSObjectMetadata } from '../metadata/bo/registry.js';
+import {
+  allManatOSEntityDeclarations,
+  allManatOSObjectDeclarations,
+} from '../metadata/subsystems/object-catalogue.js';
 import {
   allManatOSSubsystemMetadata,
   effectiveSubsystemContextCatalogue,
   effectiveEnumKeys,
   effectiveObjectKeys,
   subsystemContextCatalogue,
+  selectedSubsystemKeys,
+  effectiveEntityExtensions,
+  objectSubsystemOwner,
 } from '../metadata/subsystems/registry.js';
 import type { ManatOSSubsystemContextProjection } from '../metadata/subsystems/registry.js';
 import type { ManatOSSubsystemMetadata } from '../metadata/subsystems/types.js';
@@ -20,14 +26,18 @@ import type {
   ManatOSHostSystemContext,
   ManatOSRuntimeCompanyContext,
   ManatOSSystemContext,
-  ManatOSUserContext,
+  ManatOSRuntimeUserContext,
+  ManatOSUserPermissionsContext,
+  ManatOSPermissionScopeContext,
 } from './manatos-context.js';
 import { contextPointer } from './manatos-context.js';
+import type { SysBOAuthorizationCapabilities } from '../policies/authorization.js';
 
 const CONTEXT_IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
 export function entityContextName(objectKey: string): string {
-  const metadata = allManatOSObjectMetadata[objectKey as keyof typeof allManatOSObjectMetadata];
+  const metadata =
+    allManatOSObjectDeclarations[objectKey as keyof typeof allManatOSObjectDeclarations];
   if (!metadata) throw new Error(`Unknown ManatOS object key for ctx.entities: ${objectKey}`);
   if (!CONTEXT_IDENTIFIER.test(metadata.name)) {
     throw new Error(`Invalid ManatOS ctx entity identifier: ${metadata.name}`);
@@ -55,7 +65,7 @@ export function createCompanyContext(
       ? -1
       : company.platforms.findIndex((candidate) => candidate.id === currentPlatform.id);
   const effectiveKeys = effectiveObjectKeys(company, currentPlatform);
-  const companyKeys = Object.values(allManatOSObjectMetadata)
+  const companyKeys = Object.values(allManatOSObjectDeclarations)
     .filter((metadata) => {
       const subsystem =
         allManatOSSubsystemMetadata[metadata.subsystem as keyof typeof allManatOSSubsystemMetadata];
@@ -69,7 +79,7 @@ export function createCompanyContext(
       company.platforms.map((platform) => {
         const platformKeys =
           currentPlatform !== null && platform.id === currentPlatform.id
-            ? Object.values(allManatOSObjectMetadata)
+            ? Object.values(allManatOSObjectDeclarations)
                 .filter((metadata) => {
                   const subsystem =
                     allManatOSSubsystemMetadata[
@@ -121,6 +131,13 @@ export function selectRuntimeCompanyPlatform(
       : companyContext.platforms.findIndex((candidate) => candidate.id === currentPlatform.id);
 }
 
+function selectedExtensions(company: CompanyInfo, platform: SysPlatform | null) {
+  const selected = selectedSubsystemKeys(company, platform);
+  return (Object.values(allManatOSSubsystemMetadata) as readonly ManatOSSubsystemMetadata[]).filter(
+    (subsystem) => selected.has(subsystem.key),
+  );
+}
+
 function contextMetadata(value: unknown, omitOwnKey = false): unknown {
   if (Array.isArray(value)) return value.map((item) => contextMetadata(item));
   if (!value || typeof value !== 'object') return value;
@@ -137,13 +154,26 @@ export function createEnumsContext(
   currentPlatform: SysPlatform | null = resolvePlatform(company),
 ): ManatOSEnumsContext {
   const effective = effectiveEnumKeys(company, currentPlatform);
+  const selected = selectedExtensions(company, currentPlatform);
+  const overrides = new Map<string, Record<string, Record<string, unknown>>>();
+  for (const subsystem of selected) {
+    for (const [enumKey, items] of Object.entries(subsystem.enumValueOverrides ?? {})) {
+      const existing = overrides.get(enumKey) ?? {};
+      for (const [name, patch] of Object.entries(items)) {
+        if (existing[name]) throw new Error(`Conflicting enum override: ${enumKey}.${name}`);
+        existing[name] = { ...patch };
+      }
+      overrides.set(enumKey, existing);
+    }
+  }
   return Object.freeze(
     Object.fromEntries(
-      (Object.values(allManatOSSubsystemMetadata) as readonly ManatOSSubsystemMetadata[]).flatMap(
-        (subsystem) =>
-          Object.values(subsystem.enums ?? {})
-            .filter((definition) => effective.has(definition.key))
-            .map((definition) => [
+      selected.flatMap((subsystem) =>
+        Object.values(subsystem.enums ?? {})
+          .filter((definition) => effective.has(definition.key))
+          .map((definition) => {
+            const memberNames = Object.keys(definition.values);
+            return [
               definition.name,
               Object.freeze({
                 key: definition.key,
@@ -152,11 +182,21 @@ export function createEnumsContext(
                 label: definition.label,
                 values: Object.freeze(
                   Object.fromEntries(
-                    canonicalEnumItems(definition.key).map((value) => [String(value.value), value]),
+                    canonicalEnumItems(definition.key).map((value, index) => [
+                      String(value.value),
+                      // Keep value-based indexing for existing CTX consumers;
+                      // also retain the symbolic member for numeric comparisons.
+                      Object.freeze({
+                        ...value,
+                        ...(overrides.get(definition.key)?.[memberNames[index]!] ?? {}),
+                        name: memberNames[index],
+                      }),
+                    ]),
                   ),
                 ),
               }),
-            ]),
+            ];
+          }),
       ),
     ),
   );
@@ -168,16 +208,46 @@ export function createEntitiesContext(
   currentPlatform: SysPlatform | null = resolvePlatform(company),
 ): ManatOSEntitiesContext {
   const effectiveKeys = effectiveObjectKeys(company, currentPlatform);
+  const additions = new Map<string, Record<string, unknown>>();
+  for (const declaration of Object.values(allManatOSObjectDeclarations)) {
+    if (!effectiveKeys.has(declaration.key)) continue;
+    const fields: Record<string, unknown> = {};
+    for (const extension of effectiveEntityExtensions(company, currentPlatform, declaration.key)) {
+      for (const [field, definition] of Object.entries(extension.fieldDefinition)) {
+        if (
+          Object.hasOwn(declaration.metadata.fieldDefinition, field) ||
+          Object.hasOwn(fields, field)
+        )
+          throw new Error(`Duplicate extension field: ${declaration.key}.${field}`);
+        fields[field] = definition;
+      }
+    }
+    additions.set(declaration.key, fields);
+  }
   return Object.fromEntries(
-    Object.values(allManatOSObjectMetadata)
-      .filter((metadata) => effectiveKeys.has(metadata.key))
-      .map((metadata) => {
-        const name = entityContextName(metadata.key);
+    Object.values(allManatOSObjectDeclarations)
+      .filter((declaration) => effectiveKeys.has(declaration.key))
+      .map((declaration) => {
+        const name = entityContextName(declaration.key);
         const entity: ManatOSEntityContext = {
-          key: metadata.key,
+          key: declaration.key,
           name,
-          subsystem: metadata.subsystem,
-          metadata: contextMetadata(metadata, true),
+          subsystem: declaration.subsystem,
+          metadata: contextMetadata(
+            {
+              ...declaration.metadata,
+              fieldDefinition: {
+                ...declaration.metadata.fieldDefinition,
+                ...(additions.get(declaration.key) ?? {}),
+              },
+            },
+            true,
+          ),
+          ...(declaration.uiMetadata
+            ? {
+                ['ui-metadata']: contextMetadata(declaration.uiMetadata, true),
+              }
+            : {}),
         };
         return [name, entity];
       }),
@@ -269,36 +339,86 @@ export interface RuntimeUserIdentity {
   readonly role: string;
 }
 
-/**
- * Build the expression-safe authenticated-user projection used by modern UI
- * runtimes. Authorization policy remains API-owned; this function only shapes
- * already-resolved identity/capability facts into CTX.
- */
+/** Shape resolved collection grants by canonical ownership, never infer grants. */
+export function createRuntimeUserPermissions(
+  userRole: string,
+  platformCapabilities: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {},
+  entityGrants: Readonly<Record<string, Readonly<Partial<SysBOAuthorizationCapabilities>>>> = {},
+): ManatOSUserPermissionsContext {
+  type Scope = {
+    capabilities: ManatOSPermissionScopeContext['capabilities'];
+    entities: Record<string, SysBOAuthorizationCapabilities>;
+  };
+  const common: Scope = { capabilities: Object.freeze({}), entities: {} };
+  const platforms = new Map<string, Scope>();
+  for (const [platformId, capabilities] of Object.entries(platformCapabilities)) {
+    if (!platformId || platformId === 'common')
+      throw new Error('Invalid platform permission scope');
+    const flags = Object.fromEntries(
+      Object.entries(capabilities).filter(
+        (entry): entry is [string, boolean] => typeof entry[1] === 'boolean',
+      ),
+    );
+    platforms.set(platformId, {
+      capabilities: Object.freeze({
+        ...flags,
+        platformAccess: capabilities.platformAccess === true,
+      }),
+      entities: {},
+    });
+  }
+  for (const [entityKey, grants] of Object.entries(entityGrants)) {
+    if (!Object.hasOwn(allManatOSEntityDeclarations, entityKey)) continue;
+    const owner = objectSubsystemOwner(entityKey);
+    if (!owner) continue;
+    const scope = owner.kind === 'manatos' ? common : platforms.get(owner.platformId);
+    // Unknown or unavailable scopes must never be treated as Common.
+    if (scope && (owner.kind === 'manatos' || scope.capabilities.platformAccess)) {
+      scope.entities[entityKey] = Object.freeze({
+        read: grants.read === true,
+        create: grants.create === true,
+        update: grants.update === true,
+        delete: grants.delete === true,
+      });
+    }
+  }
+  for (const scope of [common, ...platforms.values()]) {
+    Object.freeze(scope.entities);
+    Object.freeze(scope);
+  }
+  return Object.freeze({
+    userRole,
+    platforms: Object.freeze({ common, ...Object.fromEntries(platforms) }),
+  });
+}
+
+/** Shape the authenticated identity using the shared API/UIS permission contract. */
 export function createRuntimeUserContext(
   identity: RuntimeUserIdentity,
-  platformId: string,
-  platformCapabilities: Readonly<Record<string, unknown>>,
+  permissions: ManatOSUserPermissionsContext = createRuntimeUserPermissions(identity.role),
   scope = 'sys',
-): ManatOSUserContext {
+  accountRecord?: Readonly<Record<string, unknown>>,
+): ManatOSRuntimeUserContext {
+  if (permissions.userRole !== identity.role) throw new Error('User permission role mismatch');
+  // Only canonical public User Fields enter the account projection. Identity
+  // and permission facts still come from the trusted authentication owner.
+  const accountFields = accountRecord
+    ? Object.fromEntries(
+        Object.values(allManatOSEntityDeclarations['sys-users']!.metadata.fieldDefinition)
+          .filter((field) => !field.sensitive)
+          .map((field) => [field.key, Object.freeze({ value: accountRecord[field.key] ?? null })]),
+      )
+    : {};
   return Object.freeze({
     scope,
     entityName: entityContextName('sys-users'),
     mode: contextPointer('view'),
     fields: Object.freeze({
+      ...accountFields,
       id: Object.freeze({ value: identity.id }),
       name: Object.freeze({ value: identity.name }),
       role: Object.freeze({ value: identity.role }),
     }),
-    permissions: Object.freeze({
-      userRole: identity.role,
-      platforms: Object.freeze({
-        [platformId]: Object.freeze({
-          capabilities: Object.freeze({
-            ...platformCapabilities,
-            platformAccess: platformCapabilities.platformAccess === true,
-          }),
-        }),
-      }),
-    }),
+    permissions,
   });
 }

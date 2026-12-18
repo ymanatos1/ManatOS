@@ -45,6 +45,11 @@ export const sysBOPrincipalsMetadata: SysBOMetadata<SysBOPrincipal> = {
       cardinality: 'many-to-one',
       selection: {
         filterEnumItemTrait: { field: 'principalType', trait: 'isContainer' },
+        targetTypesFromSourceEnum: {
+          sourceField: 'principalType',
+          targetField: 'principalType',
+          trait: 'allowedParentTypes',
+        },
         excludeCurrent: true,
         createRelated: {
           uiOverrides: {
@@ -84,8 +89,7 @@ export const sysBOPrincipalsMetadata: SysBOMetadata<SysBOPrincipal> = {
       ...commonSysBOFields.name!,
       label: '@EN.manatos.auth.users.label.FullName' /* Full name */,
       calculation: {
-        expression:
-          "principalType === 'Person' ? (firstName != null && firstName !== '' ? (lastName != null && lastName !== '' ? firstName + ' ' + lastName : firstName) : lastName != null && lastName !== '' ? lastName : '') : name",
+        expression: "principalType === 'Person' ? Concatenate([firstName, lastName], ' ') : name",
         persisted: true,
       },
     },

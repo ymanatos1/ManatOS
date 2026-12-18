@@ -1,13 +1,11 @@
-import { Component, provideZonelessChangeDetection, signal } from '@angular/core';
+import { Component, computed, provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import type { ExpressionDiagnostic } from '@manatos/shared/modern';
+import { Ctx2 } from '@manatos/shared/context2';
 import {
-  ContextTreeRuntime,
-  type ExpressionDiagnostic,
-  type ManatOSRuntimeRootContext,
-} from '@manatos/shared';
-import {
-  ApplicationState,
+  Ctx2ApplicationState,
   apiTrafficHistory,
+  createCtx2DebuggerContext,
   createMemoryUiStateRuntime,
 } from '@manatos/shared-ui';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -15,11 +13,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CtxDiagnostics, Debugger } from '@manatos/shared-ui-ng';
 import { DebuggerHost } from '../src/components/debugger/DebuggerHost';
 
-function createApplicationState(): ApplicationState {
-  return new ApplicationState('Angular', '1', createMemoryUiStateRuntime());
+function createApplicationState(): Ctx2ApplicationState {
+  return new Ctx2ApplicationState('Angular', '1', createMemoryUiStateRuntime());
 }
 
-function createContext(): ContextTreeRuntime<ManatOSRuntimeRootContext> {
+function createContext(): Ctx2 {
   const entities = {};
   const enums = {
     DebugAliasRole: {
@@ -30,28 +28,37 @@ function createContext(): ContextTreeRuntime<ManatOSRuntimeRootContext> {
       values: { Probe: { key: 'Probe' } },
     },
   };
-  return new ContextTreeRuntime<ManatOSRuntimeRootContext>({
+  const context = new Ctx2();
+  context.getRoot().populate({
     company: {
       nested: { alpha: 'Ada', beta: 'match', gamma: 'match' },
       'odd-key': { 'space key': 42 },
     },
     system: { marker: 'system' },
     runtime: { subsystems: {}, entities, enums, user: null },
-  } as unknown as ManatOSRuntimeRootContext);
+  });
+  return context;
 }
 
 @Component({
   standalone: true,
   imports: [Debugger, CtxDiagnostics],
   template: `
-    <manatos-debugger [context]="context" [state]="state" [visible]="visible()" />
+    <manatos-debugger
+      [context]="context"
+      [state]="state"
+      [visible]="visible()"
+      [allowed]="allowed()"
+    />
     <manatos-ctx-diagnostics [runtime]="state.diagnostics" />
   `,
 })
 class ParityHost {
   readonly visible = signal(true);
+  readonly allowed = signal(true);
   readonly state = createApplicationState();
-  readonly context = createContext();
+  readonly nativeContext = createContext();
+  readonly context = createCtx2DebuggerContext(this.nativeContext);
 }
 
 async function createFixture() {
@@ -62,6 +69,19 @@ async function createFixture() {
   const fixture = TestBed.createComponent(ParityHost);
   fixture.detectChanges();
   return fixture;
+}
+
+@Component({
+  standalone: true,
+  imports: [CtxDiagnostics],
+  template: '<manatos-ctx-diagnostics [runtime]="state.diagnostics" />',
+})
+class ComputedDiagnosticsHost {
+  readonly state = createApplicationState();
+  readonly evaluateNavigation = computed(() => {
+    this.state.diagnostics.reportExpressionDiagnostic(diagnostic('Computed navigation failure'));
+    return false;
+  });
 }
 
 function click(element: HTMLElement, selector: string): HTMLElement {
@@ -222,6 +242,24 @@ function createPopupWindowMock(): PopupWindowMock {
 
 afterEach(() => {
   apiTrafficHistory.clear();
+});
+
+describe('Angular diagnostics signal delivery', () => {
+  it('defers diagnostics raised inside a computed value without losing the error', async () => {
+    await TestBed.configureTestingModule({
+      imports: [ComputedDiagnosticsHost],
+      providers: [provideZonelessChangeDetection()],
+    }).compileComponents();
+    const fixture = TestBed.createComponent(ComputedDiagnosticsHost);
+    fixture.detectChanges(); // Register the diagnostics listener first.
+    expect(() => fixture.componentInstance.evaluateNavigation()).not.toThrow();
+    await Promise.resolve();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.ctx-diagnostic-message')?.textContent).toContain(
+      'Computed navigation failure',
+    );
+    fixture.destroy();
+  });
 });
 
 describe('@manatos/shared-ui-ng EJS0 debugger behavior parity', () => {
@@ -419,7 +457,9 @@ describe('@manatos/shared-ui-ng EJS0 debugger behavior parity', () => {
     const targetNested = target?.querySelector<HTMLElement>('[data-ctx-path="ctx.company.nested"]');
     (targetNested?.querySelector('.ctx-debug-toggle') as HTMLButtonElement)?.click();
     fixture.detectChanges();
-    fixture.componentInstance.context.set('ctx.company.nested.alpha', 'Changed');
+    fixture.componentInstance.nativeContext
+      .getNode('ctx.company.nested.alpha')!
+      .setValue('Changed');
     fixture.detectChanges();
     expect(target?.textContent).toContain('Changed');
 
@@ -470,16 +510,19 @@ describe('@manatos/shared-ui-ng EJS0 debugger behavior parity', () => {
 
     runtime.reportExpressionDiagnostic(diagnostic());
     runtime.reportExpressionDiagnostic(diagnostic());
+    await Promise.resolve();
     fixture.detectChanges();
     expect(element.querySelectorAll('.ctx-diagnostic-item')).toHaveLength(1);
     expect(element.querySelector('.ctx-diagnostic-count')?.textContent?.trim()).toBe('×2');
 
     click(element, '.ctx-diagnostic-close');
+    await Promise.resolve();
     fixture.detectChanges();
     expect(element.querySelector('.ctx-diagnostic-panel')).toBeNull();
     expect(runtime.enabled).toBe(true);
 
     runtime.reportExpressionDiagnostic(diagnostic('Another failure'));
+    await Promise.resolve();
     fixture.detectChanges();
     expect(element.querySelector('.ctx-diagnostic-panel')).not.toBeNull();
 
@@ -578,6 +621,39 @@ describe('@manatos/shared-ui-ng EJS0 debugger behavior parity', () => {
     expect(element.textContent).not.toContain('top-secret');
 
     fixture.destroy();
+  });
+
+  it('Q2 clears paused details and disables a detached CLI after revocation', async () => {
+    const fixture = await createFixture();
+    const element = fixture.nativeElement as HTMLElement;
+    try {
+      beginTraffic({
+        requestId: 'owner-scope',
+        method: 'GET',
+        path: '/api/v1/owner-scope',
+        status: 200,
+        ok: true,
+      });
+      [...element.querySelectorAll<HTMLButtonElement>('.developer-tools-tab')]
+        .find((button) => button.textContent?.includes('API TRAFFIC'))!
+        .click();
+      fixture.detectChanges();
+      element.querySelector<HTMLElement>('.api-traffic-row')!.click();
+      fixture.detectChanges();
+      buttonByTitle(element, 'Pause live updates').click();
+      fixture.detectChanges();
+      expect(element.querySelector('.api-traffic-caption')).not.toBeNull();
+      apiTrafficHistory.clear();
+      fixture.detectChanges();
+      expect(element.querySelector('.api-traffic-caption')).toBeNull();
+      expect(element.querySelectorAll('.api-traffic-row')).toHaveLength(0);
+      fixture.componentInstance.state.debuggerState.updateCtxView('ctx', { cliMode: 'detached' });
+      fixture.componentInstance.allowed.set(false);
+      fixture.detectChanges();
+      expect(element.querySelector('.developer-tools-dock')).toBeNull();
+    } finally {
+      fixture.destroy();
+    }
   });
 
   it('keeps one outer Debugging Tools resize boundary and all debugger tools inside one dock body', async () => {

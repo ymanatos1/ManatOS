@@ -247,16 +247,6 @@
   line-height: 1.45;
 }
 
-.sign-in-notice {
-  margin: 1rem 0 0;
-  padding: 0.65rem 0.8rem;
-  border: 1px solid #b6d4fe;
-  border-radius: 0.375rem;
-  background: #cfe2ff;
-  color: #084298;
-  font-size: calc(0.875rem * var(--manatos-font-scale));
-}
-
 .sign-in-cancel,
 .sign-in-submit {
   display: inline-flex;
@@ -350,10 +340,6 @@
 }
 :host .sign-in-dialog.error-dialog {
   width: min(780px, calc(100vw - 2rem));
-}
-:host .message-dialog manatos-message-popup-content {
-  display: block;
-  padding: 1.25rem 1.4rem;
 }
 :host .error-dialog manatos-popup-title {
   --manatos-modal-title-bg: #f8d7da;

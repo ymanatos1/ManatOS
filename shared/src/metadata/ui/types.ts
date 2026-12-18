@@ -155,15 +155,21 @@ export interface SysBOUIComponentMetadata {
    */
   options?: Readonly<Record<string, SysBOUIOptionValue>>;
   bindings?: Readonly<Record<string, SysBOUIDynamicValue<string | number | boolean | null>>>;
+  /** Modern UIS may expand this content; legacy registered renderers keep their component. */
+  composition?: readonly SysBOUITabContentMetadata[];
+  /** Actions owned by this composition, not registered on the enclosing record. */
+  actions?: Readonly<Record<string, SysBOUIEntryActionMetadata>>;
 }
 
 export type SysBOUIFieldRepresentation =
-  'default' | 'summary' | 'portrait' | 'entry-link' | 'badge' | 'period';
+  'default' | 'summary' | 'readonly-control' | 'portrait' | 'entry-link' | 'badge' | 'period';
 
 export type SysBOUITabContentMetadata =
   | Readonly<{
       kind: 'field';
       field: string;
+      /** Platform extension field: absent on platforms without its declaration. */
+      optional?: boolean;
       span?: SysBOUIDynamicValue<number>;
       /** Semantic representation requested by this view; renderers choose the implementation. */
       representation?: SysBOUIFieldRepresentation;
@@ -202,6 +208,8 @@ export type SysBOUITabContentMetadata =
       /** Render one related collection declared by the owning record metadata. */
       kind: 'collection';
       collection: string;
+      /** Optional 12-unit width of this elementary collection occurrence. */
+      span?: SysBOUIDynamicValue<number>;
     }>
   | Readonly<{
       kind: 'component';
@@ -337,7 +345,13 @@ export interface SysBOUIFieldPresentationMetadata {
    */
   mode?: 'form-control' | 'summary';
   format?: SysBOUIValueFormat;
+  /** Explicit entity catalogue for resolving a name-formatted identifier; permission remains host-owned. */
+  nameEntityKey?: string;
   emptyText?: string;
+  /** Localized empty caption for modern summaries; emptyText remains the legacy literal fallback. */
+  emptyTextKey?: string;
+  /** Optional generic Field Tools placement. Default remains inside the control. */
+  toolsPlacement?: 'control' | 'label-end';
 
   /** Static or evaluator-backed visual decoration. */
   icon?: SysBOUIDynamicValue<SysBOUIIconKey>;
@@ -398,7 +412,7 @@ export interface SysBOUIFieldOverrideMetadata {
   presentation?: SysBOUIFieldPresentationMetadata;
 }
 
-export type SysBOUIEntryActionKind = 'delete' | 'save' | 'command' | 'navigate';
+export type SysBOUIEntryActionKind = 'delete' | 'save' | 'command' | 'navigate' | 'flow';
 
 /**
  * Stable action regions understood by metadata-driven entry renderers.
@@ -449,6 +463,9 @@ export interface SysBOUIEntryActionMetadata {
 
   /** Navigation target for kind='navigate'. */
   href?: string;
+
+  /** Registered host-owned Flow ID for kind='flow'; no secrets or UI state are stored here. */
+  flow?: string;
 }
 
 export interface SysBOUIRelatedCollectionFieldMetadata {
@@ -471,6 +488,10 @@ export interface SysBOUIRelatedCollectionFieldMetadata {
   format?: SysBOUIValueFormat;
   /** Optional scalar representation reused by related/value-object surfaces. */
   representation?: 'badge';
+  /** Presentation of explicit null only; missing values retain their ordinary empty display. */
+  nullBadge?: { label: string; title: string };
+  /** Resolve a metadata text literal supplied as the row value. */
+  localize?: boolean;
   icon?: SysBOUIIconKey;
   presentation?: SysBOUIFieldPresentationMetadata;
 }
@@ -481,7 +502,9 @@ export interface SysBOUIRelatedCollectionSourceMetadata {
    * queries `entityKey` from the containing collection and constrains the
    * declared `filterField` to the current entry's `currentField` value.
    */
-  kind: 'entity-query';
+  kind: 'entity-query' | 'value-object-query';
+  /** Canonical complete relationship identifier. The field pair below is legacy compatibility only. */
+  relationshipKey?: string;
   filterField: string;
   currentField?: string;
   pageSize?: number;
@@ -504,7 +527,47 @@ export interface SysBOUIRelatedListViewMetadata {
   fields: Readonly<Record<string, SysBOUIRelatedCollectionFieldMetadata>>;
 }
 
+/** Optional read-only embedded row presentation. Data is supplied by the parent resource. */
+export interface SysBOUIRelatedNestedRowsMetadata {
+  /** Local column sorting is enabled unless explicitly disabled. */
+  sortable?: boolean;
+  sourceKey: string;
+  entityKey: string;
+  fields: Readonly<Record<string, SysBOUIRelatedCollectionFieldMetadata>>;
+  /** Optional child collection on each actual row, including members of a presentation group. */
+  nestedRows?: SysBOUIRelatedNestedRowsMetadata;
+  /** Group existing rows by a source field; labelField is a displayed text column. */
+  grouping?: {
+    keyField: string;
+    labelField: string;
+    groups: Readonly<Record<string, { label: string; members: readonly string[] }>>;
+  };
+}
+
+/** Local alternatives over the same already-authorized related resource. */
+export interface SysBOUIRelatedMultiViewModeMetadata {
+  label: string;
+  /** Registered pure presentation projection, never a request or expression. */
+  projection: string;
+  /** Optional prepared child array for the selected projection. */
+  sourceKey?: string;
+  /** Existing related-list view configuration. */
+  view: string;
+  nestedRows?: SysBOUIRelatedNestedRowsMetadata;
+}
+
+export interface SysBOUIRelatedMultiViewMetadata {
+  label: string;
+  defaultMode: string;
+  modes: Readonly<Record<string, SysBOUIRelatedMultiViewModeMetadata>>;
+}
+
 export interface SysBOUIRelatedCollectionMetadata {
+  /** Opt-in third-level presentation; does not change resource loading. */
+  multiView?: SysBOUIRelatedMultiViewMetadata;
+  /** Local column sorting is enabled unless explicitly disabled. */
+  sortable?: boolean;
+  nestedRows?: SysBOUIRelatedNestedRowsMetadata;
   label: string;
   icon?: SysBOUIIconKey;
   /**
@@ -557,6 +620,9 @@ export interface SysBOUIRelatedCollectionMetadata {
    * identifier. When present, the first displayed field is rendered as a link.
    */
   rowHref?: string;
+
+  /** Informational rows may suppress the standard related-entry View action. */
+  rowViewVisible?: boolean;
 
   emptyText?: string;
 
@@ -634,8 +700,16 @@ export interface SysBOUIRecordMetadata {
   relatedCollections?: Readonly<Record<string, SysBOUIRelatedCollectionMetadata>>;
 }
 
+/** A dependent group is active only for this exact single selection. */
+export interface SysBOUISuperFilterCondition {
+  field: string;
+  value: string | number | boolean;
+}
+
 export interface SysBOUIMetadata {
   key: string;
+  /** Ordered entity-wide List super-filter Fields (currently persistent Enum Fields). */
+  superFilters?: readonly (string | { field: string; activeWhen: SysBOUISuperFilterCondition })[];
   /** Keyed entity-list UI views. `main` is the canonical/default list presentation. */
   list: SysBOUIListViewsMetadata;
 

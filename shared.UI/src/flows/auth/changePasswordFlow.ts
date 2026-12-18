@@ -1,5 +1,5 @@
 import type { ApiHandler } from '../../api/apiHandler.js';
-import type { UiPopupLevel } from '../../popups/popup-runtime.js';
+import type { UiPopupLevel } from '../../popups/popup-contracts.js';
 import type { UiSurfaceHandle, UiSurfaceManager } from '../../runtime/surface/uiSurfaceManager.js';
 import type { FlowExecution, FlowStepDefinition } from '../flowRunner.js';
 

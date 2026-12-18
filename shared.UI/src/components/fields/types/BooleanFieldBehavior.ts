@@ -1,4 +1,4 @@
-import { resolveMetadataText, type MetadataLanguage } from '@manatos/shared';
+import { resolveMetadataText, type MetadataLanguage } from '@manatos/shared/modern';
 import { UiSimpleFieldBehavior, escapeFieldHtml, type UiFieldOption } from '../field-types.js';
 
 /** Boolean state is a Field behavior; ListCell never interprets entity-specific values.
@@ -24,8 +24,8 @@ export class BooleanFieldBehavior extends UiSimpleFieldBehavior {
   ): unknown | undefined {
     return event.control === 'checkbox' ? event.checked === true : undefined;
   }
-  protected override formatValueHtml(value: unknown, language: MetadataLanguage): string {
-    if (value === null || value === undefined || value === '') return '—';
+  override formatText(value: unknown, language: MetadataLanguage): string {
+    if (value === null || value === undefined || value === '') return '';
     const truthy = value === true || value === 'true';
     const field = this.metadata?.fieldKey;
     const key =
@@ -40,8 +40,12 @@ export class BooleanFieldBehavior extends UiSimpleFieldBehavior {
           : truthy
             ? 'Yes'
             : 'No';
-    const label = resolveMetadataText(`@CM.${key}`, language);
+    return resolveMetadataText(`@CM.${key}`, language);
+  }
+  protected override formatValueHtml(value: unknown, language: MetadataLanguage): string {
+    if (value === null || value === undefined || value === '') return '—';
+    const truthy = value === true || value === 'true';
     const icon = truthy ? 'check-circle-fill' : 'dash-circle';
-    return `<span class="manatos-field-badge manatos-field-badge--${truthy ? 'success' : 'secondary'}"><i class="bi bi-${icon}" aria-hidden="true"></i> ${escapeFieldHtml(label)}</span>`;
+    return `<span class="manatos-field-badge manatos-field-badge--${truthy ? 'success' : 'secondary'}"><i class="bi bi-${icon}" aria-hidden="true"></i> ${escapeFieldHtml(this.formatText(value, language))}</span>`;
   }
 }

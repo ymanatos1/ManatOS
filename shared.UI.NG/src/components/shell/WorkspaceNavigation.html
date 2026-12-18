@@ -2,7 +2,7 @@
   <div class="heading">{{ multilingual().Workspace }}</div>
 
   <nav [attr.aria-label]="multilingual().WorkspaceNavigation">
-    @for (item of items(); track item.id) { @if (!item.dockBottom) {
+    @for (item of displayedItems(); track item.id) { @if (!item.dockBottom) {
     <ng-container
       [ngTemplateOutlet]="workspaceItem"
       [ngTemplateOutletContext]="{ item: item, depth: 0 }"
@@ -11,7 +11,7 @@
   </nav>
 
   <nav class="workspace-navigation-bottom" [attr.aria-label]="multilingual().PersonalActions">
-    @for (item of items(); track item.id) { @if (item.dockBottom) {
+    @for (item of displayedItems(); track item.id) { @if (item.dockBottom) {
     <ng-container
       [ngTemplateOutlet]="workspaceItem"
       [ngTemplateOutletContext]="{ item: item, depth: 0 }"
@@ -23,7 +23,12 @@
 <ng-template #workspaceItem let-item="item" let-depth="depth">
   <div class="workspace-navigation-entry" [class.separator-before]="item.separatorBefore">
     @if (item.children.length > 0) {
-    <details class="workspace-navigation-group" [open]="depth === 0">
+    <details
+      class="workspace-navigation-group"
+      #group
+      [open]="groupOpen(item.id, depth)"
+      (toggle)="groupToggled(item.id, depth, group.open)"
+    >
       <summary [title]="item.tooltip ?? item.label">
         <span class="workspace-navigation-caption">
           @if (item.icon) {

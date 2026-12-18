@@ -6,7 +6,7 @@
  * preserving the first error rather than leaking later resources.
  * See: host-runtime.ts, host-level-runtime.ts, embedded-runtime.ts.
  */
-import { appendContextPathMember } from '@manatos/shared';
+import { appendContextPathMember } from '@manatos/shared/modern';
 
 /**
  * Register the canonical semantic roles owned by one UI surface.

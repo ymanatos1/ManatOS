@@ -7,8 +7,13 @@ export interface SysBOEntity {
   id: string;
   name: string;
 
+  /** Immutable platform under which this record was created; null for platform-less bootstrap. */
+  platformId: string | null;
+
   createdAt: string;
   createdBy: string;
+  /** Immutable authenticated creator identity; absent in historical records. */
+  createdById?: string | null;
 
   updatedAt: string;
   updatedBy: string;
@@ -25,7 +30,7 @@ export interface SysBOEntity {
  */
 export type SysBOCreateInput<T extends SysBOEntity> = Omit<
   T,
-  'id' | 'createdAt' | 'createdBy' | 'updatedAt' | 'updatedBy'
+  'id' | 'platformId' | 'createdAt' | 'createdBy' | 'createdById' | 'updatedAt' | 'updatedBy'
 >;
 
 /**
@@ -35,7 +40,10 @@ export type SysBOCreateInput<T extends SysBOEntity> = Omit<
  * business-object updates.
  */
 export type SysBOUpdateInput<T extends SysBOEntity> = Partial<
-  Omit<T, 'id' | 'createdAt' | 'createdBy' | 'updatedAt' | 'updatedBy'>
+  Omit<
+    T,
+    'id' | 'platformId' | 'createdAt' | 'createdBy' | 'createdById' | 'updatedAt' | 'updatedBy'
+  >
 >;
 
 /** Runtime configuration value types. */
@@ -61,6 +69,9 @@ export interface SysBOConfiguration extends SysBOEntity {
 /**
  * Website user security roles.
  */
+/** Trusted domain operation declared by external-auth provider metadata. */
+export const PROVIDER_CREDENTIAL_SAVING_OPERATION = 'auth.credentials';
+
 export enum SysBOExtAuthProviderType {
   Microsoft = 'microsoft',
   Google = 'google',
@@ -109,6 +120,9 @@ export enum SysBOUserRole {
 export const EXTERNAL_PROVIDER_KEYS = ['google', 'facebook', 'github', 'microsoft'] as const;
 
 export type ExternalProviderKey = (typeof EXTERNAL_PROVIDER_KEYS)[number];
+
+/** Non-sensitive origin of the current authenticated browser session. */
+export type UiAuthenticationMethod = 'password' | ExternalProviderKey;
 
 export type EmailVerificationSource = 'internal' | ExternalProviderKey;
 
@@ -173,7 +187,7 @@ export interface SysBOUser extends SysBOEntity {
   principalId?: string | null;
   email: string;
   /** Optional single canonical international telephone number (for example +306944386714). */
-  telephoneNumber?: string;
+  telephoneNumber?: string | null;
   /** Optional profile picture. Binary bytes are owned by the active storage adapter. */
   photo?: SysBOPictureValue | null;
   emailVerified: boolean;
@@ -195,10 +209,10 @@ export interface SysBOUser extends SysBOEntity {
 
   role: SysBOUserRole;
 
-  firstName?: string;
-  lastName?: string;
+  firstName?: string | null;
+  lastName?: string | null;
 
-  description?: string;
+  description?: string | null;
 }
 
 /**
@@ -321,8 +335,8 @@ export interface SysBOLicense extends SysBOEntity {
   /** Company-owned principal receiving the entitlement. */
   principalId: string;
 
-  /** Exactly one platform is licensed by each SysBOLicense. */
-  platformId: string;
+  /** Entitlement target, independent of the common record-creation platform. */
+  licensedPlatformId: string;
 
   /**
    * Optional single-application restriction retained for backward compatibility.

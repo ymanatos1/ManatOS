@@ -1,4 +1,4 @@
-import { resolveMetadataText } from '@manatos/shared';
+import { resolveMetadataText } from '@manatos/shared/modern';
 import {
   type UiLanguageDefinition,
   type UiMenuItem,

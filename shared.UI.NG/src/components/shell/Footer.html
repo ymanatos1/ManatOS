@@ -6,10 +6,10 @@
 
   <div class="footer-links">
     @if (interactive()) {
-    <a href="/company">{{ language() === 'EL' ? 'Εταιρεία' : 'Company' }}</a>
-    <a href="/privacy">{{ language() === 'EL' ? 'Απόρρητο' : 'Privacy' }}</a>
-    <a href="/terms">{{ language() === 'EL' ? 'Όροι χρήσης' : 'Terms' }}</a>
-    <a href="#">{{ language() === 'EL' ? 'Επικοινωνία' : 'Contact' }}</a>
+    <a href="/company">{{ uiText('ShellCompany', language()) }}</a>
+    <a href="/privacy">{{ uiText('ShellPrivacy', language()) }}</a>
+    <a href="/terms">{{ uiText('ShellTerms', language()) }}</a>
+    <a href="#">{{ uiText('ShellContact', language()) }}</a>
     }
     <span class="footer-version">{{ state().versionLabel }}</span>
   </div>

@@ -1,5 +1,6 @@
 :host {
   display: block;
+  padding: 1.25rem 1.4rem;
 }
 .message-semantic-body {
   display: grid;
@@ -18,6 +19,9 @@
 }
 :host ::ng-deep .message-semantic-text :where(p, h3) {
   margin: 0 0 0.65rem;
+}
+.message-semantic-fallback {
+  white-space: pre-line;
 }
 .message-semantic-body details {
   grid-column: 1 / -1;

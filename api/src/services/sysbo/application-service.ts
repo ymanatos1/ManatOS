@@ -1,4 +1,4 @@
-import { sysBOApplicationsMetadata, type SysBOApplication } from '@manatos/shared';
+import { sysBOApplicationsMetadata, type SysBOApplication } from '@manatos/shared/modern';
 import type { InMemoryDataStore } from '../../storage/in-memory-data-store.js';
 import { GenericSysBOService } from './generic-service.js';
 

@@ -604,3 +604,8 @@
   outline-offset: -2px;
   background: #eef6ff;
 }
+
+.manatos-list-row[aria-disabled='true'] {
+  opacity: 0.55;
+  cursor: not-allowed;
+}

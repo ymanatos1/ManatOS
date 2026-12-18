@@ -46,9 +46,8 @@
         />
         }
         <span data-entry-reference-name
-          >{{ field().relatedName || (field().value ? (field().language === 'EL' ? 'Άγνωστο' :
-          'Unknown') : (field().language === 'EL' ? (field().required ? 'Επιλογή…' : 'Κανένα') :
-          (field().required ? 'Choose…' : 'None'))) }}</span
+          >{{ field().relatedName || (field().value ? label('Unknown') : (field().required ?
+          label('ReferenceChooseOption') : label('NoneOption'))) }}</span
         >
       </button>
       @if (historyVisible()) {
@@ -57,8 +56,8 @@
         class="manatos-reference-history-action"
         [disabled]="!undoReady()"
         (click)="undo($event)"
-        [attr.title]="field().language === 'EL' ? 'Αναίρεση' : 'Undo'"
-        [attr.aria-label]="field().language === 'EL' ? 'Αναίρεση' : 'Undo'"
+        [attr.title]="label('Undo')"
+        [attr.aria-label]="label('Undo')"
       >
         <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i>
       </button>
@@ -67,8 +66,8 @@
         class="manatos-reference-history-action"
         [disabled]="!redoReady()"
         (click)="redo($event)"
-        [attr.title]="field().language === 'EL' ? 'Επανάληψη' : 'Redo'"
-        [attr.aria-label]="field().language === 'EL' ? 'Επανάληψη' : 'Redo'"
+        [attr.title]="label('Redo')"
+        [attr.aria-label]="label('Redo')"
       >
         <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>
       </button>
@@ -77,8 +76,8 @@
         type="button"
         class="manatos-reference-view"
         [disabled]="!field().value || field().canViewRelated !== true"
-        [attr.title]="field().language === 'EL' ? 'Προβολή επιλεγμένης εγγραφής' : 'View selected entry'"
-        [attr.aria-label]="field().language === 'EL' ? 'Προβολή επιλεγμένης εγγραφής' : 'View selected entry'"
+        [attr.title]="label('ViewSelectedEntry')"
+        [attr.aria-label]="label('ViewSelectedEntry')"
         (click)="viewSelected($event)"
       >
         <i class="bi bi-eye" aria-hidden="true"></i>
@@ -87,7 +86,7 @@
         type="button"
         class="manatos-reference-chevron-action"
         [disabled]="!canSelect() || selecting()"
-        [attr.aria-label]="field().language === 'EL' ? 'Επιλογή εγγραφής' : 'Select entry'"
+        [attr.aria-label]="label('SelectEntry')"
         [attr.aria-expanded]="opened()"
         (click)="open()"
       >
@@ -153,8 +152,7 @@
           <i class="bi bi-x-circle" aria-hidden="true"></i> {{ text('clear') }}
         </button>
         <button type="button" [disabled]="selecting()" (click)="add()">
-          <i class="bi bi-plus-circle" aria-hidden="true"></i> {{ field().language === 'EL' ?
-          'Προσθήκη' : 'Add new…' }}
+          <i class="bi bi-plus-circle" aria-hidden="true"></i> {{ label('AddNewEntryEllipsis') }}
         </button>
         <button
           type="button"
@@ -162,8 +160,7 @@
           [attr.aria-busy]="browseChecking()"
           (click)="browse()"
         >
-          <i class="bi bi-list-ul" aria-hidden="true"></i> {{ field().language === 'EL' ?
-          'Αναζήτηση' : 'Browse list…' }}
+          <i class="bi bi-list-ul" aria-hidden="true"></i> {{ label('BrowseListEllipsis') }}
         </button>
       </footer>
     </section>

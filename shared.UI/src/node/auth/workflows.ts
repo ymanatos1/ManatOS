@@ -1,4 +1,9 @@
-import { BrowserAuthSessions, type IssuedBrowserSession } from './browser-sessions.js';
+import {
+  BrowserAuthSessions,
+  type BrowserAuthSession,
+  type IssuedBrowserSession,
+} from './browser-sessions.js';
+import type { UiAuthenticationMethod } from '@manatos/shared/modern';
 
 /** Public user data supplied by the API. Never includes credentials. */
 export type AuthPublicUser = Readonly<{
@@ -19,7 +24,7 @@ export interface AuthApiPort {
     user: AuthPublicUser;
   }>;
 
-  currentUser(accessToken: string): Promise<AuthPublicUser>;
+  currentUser(accessToken: string, identityOnly?: boolean): Promise<AuthPublicUser>;
   logout(accessToken: string): Promise<void>;
 }
 
@@ -45,7 +50,13 @@ export class AuthApiFailure extends Error {
 }
 
 export type AuthSessionSnapshot =
-  Readonly<{ status: 'anonymous' }> | Readonly<{ status: 'authenticated'; user: AuthPublicUser }>;
+  | Readonly<{ status: 'anonymous' }>
+  | Readonly<{
+      status: 'authenticated';
+      user: AuthPublicUser;
+      authMethod: UiAuthenticationMethod | null;
+      expiresAt: number;
+    }>;
 
 /**
  * Server-side authentication workflows.
@@ -54,6 +65,13 @@ export type AuthSessionSnapshot =
  * Expiration does not automatically open a Sign In popup.
  */
 export class AuthWorkflows {
+  // Share only overlapping picture preflight reads, never a settled result or
+  // the verification required by a business operation or session recovery.
+  private readonly pictureIdentityChecks = new WeakMap<
+    BrowserAuthSession,
+    Promise<AuthPublicUser>
+  >();
+
   constructor(
     private readonly api: AuthApiPort,
     readonly sessions: BrowserAuthSessions = new BrowserAuthSessions(),
@@ -85,6 +103,8 @@ export class AuthWorkflows {
       login.user.id,
       login.accessToken,
       apiExpiresAt,
+      undefined,
+      'password',
     );
 
     const session = this.sessions.read(issued.cookieValue);
@@ -103,34 +123,82 @@ export class AuthWorkflows {
   establishExternal(
     previousCookie: string | null,
     login: { accessToken: string; expiresAt: string; user: AuthPublicUser },
+    method: UiAuthenticationMethod | null = null,
   ): IssuedBrowserSession {
     const expiresAt = Date.parse(login.expiresAt);
     if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
       throw new AuthApiFailure(502, 'INVALID_API_SESSION', 'Invalid API session expiry.');
     }
-    return this.sessions.establish(previousCookie, login.user.id, login.accessToken, expiresAt);
+    return this.sessions.establish(
+      previousCookie,
+      login.user.id,
+      login.accessToken,
+      expiresAt,
+      undefined,
+      method,
+    );
   }
 
   /** Validate a session only when requested. */
-  async restore(cookie: string | null): Promise<AuthSessionSnapshot> {
+  restore(cookie: string | null, identityOnly = false): Promise<AuthSessionSnapshot> {
+    return this.restoreSession(cookie, identityOnly ? 'identity' : 'account');
+  }
+
+  /** Each picture still goes through its own authoritative API resource check. */
+  restorePictureSession(cookie: string | null): Promise<AuthSessionSnapshot> {
+    return this.restoreSession(cookie, 'picture');
+  }
+
+  private async restoreSession(
+    cookie: string | null,
+    view: 'account' | 'identity' | 'picture',
+  ): Promise<AuthSessionSnapshot> {
     const session = cookie ? this.sessions.read(cookie) : null;
 
-    if (!session?.apiAccessToken) {
+    if (!cookie || !session?.apiAccessToken) {
       return { status: 'anonymous' };
     }
 
     try {
-      const user = await this.api.currentUser(session.apiAccessToken);
+      let request: Promise<AuthPublicUser>;
+      if (view === 'picture') {
+        const pending = this.pictureIdentityChecks.get(session);
+        if (pending) {
+          request = pending;
+        } else {
+          request = this.api.currentUser(session.apiAccessToken, true).finally(() => {
+            this.pictureIdentityChecks.delete(session);
+          });
+          this.pictureIdentityChecks.set(session, request);
+        }
+      } else {
+        request = this.api.currentUser(session.apiAccessToken, view === 'identity');
+      }
+      const user = await request;
+
+      // A cookie may expire, be rotated, or be revoked while the API read is
+      // pending. Validate the original session for every waiting request.
+      if (this.sessions.read(cookie) !== session) return { status: 'anonymous' };
+
+      // A malformed API identity is an uncertain verification, not evidence
+      // of a different owner. Do not revoke a valid cookie on that basis.
+      if (typeof user?.id !== 'string' || !user.id || typeof user.name !== 'string')
+        throw new AuthApiFailure(502, 'INVALID_API_RESPONSE', 'Invalid authentication response.');
 
       if (user.id !== session.userId) {
-        this.sessions.revoke(cookie!);
+        this.sessions.revoke(cookie);
         return { status: 'anonymous' };
       }
 
-      return { status: 'authenticated', user };
+      return {
+        status: 'authenticated',
+        user,
+        authMethod: session.authMethod,
+        expiresAt: session.expiresAt,
+      };
     } catch (error) {
       if (error instanceof AuthApiFailure && error.status === 401) {
-        this.sessions.revoke(cookie!);
+        this.sessions.revoke(cookie);
         return { status: 'anonymous' };
       }
 

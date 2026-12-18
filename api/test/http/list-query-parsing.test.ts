@@ -50,4 +50,46 @@ describe('generic list query parsing', () => {
       parse({ 'filter.name': 'Yiannis', sort: 'name', listExceptions: "id IN ['x']" }),
     ).not.toThrow();
   });
+
+  it('authorizes synthetic client predicates only against direct public fields', () => {
+    // Deliberately artificial metadata: this security gate must not depend on
+    // the current sys-users schema or a particular UI/BO catalogue.
+    const metadata = {
+      fieldDefinition: {
+        id: { type: 'guid' },
+        status: { type: 'text' },
+        secret: { type: 'text', sensitive: true },
+      },
+    } as any;
+    const parse = (expression: string) =>
+      parseListQuery({ query: { listExceptions: expression } } as any, metadata);
+
+    expect(() => parse("status == 'Active' && id != null")).not.toThrow();
+    expect(() => parse('SqRoot(4) === 2')).not.toThrow();
+    for (const source of [
+      "secret == 'x'",
+      'unknownField == 1',
+      'status.option == 1',
+      'status[0] == 1',
+      'status.(id) == 1',
+      '$runtime.user == null',
+      '#data.current.status == 1',
+      'FirstCtx(status) == null',
+    ]) {
+      expect(() => parse(source)).toThrow();
+    }
+  });
+
+  it('rejects prohibited query fields regardless of the predicate AST', () => {
+    const metadata = {
+      fieldDefinition: {
+        allowed: { type: 'text' },
+        forbidden: { type: 'text', sensitive: true },
+      },
+    } as any;
+    const parse = (query: Record<string, unknown>) => parseListQuery({ query } as any, metadata);
+    expect(() => parse({ sort: 'forbidden' })).toThrow();
+    expect(() => parse({ 'filter.forbidden': 'x' })).toThrow();
+    expect(() => parse({ sort: 'allowed', listExceptions: "allowed === 'a'" })).not.toThrow();
+  });
 });

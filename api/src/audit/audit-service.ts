@@ -1,12 +1,11 @@
-import type { SysBOEntity } from '@manatos/shared';
+import type { SysBOEntity } from '@manatos/shared/modern';
+
+import { apiContextRuntime } from '../context/api-context-runtime.js';
 
 /**
  * Describes the actor responsible for a data-changing operation.
  *
- * Only userName is currently persisted directly into SysBO records.
- *
- * The richer actor context is intentionally retained here so that
- * future auditing can evolve without changing every repository method.
+ * Creation also persists the authenticated User ID for secure creator authorization.
  */
 export interface AuditActor {
   /**
@@ -40,8 +39,10 @@ export interface AuditActor {
  * from future additions or restructuring of SysBOEntity.
  */
 export interface CreateAuditStamp {
+  platformId: string | null;
   createdAt: string;
   createdBy: string;
+  createdById: string | null;
 
   updatedAt: string;
   updatedBy: string;
@@ -55,6 +56,11 @@ export interface UpdateAuditStamp {
   updatedBy: string;
 }
 
+/** Creator identity is an immutable server-assigned User ID, never a username. */
+export function isRecordCreator(userId: string, record: SysBOEntity | undefined): boolean {
+  return !!userId && record?.createdById === userId;
+}
+
 /**
  * Central audit service.
  *
@@ -62,6 +68,7 @@ export interface UpdateAuditStamp {
  *
  *   createdAt
  *   createdBy
+ *   createdById
  *   updatedAt
  *   updatedBy
  *
@@ -94,9 +101,13 @@ export class AuditService {
     const now = new Date().toISOString();
 
     return {
+      // Creation origin is trusted request state, never a caller-controlled field.
+      platformId: apiContextRuntime.currentPlatformId(),
+
       createdAt: now,
 
       createdBy: actor.userName,
+      createdById: actor.source === 'user' ? (actor.userId ?? null) : null,
 
       updatedAt: now,
 

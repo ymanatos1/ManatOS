@@ -255,3 +255,21 @@ html[data-ui-theme='lighter'] .header .brand-logo-lighter {
   border-radius: 0.5rem;
   border: 1px solid var(--manatos-border);
 }
+
+/* Display-only projection of the trusted browser session (never an auth grant). */
+.header .header-session-indicator {
+  display: inline-block;
+  width: 0.75rem;
+  height: 0.75rem;
+  flex: 0 0 0.75rem;
+  border-radius: 50%;
+  background: #89939d;
+  border: 1px solid #fff9;
+  vertical-align: middle;
+}
+.header .header-session-indicator[data-status='active'] {
+  background: #22c55e;
+}
+.header .header-session-indicator[data-status='expired'] {
+  background: #ee9b28;
+}

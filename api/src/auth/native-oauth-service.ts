@@ -1,12 +1,12 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { AppError, type ExternalProviderKey, type SysBOUser } from '@manatos/shared';
+import { AppError, type ExternalProviderKey } from '@manatos/shared/modern';
 import type {
   SysBOExtAuthProviderService,
   RuntimeExternalAuthProvider,
 } from '../services/sysbo/external-auth-provider-service.js';
 import type { ExternalIdentityService } from '../services/identity/external-identity-service.js';
 import type { SysBOUserService } from '../services/sysbo/user-service.js';
-import { accessTokenStore, type SessionClientInfo } from './access-token-store.js';
+import type { SessionClientInfo } from './access-token-store.js';
 import { nativeAuthorizationUrl, nativeProviderIdentity } from './native-oauth-provider.js';
 import { config } from '../config.js';
 
@@ -191,8 +191,8 @@ export class NativeOAuthService {
       };
     }
     if (attempt.status !== 'completed' || !attempt.userId) this.throwTerminal(attempt.status);
-    const user = await this.users.get(attempt.userId);
-    // Repository calls can interleave with Cancel, expiry, or another Claim.
+    const user = this.users.getCommittedUser(attempt.userId, false);
+    // Subsequent asynchronous calls can interleave with Cancel, expiry, or another Claim.
     // Preserve an existing terminal result rather than overwriting it.
     if (!user?.enabled || !user.emailVerified)
       this.failClaim(attempt, 'Linked user is no longer eligible for sign-in.');
@@ -223,10 +223,15 @@ export class NativeOAuthService {
     attempt.status = 'redeemed';
     attempt.completedAt = Date.now();
     try {
-      const token = accessTokenStore.create(user, config.API_ACCESS_TOKEN_MINUTES, {
-        ...clientInfo,
-        ...(attempt.clientName ? { clientName: attempt.clientName } : {}),
-      });
+      const token = this.users.issueSession(
+        user,
+        config.API_ACCESS_TOKEN_MINUTES,
+        {
+          ...clientInfo,
+          ...(attempt.clientName ? { clientName: attempt.clientName } : {}),
+        },
+        attempt.provider,
+      );
       return {
         pending: false as const,
         data: {
@@ -235,7 +240,7 @@ export class NativeOAuthService {
           sessionId: token.tokenId,
           expiresInSeconds: config.API_ACCESS_TOKEN_MINUTES * 60,
           expiresAt: new Date(token.expiresAt).toISOString(),
-          user: this.publicUser(user),
+          user: token.user,
         },
       };
     } catch {
@@ -285,7 +290,7 @@ export class NativeOAuthService {
       );
       const link = await this.identities.find(identity.provider, identity.subject);
       if (!link?.enabled) throw new Error('External identity is not linked.');
-      const user = await this.users.get(link.userId);
+      const user = this.users.getCommittedUser(link.userId, false);
       if (!user?.enabled || !user.emailVerified) throw new Error('Linked user is not eligible.');
       if (attempt.status !== 'processing' || attempt.expiresAt <= Date.now()) return null;
       const approvalToken = randomSecret();
@@ -364,10 +369,5 @@ export class NativeOAuthService {
       codes[status] ?? 'NATIVE_OAUTH_FAILED',
       `Native authentication attempt is ${status}.`,
     );
-  }
-
-  private publicUser(user: SysBOUser) {
-    const { passwordHash, ...safe } = user;
-    return { ...safe, hasPassword: Boolean(passwordHash) };
   }
 }

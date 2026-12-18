@@ -50,6 +50,7 @@ export const sysBOApplicationsMetadata: SysBOMetadata<SysBOApplication> = {
       key: 'pictures',
       label: '@EN.platforms.protocrm.applications.applications.label.Pictures' /* Pictures */,
       type: 'pictures',
+      collectionKey: 'id',
       order: 60,
       nullable: true,
       applicationManaged: true,

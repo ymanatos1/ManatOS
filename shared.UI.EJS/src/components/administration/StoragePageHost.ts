@@ -1,4 +1,6 @@
+import { localizeKnownStorageStatus } from '@manatos/shared/modern';
 import {
+  storageDeleteConfirmation,
   UiBrowserAdministrationClient,
   type UiStorageAdapter,
   type UiStorageConfiguration,
@@ -37,8 +39,10 @@ export function mountStoragePageHost(
   let confirmation: UiSurfaceHandle | null = null;
   let draggingConfigurationId = '';
   const view = { language } as StorageView;
-  const local = (en: string, el: string): string => e(t(view, en, el));
+  const local = (reference: string, legacyGreek?: string): string =>
+    e(t(view, reference, legacyGreek));
   const translate = (value: string): string => tr(view, value);
+  const statusText = (value: string): string => e(localizeKnownStorageStatus(value, language()));
   const adapter = (id: string): UiStorageAdapter | undefined =>
     snapshot?.adapters.find((item) => item.id === id);
   const canSelect = (item: UiStorageConfiguration): boolean =>
@@ -54,9 +58,9 @@ export function mountStoragePageHost(
     return url?.startsWith('/images/storage-adapters/') ? url : '/images/storage-adapters/json.svg';
   };
   const statusLabel = (item: UiStorageConfiguration): string => {
-    if (item.id === snapshot?.runningConfigurationId) return t(view, 'Current', 'Τρέχον');
-    if (item.id === snapshot?.selectedConfigurationId) return t(view, 'Selected', 'Επιλεγμένο');
-    return tr(view, item.status);
+    if (item.id === snapshot?.runningConfigurationId) return t(view, '@SETTINGS.StorageCurrent');
+    if (item.id === snapshot?.selectedConfigurationId) return t(view, '@SETTINGS.StorageSelected');
+    return statusText(item.status);
   };
   const statusClass = (item: UiStorageConfiguration): string => {
     if (item.id === snapshot?.runningConfigurationId) return 'text-bg-primary';
@@ -73,46 +77,46 @@ export function mountStoragePageHost(
     if (disposed) return;
     body.innerHTML = `
       <section class="card shadow-sm mb-3"><header class="card-header d-flex justify-content-between align-items-center gap-2">
-      <div><h2 class="h5 mb-1"><i class="bi bi-database-gear me-2"></i>${local('Storage', 'Αποθήκευση')}</h2><small class="text-secondary">${local('Configure the datastore selected for the next API startup.', 'Ρυθμίστε την αποθήκευση για την επόμενη εκκίνηση του API.')}</small></div>
-      ${readOnly ? '' : `<button type="button" class="btn btn-primary btn-sm" data-storage-page-action="add" ${busy ? 'disabled' : ''}>${local('Add configuration', 'Νέα ρύθμιση')}</button>`}</header>
-      <div class="card-body">${readOnly ? `<div class="alert alert-info">${local('Inspection only. Only Administrators can change storage settings.', 'Μόνο οι διαχειριστές μπορούν να αλλάξουν ρυθμίσεις.')}</div>` : ''}
-      <div class="alert alert-warning">${local('Selection takes effect only after API restart. The running datastore is not switched.', 'Η αλλαγή ενεργοποιείται μόνο μετά την επανεκκίνηση του API.')}</div>
+      <div><h2 class="h5 mb-1"><i class="bi bi-database-gear me-2"></i>${local('@SETTINGS.StorageStorage')}</h2><small class="text-secondary">${local('@SETTINGS.StorageConfigureDatastoreSelectedNextAPIStartup')}</small></div>
+      ${readOnly ? '' : `<button type="button" class="btn btn-primary btn-sm" data-storage-page-action="add" ${busy ? 'disabled' : ''}>${local('@SETTINGS.StorageAddConfiguration')}</button>`}</header>
+      <div class="card-body">${readOnly ? `<div class="alert alert-info">${local('@SETTINGS.StorageInspectionOnlyOnlyAdministratorsCanChangeStorageSettings')}</div>` : ''}
+      <div class="alert alert-warning">${local('@SETTINGS.StorageSelectionTakesEffectOnlyAfterAPIRestartRunning')}</div>
       ${error ? `<div class="alert alert-danger" role="alert">${e(error)}</div>` : ''}
       ${notice ? `<div class="alert alert-success" role="status">${e(notice)}</div>` : ''}
       ${
         loading
-          ? `<p role="status">${local('Loading storage settings…', 'Φόρτωση ρυθμίσεων…')}</p>`
+          ? `<p role="status">${local('@SETTINGS.StorageLoadingStorageSettings')}</p>`
           : snapshot
             ? `
-        <div class="row g-2 mb-3 align-items-end"><div class="col-md-8"><div class="form-label">${local('Storage configuration for next API start', 'Αποθήκευση στην επόμενη εκκίνηση')}</div>
+        <div class="row g-2 mb-3 align-items-end"><div class="col-md-8"><div class="form-label">${local('@SETTINGS.StorageStorageConfigurationNextApiStart')}</div>
         <details class="storage-rich-picker" data-storage-next-picker>
-          <summary class="btn btn-outline-secondary w-100 text-start d-flex align-items-center justify-content-between gap-2" aria-label="${local('Storage configuration for next API start', 'Αποθήκευση στην επόμενη εκκίνηση')}" ${readOnly || busy ? 'aria-disabled="true" tabindex="-1"' : ''}>
+          <summary class="btn btn-outline-secondary w-100 text-start d-flex align-items-center justify-content-between gap-2" aria-label="${local('@SETTINGS.StorageStorageConfigurationNextApiStart')}" ${readOnly || busy ? 'aria-disabled="true" tabindex="-1"' : ''}>
           ${(() => {
             const active = snapshot.configurations.find((entry) => entry.id === selected);
             return active
-              ? `<span class="d-flex align-items-center gap-2 min-w-0"><strong class="text-truncate">${e(active.name)}</strong><span>—</span><img src="${e(logo(adapter(active.adapterId)))}" alt="" width="20" height="20"><span class="text-truncate">${translate(adapter(active.adapterId)?.name ?? active.adapterId)}</span><span class="small text-secondary text-nowrap">${translate(active.status)} (${translate(active.stage)})</span></span>`
-              : `<span>${local('Choose storage configuration', 'Επιλέξτε ρύθμιση αποθήκευσης')}</span>`;
+              ? `<span class="d-flex align-items-center gap-2 min-w-0"><strong class="text-truncate">${e(active.name)}</strong><span>—</span><img src="${e(logo(adapter(active.adapterId)))}" alt="" width="20" height="20"><span class="text-truncate">${translate(adapter(active.adapterId)?.name ?? active.adapterId)}</span><span class="small text-secondary text-nowrap">${statusText(active.status)} (${statusText(active.stage)})</span></span>`
+              : `<span>${local('@SETTINGS.StorageChooseStorageConfiguration')}</span>`;
           })()}
           <i class="bi bi-chevron-down ms-auto" aria-hidden="true"></i></summary>
-          <div class="storage-rich-picker-menu">${snapshot.configurations.map((item) => `<button type="button" class="storage-rich-option d-flex align-items-center gap-2 ${item.id === selected ? 'active' : ''}" data-storage-next-option="${e(item.id)}" ${canSelect(item) && !readOnly && !busy ? '' : 'disabled'}><strong class="text-truncate">${e(item.name)}</strong><span>—</span><img src="${e(logo(adapter(item.adapterId)))}" alt="" width="20" height="20"><span class="text-truncate">${translate(adapter(item.adapterId)?.name ?? item.adapterId)}</span><span class="small ms-auto text-nowrap">${translate(item.status)} (${translate(item.stage)})</span></button>`).join('')}</div>
+          <div class="storage-rich-picker-menu">${snapshot.configurations.map((item) => `<button type="button" class="storage-rich-option d-flex align-items-center gap-2 ${item.id === selected ? 'active' : ''}" data-storage-next-option="${e(item.id)}" ${canSelect(item) && !readOnly && !busy ? '' : 'disabled'}><strong class="text-truncate">${e(item.name)}</strong><span>—</span><img src="${e(logo(adapter(item.adapterId)))}" alt="" width="20" height="20"><span class="text-truncate">${translate(adapter(item.adapterId)?.name ?? item.adapterId)}</span><span class="small ms-auto text-nowrap">${statusText(item.status)} (${statusText(item.stage)})</span></button>`).join('')}</div>
         </details></div>
-        ${readOnly ? '' : `<div class="col-md-auto"><button type="button" class="btn btn-outline-primary" data-storage-page-action="select" ${busy || selected === snapshot.selectedConfigurationId ? 'disabled' : ''}>${local('Apply selection', 'Εφαρμογή επιλογής')}</button></div>`}</div>
-        ${snapshot.selectedConfigurationId !== snapshot.runningConfigurationId ? `<p class="text-warning-emphasis small">${local('Restart pending: selected and running configurations differ.', 'Εκκρεμεί επανεκκίνηση.')}</p>` : ''}
-        <div class="table-responsive"><table class="table table-sm align-middle"><thead><tr><th></th><th>${local('Name', 'Όνομα')}</th><th>${local('Adapter', 'Προσαρμογέας')}</th><th>${local('Status', 'Κατάσταση')}</th><th>${local('Stage', 'Στάδιο')}</th><th class="text-end">${local('Actions', 'Ενέργειες')}</th></tr></thead><tbody data-storage-configurations>
+        ${readOnly ? '' : `<div class="col-md-auto"><button type="button" class="btn btn-outline-primary" data-storage-page-action="select" ${busy || selected === snapshot.selectedConfigurationId ? 'disabled' : ''}>${local('@SETTINGS.StorageApplySelection')}</button></div>`}</div>
+        ${snapshot.selectedConfigurationId !== snapshot.runningConfigurationId ? `<p class="text-warning-emphasis small">${local('@SETTINGS.StorageRestartPendingSelectedRunningConfigurationsDiffer')}</p>` : ''}
+        <div class="table-responsive"><table class="table table-sm align-middle"><thead><tr><th></th><th>${local('@SETTINGS.StorageName')}</th><th>${local('@SETTINGS.StorageAdapter')}</th><th>${local('@SETTINGS.StorageStatus')}</th><th>${local('@SETTINGS.StorageStage')}</th><th class="text-end">${local('@SETTINGS.StorageActions')}</th></tr></thead><tbody data-storage-configurations>
         ${snapshot.configurations
           .map(
             (
               item,
-            ) => `<tr data-storage-configuration-id="${e(item.id)}" draggable="${!readOnly && !busy}"><td class="text-secondary text-center storage-configuration-drag-handle" title="${local('Drag to reorder', 'Σύρετε για αλλαγή σειράς')}">${readOnly ? '' : '<i class="bi bi-grip-vertical" aria-hidden="true"></i>'}</td>
+            ) => `<tr data-storage-configuration-id="${e(item.id)}" draggable="${!readOnly && !busy}"><td class="text-secondary text-center storage-configuration-drag-handle" title="${local('@SETTINGS.StorageDragReorder')}">${readOnly ? '' : '<i class="bi bi-grip-vertical" aria-hidden="true"></i>'}</td>
           <td class="fw-semibold">${e(item.name)}</td>
-          <td><span class="d-inline-flex align-items-center gap-2"><img src="${e(logo(adapter(item.adapterId)))}" alt="" width="22" height="22" class="rounded">${translate(adapter(item.adapterId)?.name ?? item.adapterId)}</span></td><td><span class="badge ${statusClass(item)}">${e(statusLabel(item))}</span></td><td>${translate(item.stage)}</td>
-          <td class="text-end text-nowrap"><button type="button" class="btn btn-sm btn-outline-secondary" data-storage-page-action="open" ${busy ? 'disabled' : ''}><i class="bi ${readOnly ? 'bi-eye' : 'bi-sliders'} me-1" aria-hidden="true"></i>${readOnly ? local('Inspect', 'Προβολή') : local('Configure', 'Ρύθμιση')}</button>
-          ${readOnly ? '' : `<button type="button" class="btn btn-sm btn-outline-danger ms-1" data-storage-page-action="delete" ${busy || item.id === snapshot!.runningConfigurationId || item.id === snapshot!.selectedConfigurationId ? 'disabled' : ''}><i class="bi bi-trash3 me-1" aria-hidden="true"></i>${local('Delete', 'Διαγραφή')}</button>`}</td></tr>`,
+          <td><span class="d-inline-flex align-items-center gap-2"><img src="${e(logo(adapter(item.adapterId)))}" alt="" width="22" height="22" class="rounded">${translate(adapter(item.adapterId)?.name ?? item.adapterId)}</span></td><td><span class="badge ${statusClass(item)}">${e(statusLabel(item))}</span></td><td>${statusText(item.stage)}</td>
+          <td class="text-end text-nowrap"><button type="button" class="btn btn-sm btn-outline-secondary" data-storage-page-action="open" ${busy ? 'disabled' : ''}><i class="bi ${readOnly ? 'bi-eye' : 'bi-sliders'} me-1" aria-hidden="true"></i>${readOnly ? local('@SETTINGS.StorageInspect') : local('@SETTINGS.StorageConfigure')}</button>
+          ${readOnly ? '' : `<button type="button" class="btn btn-sm btn-outline-danger ms-1" data-storage-page-action="delete" ${busy || item.id === snapshot!.runningConfigurationId || item.id === snapshot!.selectedConfigurationId ? 'disabled' : ''}><i class="bi bi-trash3 me-1" aria-hidden="true"></i>${local('@SETTINGS.StorageDelete')}</button>`}</td></tr>`,
           )
           .join('')}</tbody></table></div>`
             : ''
       }</div></section>
-      ${snapshot ? `<section class="card shadow-sm"><header class="card-header"><h3 class="h6 mb-1"><i class="bi bi-bug me-2"></i>${local('API storage CTX debugging', 'Διαγνωστικά CTX αποθήκευσης API')}</h3><p class="small text-secondary mb-0">${local('Persist post-operation API/storage CTX snapshots for later inspection.', 'Αποθήκευση στιγμιοτύπων CTX μετά από λειτουργίες API για μεταγενέστερο έλεγχο.')}</p></header><div class="card-body"><label class="form-check mb-2"><input class="form-check-input" type="checkbox" role="switch" data-storage-debug-enabled ${debugEnabled ? 'checked' : ''} ${readOnly || busy ? 'disabled' : ''}><span class="form-check-label">${local('Capture API / storage context snapshots', 'Καταγραφή στιγμιοτύπων API / αποθήκευσης')}</span></label><label class="form-label" for="storage-debug-path">${local('Output directory', 'Φάκελος εξόδου')}</label><input class="form-control font-monospace mb-2" id="storage-debug-path" data-storage-debug-path value="${e(debugDirectory)}" ${readOnly || busy ? 'disabled' : ''}><div class="form-text mb-2">${local('Default: ../data/logs/api/. Relative paths are resolved by the API process.', 'Προεπιλογή: ../data/logs/api/. Οι σχετικές διαδρομές υπολογίζονται από το API.')}</div>${readOnly ? '' : `<button class="btn btn-outline-primary btn-sm" type="button" data-storage-page-action="debug" ${busy ? 'disabled' : ''}>${local('Save diagnostics', 'Αποθήκευση διαγνωστικών')}</button>`}</div></section>` : ''}`;
+      ${snapshot ? `<section class="card shadow-sm"><header class="card-header"><h3 class="h6 mb-1"><i class="bi bi-bug me-2"></i>${local('@SETTINGS.StorageAPIStorageCTXDebugging')}</h3><p class="small text-secondary mb-0">${local('@SETTINGS.StoragePersistPostOperationAPIStorageCTXSnapshotsLater')}</p></header><div class="card-body"><label class="form-check mb-2"><input class="form-check-input" type="checkbox" role="switch" data-storage-debug-enabled ${debugEnabled ? 'checked' : ''} ${readOnly || busy ? 'disabled' : ''}><span class="form-check-label">${local('@SETTINGS.StorageCaptureAPIStorageContextSnapshots')}</span></label><label class="form-label" for="storage-debug-path">${local('@SETTINGS.StorageOutputDirectory')}</label><input class="form-control font-monospace mb-2" id="storage-debug-path" data-storage-debug-path value="${e(debugDirectory)}" ${readOnly || busy ? 'disabled' : ''}><div class="form-text mb-2">${local('@SETTINGS.StorageDefaultDataLogsApiRelativePathsResolvedApi')}</div>${readOnly ? '' : `<button class="btn btn-outline-primary btn-sm" type="button" data-storage-page-action="debug" ${busy ? 'disabled' : ''}>${local('@SETTINGS.StorageSaveDiagnostics')}</button>`}</div></section>` : ''}`;
   };
   const reload = async (): Promise<void> => {
     loading = true;
@@ -154,7 +158,7 @@ export function mountStoragePageHost(
   const open = (config: UiStorageConfiguration | null): void => {
     if (!snapshot || disposed || wizard?.isOpen() || (readOnly && !config)) return;
     wizard = surfaces.openStorageWizard(snapshot, config, readOnly, () => {
-      notice = t(view, 'Storage configuration saved.', 'Η ρύθμιση αποθηκεύτηκε.');
+      notice = t(view, '@SETTINGS.StorageStorageConfigurationSaved');
       void reload();
     });
     const opened = wizard;
@@ -171,15 +175,7 @@ export function mountStoragePageHost(
       return;
     const popup = surfaces.open('message.alert', {
       params: {
-        caption: { EN: 'Delete storage configuration', EL: 'Διαγραφή ρύθμισης αποθήκευσης' },
-        text: {
-          EN: `Delete storage configuration "${item.name}"? This removes only the saved configuration, not the target database, files, schema or data.`,
-          EL: `Διαγραφή ρύθμισης «${item.name}»; Διαγράφεται μόνο η αποθηκευμένη ρύθμιση, όχι η βάση, τα αρχεία, το σχήμα ή τα δεδομένα.`,
-        },
-        buttons: [
-          { id: 'dismiss', label: { EN: 'Cancel', EL: 'Άκυρον' } },
-          { id: 'delete', label: { EN: 'Delete', EL: 'Διαγραφή' }, tone: 'danger' },
-        ],
+        ...storageDeleteConfirmation(item.name),
       },
       events: { delete: 'storage-delete-confirmed' },
       allowXClosure: true,
@@ -205,7 +201,7 @@ export function mountStoragePageHost(
         return;
       void execute(
         () => api.deleteStorageConfiguration(item.id, controller.signal),
-        t(view, 'Configuration deleted.', 'Η ρύθμιση διαγράφηκε.'),
+        t(view, '@SETTINGS.StorageConfigurationDeleted'),
       );
     });
   };
@@ -245,11 +241,7 @@ export function mountStoragePageHost(
       if (targetConfig && canSelect(targetConfig))
         void execute(
           () => api.selectStorageConfiguration(targetConfig.id, controller.signal),
-          t(
-            view,
-            'Selection saved for next API restart.',
-            'Η επιλογή αποθηκεύτηκε για την επόμενη επανεκκίνηση.',
-          ),
+          t(view, '@SETTINGS.StorageSelectionSavedNextApiRestart'),
         );
     } else if (action === 'debug')
       void execute(
@@ -258,7 +250,7 @@ export function mountStoragePageHost(
             { apiStorageContextEnabled: debugEnabled, outputDirectory: debugDirectory },
             controller.signal,
           ),
-        t(view, 'Diagnostics settings saved.', 'Οι διαγνωστικές ρυθμίσεις αποθηκεύτηκαν.'),
+        t(view, '@SETTINGS.StorageDiagnosticsSettingsSaved'),
       );
   };
   const onInput = (event: Event): void => {
@@ -324,7 +316,7 @@ export function mountStoragePageHost(
     }
     void execute(
       () => api.reorderStorageConfigurations(ids, controller.signal),
-      t(view, 'Order updated.', 'Η σειρά ενημερώθηκε.'),
+      t(view, '@SETTINGS.StorageOrderUpdated'),
     );
   };
   const onDragEnd = (): void => {

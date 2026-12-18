@@ -11,7 +11,11 @@
  * Invariant: only the owning Surface creates/disposes #level; no component
  * may duplicate a canonical data value in its private state.
  */
-import type { MetadataLanguage } from '@manatos/shared';
+import type {
+  ExpressionEvaluationCaller,
+  ScopedExpressionEvaluationOptions,
+  MetadataLanguage,
+} from '@manatos/shared/modern';
 
 /** Framework-independent semantic content and tree contracts. */
 export interface UiSemanticContentDefinition {
@@ -41,6 +45,26 @@ export function uiComponentServiceToken<T>(label: string): UiComponentServiceTok
 /** Language is a live Host capability: no embedded component caches locale in CTX. */
 export const UI_COMPONENT_LANGUAGE =
   uiComponentServiceToken<() => MetadataLanguage>('uis.current-language');
+
+/** Read-only expression evaluation capability, independent of CTX storage. */
+export interface UiEmbeddedExpressionContext {
+  evaluateExpression(
+    expression: string,
+    currentCtxNode: unknown,
+    caller: ExpressionEvaluationCaller,
+    options?: ScopedExpressionEvaluationOptions,
+  ): unknown;
+}
+
+/** Live runtime CTX facts for evaluator-backed metadata; never cached in child components. */
+export const UI_COMPONENT_EXPRESSION_CONTEXT =
+  uiComponentServiceToken<() => UiEmbeddedExpressionContext>('uis.expression-context');
+
+/** Effective entity/enum catalogue supplied by the owning native CTX2 surface. */
+export const UI_COMPONENT_RUNTIME_CATALOGUE =
+  uiComponentServiceToken<() => import('./ctx2-ui-root.js').UiRuntimeCatalogue>(
+    'uis.runtime-catalogue',
+  );
 
 /** Services are ordinary injected capabilities, never copied into CTX. */
 export interface UiEmbeddedServiceResolver {
@@ -115,6 +139,8 @@ export interface UiEmbeddedLayoutWriter {
  */
 export interface UiEmbeddedControlEvent {
   readonly type: 'control-input';
+  /** A change without a preceding input also completes the edit. */
+  readonly completed?: boolean;
   readonly control: 'checkbox' | 'number' | 'select' | 'text' | 'duration';
   readonly value: string;
   readonly checked?: boolean;
@@ -137,6 +163,7 @@ export interface UiEmbeddedActionEvent {
  */
 export interface UiEmbeddedInteractionEvent {
   readonly type: string;
+  readonly completed?: boolean;
   readonly key?: string;
   readonly code?: string;
   readonly field?: string;
@@ -293,4 +320,10 @@ export class UiEmbeddedComponentRegistry {
   has(kind: string): boolean {
     return this.entries.has(kind);
   }
+}
+
+/** Neutral Page/Popup draft shape; historical and native presenters share it. */
+export interface UiEmbeddedSurfaceLevel {
+  readonly state: Record<string, unknown>;
+  readonly data: Record<string, unknown>;
 }

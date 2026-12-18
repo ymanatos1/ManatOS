@@ -8,19 +8,22 @@
     (click)="toggle()"
   >
     <i class="bi bi-grid" aria-hidden="true"></i>
-    {{ language() === 'EL' ? 'Προβολή' : 'View' }} ({{ selectedLabel() }})
+    {{ uiText('EntryView', language()) }}
     <i class="bi bi-chevron-down" aria-hidden="true"></i>
   </button>
   @if (open()) {
-  <div class="manatos-entry-ui-view-menu" role="group">
+  <div class="manatos-entry-ui-view-menu manatos-uis-view-menu" role="menu">
     @for (view of views(); track view.key) {
     <button
       type="button"
       [disabled]="busy() || !view.available"
-      [attr.aria-pressed]="selected() === view.key"
+      class="manatos-uis-view-option"
+      role="menuitemradio"
+      [attr.aria-checked]="selected() === view.key"
       (click)="select(view.key)"
     >
-      {{ view.label }}
+      <i class="bi bi-check-lg manatos-uis-view-check" aria-hidden="true"></i>
+      <span>{{ view.label }}</span>
     </button>
     }
   </div>

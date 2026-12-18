@@ -1,8 +1,9 @@
-import { type UiPopupSafeField, UiPopupRuntime } from '@manatos/shared-ui';
+import type { PopupPresentationRuntime } from './PopupPresentationContracts.js';
+import { type UiPopupSafeField } from '@manatos/shared-ui';
 
 /** Per-popup, live view of the canonical runtime. Never copies credential bytes. */
 export class PopupContext {
-  constructor(readonly runtime: UiPopupRuntime) {}
+  constructor(readonly runtime: PopupPresentationRuntime) {}
 
   get level() {
     return this.runtime.level;

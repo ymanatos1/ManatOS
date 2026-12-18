@@ -1,0 +1,15 @@
+.sign-in-notice {
+  margin: 1rem 0 0;
+  padding: 0.65rem 0.8rem;
+  border: 1px solid #b6d4fe;
+  border-radius: 0.375rem;
+  background: #cfe2ff;
+  color: #084298;
+  font-size: calc(0.875rem * var(--manatos-font-scale));
+}
+
+.sign-in-notice-danger {
+  border-color: #f1aeb5;
+  background: #f8d7da;
+  color: #842029;
+}

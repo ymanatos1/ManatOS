@@ -1,4 +1,4 @@
-import { DEFAULT_LANGUAGE_ID } from '@manatos/shared';
+import { DEFAULT_LANGUAGE_ID } from '@manatos/shared/modern';
 
 export type UiTheme = 'lighter' | 'darker';
 export type UiLanguage = string;

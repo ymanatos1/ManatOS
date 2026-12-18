@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
+// Historical owner comparison: explicit oracle, not the CTX2 public barrel.
+import { ApplicationState } from '@manatos/shared-ui/legacy-oracle';
 import {
-  ApplicationState,
   DEFAULT_UI_THEME,
   createMemoryUiStateRuntime,
   getUiPlatforms,

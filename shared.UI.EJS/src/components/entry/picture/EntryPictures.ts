@@ -1,27 +1,27 @@
-import type {
-  ContextTreeRuntime,
-  ManatOSRuntimeRootContext,
-  MetadataLanguage,
-} from '@manatos/shared';
+import type { MetadataLanguage } from '@manatos/shared/modern';
 import {
-  PicturePendingResources,
+  Ctx2UiRoot,
+  Ctx2UiEntryPageRuntime,
   pictureEditorPolicy,
   assertPictureSource,
   pendingPictureDescriptor,
+  uiBrowserUuid,
   type PreparedPicture,
-  type UiEntryPageRuntime,
   type UiLanguageDefinition,
 } from '@manatos/shared-ui';
 import { PictureEditorPopup } from './PictureEditorPopup.js';
 
 /** Private image bytes belong to the Entry instance; history contains descriptors only. */
 export class EntryPictures {
-  private readonly resources = new PicturePendingResources();
+  private get resources() {
+    return this.runtime.content!.pictureResources;
+  }
   private popup: PictureEditorPopup | null = null;
   private disposed = false;
+  private readonly stopNative: (() => void) | null;
   constructor(
-    private readonly tree: ContextTreeRuntime<ManatOSRuntimeRootContext>,
-    private readonly runtime: UiEntryPageRuntime,
+    private readonly tree: Ctx2UiRoot,
+    private readonly runtime: Ctx2UiEntryPageRuntime,
     private readonly root: HTMLElement,
     private readonly entityKey: string,
     private readonly language: () => MetadataLanguage,
@@ -32,7 +32,29 @@ export class EntryPictures {
     private readonly languages: () => readonly UiLanguageDefinition[] = () => [],
     private readonly changeLanguage: (language: string) => void = () => {},
     private readonly fontScale: () => number = () => 100,
-  ) {}
+  ) {
+    const entry = runtime;
+    if (
+      !(tree instanceof Ctx2UiRoot) ||
+      !entry.isActive ||
+      tree.context.getNode(entry.levelPath) !== entry.surface.level
+    )
+      throw new Error('Entry picture owner is missing or retired');
+    // External root deletion bypasses EJS destroy(). Release private image
+    // bytes without initiating a competing child deletion mid-CTX teardown.
+    this.stopNative = tree.context.subscribe(
+      entry.surface.level,
+      'deleting',
+      () => {
+        this.disposed = true;
+        this.popup = null; // its native child independently releases DOM/URLs
+      },
+      { includeDescendants: false, label: 'ejs-entry:picture-owner-retiring' },
+    );
+  }
+  private get isActive(): boolean {
+    return !this.disposed && this.runtime.isActive && this.tree.isReady;
+  }
   /** No second CTX data store or separate set-field authorization path. */
   async handle(
     event: CustomEvent<{
@@ -46,13 +68,13 @@ export class EntryPictures {
     }>,
   ): Promise<void> {
     const { field, action } = event.detail;
-    if (this.disposed || !this.runtime.level.state.fields[field]?.editable) return;
+    if (!this.isActive || !this.runtime.level.state.fields[field]?.editable) return;
     const current = this.runtime.level.data.current?.[field];
     if (action === 'choose') {
       const files = event.detail.files ?? [];
       if (!files.length || this.popup) return;
       try {
-        const policy = pictureEditorPolicy(this.entityKey, field);
+        const policy = pictureEditorPolicy(this.entityKey, field, this.tree);
         for (const file of files) assertPictureSource(file, policy);
         const popup = new PictureEditorPopup(
           this.tree,
@@ -64,7 +86,7 @@ export class EntryPictures {
           this.language(),
           async (prepared) => {
             if (
-              this.disposed ||
+              !this.isActive ||
               this.popup !== popup ||
               !this.runtime.level.state.fields[field]?.editable
             )
@@ -79,6 +101,7 @@ export class EntryPictures {
           this.languages,
           this.changeLanguage,
           this.fontScale,
+          this.runtime.surface,
         );
         this.popup = popup;
         popup.open();
@@ -121,8 +144,10 @@ export class EntryPictures {
           await this.runtime.setField(field, updated);
         } else if (action === 'undo') await this.runtime.undoField(field);
         else if (action === 'redo') await this.runtime.redoField(field);
-        this.prune();
-        this.paint();
+        if (this.isActive) {
+          this.prune();
+          this.paint();
+        }
       } catch (error) {
         this.showError(field, error);
       }
@@ -133,10 +158,10 @@ export class EntryPictures {
     prepared: readonly PreparedPicture[],
     collection: boolean,
   ): Promise<void> {
-    if (!prepared.length) return;
+    if (!prepared.length || !this.isActive) return;
     const current = this.runtime.level.data.current?.[field];
     const descriptors = prepared.map((data) => {
-      const descriptor = pendingPictureDescriptor(data, `pending:${crypto.randomUUID()}`);
+      const descriptor = pendingPictureDescriptor(data, `pending:${uiBrowserUuid()}`);
       this.resources.add(descriptor, data);
       return descriptor;
     });
@@ -145,14 +170,17 @@ export class EntryPictures {
         field,
         collection ? [...(Array.isArray(current) ? current : []), ...descriptors] : descriptors[0],
       );
-      this.prune();
-      this.paint();
+      if (this.isActive) {
+        this.prune();
+        this.paint();
+      }
     } catch (error) {
       for (const descriptor of descriptors) this.resources.remove(descriptor.id);
       throw error;
     }
   }
   private showError(field: string, error: unknown): void {
+    if (!this.isActive) return;
     const slot = Array.from(this.root.querySelectorAll<HTMLElement>('[data-entry-field]')).find(
       (element) => element.dataset.entryField === field,
     );
@@ -177,6 +205,8 @@ export class EntryPictures {
     };
     Object.values(level.data.current ?? {}).forEach(visit);
     Object.values(level.data.original ?? {}).forEach(visit);
+    for (const collection of Object.values(level.data.relatedCollections ?? {}))
+      for (const row of collection.pendingRows ?? []) Object.values(row).forEach(visit);
     for (const history of Object.values(level.data.history))
       for (const change of history.changes) {
         visit(change.before);
@@ -185,7 +215,7 @@ export class EntryPictures {
     for (const id of this.resources.ids()) if (!used.has(id)) this.resources.remove(id);
   }
   paint(): void {
-    if (this.disposed) return;
+    if (!this.isActive) return;
     const current = this.runtime.level.data.current;
     const recordId = current?.id;
     this.root.setAttribute('data-entry-record-id', typeof recordId === 'string' ? recordId : '');
@@ -227,7 +257,7 @@ export class EntryPictures {
           const image = collection.querySelector<HTMLImageElement>(
             `[data-picture-item-image="${index}"]`,
           );
-          if (source && image) image.src = source;
+          if (source && image && image.getAttribute('src') !== source) image.src = source;
         });
       }
     }
@@ -249,8 +279,9 @@ export class EntryPictures {
     popup?.dispose();
   }
   dispose(): void {
+    if (this.disposed) return;
     this.disposed = true;
+    this.stopNative?.();
     this.close();
-    this.resources.clear();
   }
 }

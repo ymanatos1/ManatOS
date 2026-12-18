@@ -1,3 +1,4 @@
+import type { PopupPresentationRuntime } from '../surfaces/PopupPresentationContracts.js';
 /**
  * EJS Auth dispatcher: it owns only named child registration and recursive
  * placement. Intro, Section, EmailMethod, Providers, Note, Notice and the
@@ -14,7 +15,6 @@ import { NoticeContent } from './content/NoticeContent.js';
 import {
   type UiPageTemplateContext,
   type UiPopupContentDefinition,
-  type UiPopupRuntime,
   type UiPopupTabDefinition,
   type UiPopupIntroDefinition,
   type UiPopupSectionDefinition,
@@ -27,7 +27,7 @@ import {
 type ContentRenderer = (
   item: UiPopupContentDefinition,
   parent: HTMLElement,
-  popup: UiPopupRuntime,
+  popup: PopupPresentationRuntime,
   inputs: Map<string, HTMLInputElement>,
   render: () => void,
   reconcile: () => void,
@@ -132,6 +132,48 @@ export class AuthPopupContent {
       );
   }
 
+  /** Auth alone owns its tab layout and registered child placement. */
+  mount(
+    root: HTMLElement,
+    tab: UiPopupTabDefinition,
+    runtime: PopupPresentationRuntime,
+    inputs: Map<string, HTMLInputElement>,
+    render: () => void,
+    reconcile: () => void,
+  ): void {
+    const body = root.ownerDocument.createElement('div');
+    body.className = 'sign-in-body';
+    root.append(body);
+    const sectionsHost = root.ownerDocument.createElement('div');
+    sectionsHost.className =
+      tab.id === 'signin' || tab.id === 'methods' ? 'auth-methods-grid' : 'auth-detail-sections';
+    const itemsIn = (slot: 'intro' | 'sections' | 'tail') =>
+      tab.content.filter((item) => this.renderers.slot(item.kind) === slot);
+    for (const item of itemsIn('intro'))
+      this.appendContent(item, body, runtime, inputs, render, reconcile, tab);
+    const sections = itemsIn('sections');
+    for (const item of sections)
+      this.appendContent(item, sectionsHost, runtime, inputs, render, reconcile, tab);
+    if (sections.length) body.append(sectionsHost);
+    for (const item of itemsIn('tail'))
+      this.appendContent(item, body, runtime, inputs, render, reconcile, tab);
+    if (
+      tab.id === 'signin' &&
+      runtime.level.control?.invocation?.params['authMode'] === 'resignin' &&
+      runtime.level.control?.invocation?.params['method'] === 'password'
+    ) {
+      queueMicrotask(() => {
+        const password = inputs.get('password');
+        if (body.isConnected && password?.isConnected && !password.disabled)
+          password.focus({ preventScroll: true });
+      });
+    }
+  }
+
+  updateNotice(root: HTMLElement, popup: PopupPresentationRuntime): void {
+    this.notices.refresh(root, popup);
+  }
+
   /** Forward explicit intro work to its concrete component; keep this public adapter for existing callers. */
   loadIntro(
     element: HTMLElement,
@@ -147,7 +189,7 @@ export class AuthPopupContent {
    */
   refreshLanguage(
     element: HTMLElement,
-    runtime: UiPopupRuntime,
+    runtime: PopupPresentationRuntime,
     reconcile: (tabId: string) => void,
   ): void {
     this.section.refresh(element, runtime);
@@ -158,14 +200,14 @@ export class AuthPopupContent {
     this.intro.refresh(element, runtime, reconcile);
   }
 
-  updateProviders(root: HTMLElement, popup: UiPopupRuntime): void {
+  updateProviders(root: HTMLElement, popup: PopupPresentationRuntime): void {
     this.providers.refresh(root, popup);
   }
 
   appendContent(
     item: UiPopupContentDefinition,
     parent: HTMLElement,
-    popup: UiPopupRuntime,
+    popup: PopupPresentationRuntime,
     inputs: Map<string, HTMLInputElement>,
     render: () => void,
     reconcile: () => void = () => {},

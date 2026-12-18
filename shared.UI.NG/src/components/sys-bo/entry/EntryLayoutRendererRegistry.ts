@@ -12,8 +12,9 @@ import {
   EntryLayoutSpacerComponent,
   EntryLayoutGroupComponent,
 } from './EntryLayoutItems';
-import { EntryLayoutSummaryComponent } from './EntryLayoutSummaryComponent';
 import { EntryLayoutCollectionComponent } from './EntryLayoutCollectionComponent';
+import { EntryLayoutComponent } from './EntryLayoutComponent';
+import { EntryLayoutActionComponent } from './EntryLayoutActionComponent';
 
 export type EntryLayoutKind = UiEntryLayoutItem['kind'];
 /** UIS ownership: the explicit mapping of canonical layout kinds to Angular child renderers; no host switch. */
@@ -34,9 +35,10 @@ export class EntryLayoutRendererRegistry {
 export const entryLayoutRenderers = new EntryLayoutRendererRegistry()
   .register('field', EntryLayoutFieldComponent)
   .register('deferred', EntryLayoutDeferredComponent)
-  .register('summary', EntryLayoutSummaryComponent)
+  .register('action', EntryLayoutActionComponent)
   .register('collection', EntryLayoutCollectionComponent)
   .register('break', EntryLayoutBreakComponent)
   .register('spacer', EntryLayoutSpacerComponent)
   .register('column', EntryLayoutGroupComponent)
+  .register('component', EntryLayoutComponent)
   .register('inline', EntryLayoutGroupComponent);

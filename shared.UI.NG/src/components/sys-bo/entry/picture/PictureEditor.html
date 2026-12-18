@@ -24,8 +24,8 @@
       [disabled]="!ready()"
       (click)="chooseCropMode(mode)"
     >
-      {{ language() === 'EL' ? (mode === 'free' ? 'Ελεύθερη' : 'Αναλογική') : (mode === 'free' ?
-      'Free' : 'Proportional') }}
+      {{ mode === 'free' ? uiText('PictureFree', language()) : uiText('PictureProportional',
+      language()) }}
     </button>
     } }
   </div>
@@ -40,12 +40,10 @@
     (pointerup)="up($event)"
     (pointercancel)="up($event)"
     role="img"
-    aria-label="Picture crop preview"
+    [attr.aria-label]="uiText('PictureCropPreview', language())"
   ></canvas>
   <p class="manatos-picture-editor-help">
-    {{ language() === 'EL' ? 'Μετακινήστε ή μεγεθύνετε την εικόνα. Επιλέξτε περιοχή περικοπής
-    σύροντας πάνω στην εικόνα.' : 'Move or zoom the picture, or select Crop area and drag over the
-    portion to keep.' }}
+    {{ uiText('PictureMoveZoomPictureSelectCropAreaDragOver', language()) }}
   </p>
   <label class="manatos-picture-editor-zoom">
     <i class="bi bi-image" aria-hidden="true"></i>
@@ -57,7 +55,7 @@
       step="0.01"
       [value]="zoom()"
       (input)="changeZoom($event)"
-      [attr.aria-label]="language()==='EL' ? 'Μεγέθυνση' : 'Picture zoom'"
+      [attr.aria-label]="uiText('PicturePictureZoom', language())"
     />
     <i class="bi bi-zoom-in" aria-hidden="true"></i>
   </label>

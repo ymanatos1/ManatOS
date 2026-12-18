@@ -3,13 +3,16 @@ import {
   allSysBOMetadata,
   type EntityResolver,
   type SysBOEntity,
-} from '@manatos/shared';
+  type SysBOMetadata,
+} from '@manatos/shared/modern';
 
 import type {
   AuthorizationService,
   AuthorizationSubject,
 } from '../../auth/authorization-service.js';
+import { apiContextRuntime } from '../../context/api-context-runtime.js';
 import type { InMemoryDataStore } from '../../storage/in-memory-data-store.js';
+import { projectRuntimeRecord } from '../sysbo/runtime-record-projection.js';
 
 /**
  * Current adapter-backed implementation of the generic expression EntityResolver.
@@ -37,13 +40,22 @@ export class DataStoreEntityResolver implements EntityResolver {
     private readonly store: InMemoryDataStore,
     private readonly authorization?: AuthorizationService,
     private readonly subject?: AuthorizationSubject,
+    // Trusted persisted calculations may resolve effective extension and inverse
+    // values. The public expression capability retains its existing read surface.
+    private readonly effectiveRecord = false,
   ) {}
 
   async getById(entityKey: string, id: unknown): Promise<Readonly<Record<string, unknown>> | null> {
     const normalizedId = String(id ?? '');
     if (!entityKey || !normalizedId) return null;
 
-    const metadata = allSysBOMetadata[entityKey as keyof typeof allSysBOMetadata];
+    // Standalone trusted evaluation has no HTTP platform selection. Authenticated
+    // API requests always use the selected physical CTX2 runtime instead.
+    const metadata = (apiContextRuntime.hasRequestExecutionScope()
+      ? apiContextRuntime.entityMetadata(entityKey)
+      : allSysBOMetadata[
+          entityKey as keyof typeof allSysBOMetadata
+        ]) as unknown as SysBOMetadata<SysBOEntity> | null;
 
     if (!metadata) {
       throw new ExpressionEvaluationError(
@@ -76,10 +88,13 @@ export class DataStoreEntityResolver implements EntityResolver {
         .filter(([, field]) => field.sensitive !== true)
         .map(([key]) => key),
     ]);
+    const source = this.effectiveRecord
+      ? projectRuntimeRecord(this.store, entityKey, metadata.fieldDefinition, record)
+      : record;
     const projected = Object.fromEntries(
       [...readableKeys]
-        .filter((key) => Object.prototype.hasOwnProperty.call(record, key))
-        .map((key) => [key, record[key]]),
+        .filter((key) => Object.prototype.hasOwnProperty.call(source, key))
+        .map((key) => [key, source[key]]),
     );
 
     this.cache.set(cacheKey, projected);

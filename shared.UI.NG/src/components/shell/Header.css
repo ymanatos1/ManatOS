@@ -243,7 +243,9 @@
   top: calc(100% + 0.5rem);
   right: 0;
   z-index: 1100;
-  min-width: 235px;
+  width: max-content;
+  min-width: min(235px, calc(100vw - 2rem));
+  max-width: calc(100vw - 2rem);
   border: 1px solid var(--manatos-border);
   border-radius: 0.5rem;
   background: var(--manatos-surface);
@@ -282,7 +284,10 @@
   font-size: calc(0.92rem * var(--manatos-font-scale));
   font-weight: 700;
   line-height: 1.4;
-  overflow-wrap: anywhere;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .header .header-account-photo {
@@ -293,6 +298,7 @@
 }
 
 .header .header-account-menu-photo {
+  flex-shrink: 0;
   width: 2.5rem;
   height: 2.5rem;
   object-fit: cover;
@@ -301,6 +307,7 @@
 }
 
 .header .header-account-menu-fallback {
+  flex-shrink: 0;
   font-size: 2.4rem;
   line-height: 1;
   color: var(--manatos-muted);
@@ -347,4 +354,22 @@
 .header .header-account-item:disabled {
   opacity: 0.52;
   cursor: not-allowed;
+}
+
+/* Display-only projection of the trusted browser session (never an auth grant). */
+.header .header-session-indicator {
+  display: inline-block;
+  width: 0.75rem;
+  height: 0.75rem;
+  flex: 0 0 0.75rem;
+  border-radius: 50%;
+  background: #89939d;
+  border: 1px solid #fff9;
+  vertical-align: middle;
+}
+.header .header-session-indicator[data-status='active'] {
+  background: #22c55e;
+}
+.header .header-session-indicator[data-status='expired'] {
+  background: #ee9b28;
 }

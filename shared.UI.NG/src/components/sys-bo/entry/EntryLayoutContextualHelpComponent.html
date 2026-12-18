@@ -1,0 +1,41 @@
+<section
+  class="manatos-entry-help"
+  [attr.data-entry-layout-id]="item().layoutId"
+  [attr.data-entry-component-key]="item().component.key"
+  [style.--manatos-entry-span]="item().span"
+>
+  <details [open]="!collapsed()" (toggle)="toggle($event)">
+    <summary>{{ help()?.title ?? item().label }}</summary>
+    @if (help(); as content) {
+    <div class="manatos-entry-help-content">
+      @if (content.introduction) {
+      <p>{{ content.introduction }}</p>
+      } @if (content.steps?.length) {
+      <ul>
+        @for (step of content.steps ?? []; track $index) {
+        <li>{{ step }}</li>
+        }
+      </ul>
+      } @if (content.configuredRule) {
+      <p class="manatos-entry-help-rule">{{ content.configuredRule }}</p>
+      } @for (section of content.sections ?? []; track $index) {
+      <div class="manatos-entry-help-section">
+        <div class="manatos-entry-help-section-title">{{ section.title }}</div>
+        <ul>
+          @for (step of section.steps; track $index) {
+          <li>{{ step }}</li>
+          }
+        </ul>
+      </div>
+      } @if (content.warning) {
+      <p class="manatos-entry-help-warning">
+        <strong>{{ important() }}</strong>
+        {{ content.warning }}
+      </p>
+      }
+    </div>
+    } @else {
+    <p role="status">{{ loading() ? waiting() : unavailable() }}</p>
+    }
+  </details>
+</section>

@@ -3,6 +3,8 @@ import { PL_TEXT } from './pl.js';
 import { SS_TEXT } from './ss.js';
 import { EN_TEXT } from './en.js';
 import { CM_TEXT } from './cm.js';
+import { UIS_TEXT } from './uis.js';
+import { SETTINGS_TEXT } from './settings.js';
 
 /** One source catalogue, duplicated in host builds, never maintained separately. */
 export const METADATA_TEXT = {
@@ -11,6 +13,8 @@ export const METADATA_TEXT = {
   SS: SS_TEXT,
   EN: EN_TEXT,
   CM: CM_TEXT,
+  UIS: UIS_TEXT,
+  SETTINGS: SETTINGS_TEXT,
 } as const;
 export type MetadataLanguage = 'EN' | 'EL';
 export type MultilingualLiteral = Readonly<{ EN: string; EL?: string }>;
@@ -23,7 +27,7 @@ export function resolveMetadataText(
   if (typeof value !== 'string') return value[language] ?? value.EN;
   if (value.startsWith('@@')) return value.slice(1);
   if (!value.startsWith('@')) return value;
-  const match = /^@(CO|PL|SS|EN|CM)\.(.+)$/.exec(value);
+  const match = /^@(CO|PL|SS|EN|CM|UIS|SETTINGS)\.(.+)$/.exec(value);
   if (!match) return value;
   const group = METADATA_TEXT[match[1] as keyof typeof METADATA_TEXT] as Readonly<
     Record<string, MultilingualLiteral>

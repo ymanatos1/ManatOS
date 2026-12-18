@@ -1,4 +1,4 @@
-import { resolveMetadataText, type MetadataLanguage } from '@manatos/shared';
+import { resolveMetadataText, type MetadataLanguage } from '@manatos/shared/modern';
 import {
   applyDocumentFontScale,
   BrowserUiPageContentSource,
@@ -8,7 +8,7 @@ import {
   mountDocumentationBrowser,
   renderUiPage,
   documentationPopupState,
-  type ApplicationState,
+  type Ctx2ApplicationState,
   type DocumentationBrowserHost,
   type DocumentationLocation,
   type DocumentationPopupState,
@@ -26,7 +26,7 @@ export interface DocumentationPopupOptions {
 }
 
 export interface DocumentationPopupMountOptions {
-  state: ApplicationState;
+  state: Ctx2ApplicationState;
   initialLocation: DocumentationLocation;
   fontScalePercent: number;
   locationChanged?: (location: DocumentationLocation) => void;

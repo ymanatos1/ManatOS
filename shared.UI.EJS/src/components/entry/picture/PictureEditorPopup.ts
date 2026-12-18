@@ -1,10 +1,9 @@
-import type {
-  ContextTreeRuntime,
-  ManatOSRuntimeRootContext,
-  MetadataLanguage,
-} from '@manatos/shared';
+import { resolveMetadataText } from '@manatos/shared/modern';
+import type { MetadataLanguage } from '@manatos/shared/modern';
 import {
-  UiHostLevelRuntime,
+  Ctx2UiRoot,
+  Ctx2UiSurfaceRuntime,
+  createUiSurfaceResult,
   createUiSurfaceInvocation,
   createUiSemanticLayoutNode,
   type PictureEditorPolicy,
@@ -16,21 +15,83 @@ import { PopupTitle, type MountedPopupTitle } from '../../surfaces/PopupTitle.js
 import { renderNativeComponent } from '../../native-template.js';
 
 type Rect = { x: number; y: number; width: number; height: number };
-type EditorLevel = {
-  control: {
-    host: 'popup';
-    kind: string;
-    instanceId: string;
-    invocation: ReturnType<typeof createUiSurfaceInvocation>;
-  };
-  state: { currentIndex: number; busy: boolean; error: string | null };
-  layout: {
-    editor: ReturnType<typeof createUiSemanticLayoutNode>;
-    actions: ReturnType<typeof createUiSemanticLayoutNode>;
-  };
-  data: { field: string; totalFiles: number };
-};
 let pictureSequence = 0;
+
+/** A picture editor is an ordinary nested UIS Popup. Its physical owner must
+ * be the exact Entry surface, not a path-matched substitute or second CTX tree.
+ * The decoded image, prepared bytes and object URLs remain private to the EJS
+ * component and never become CTX values. */
+export function createPictureEditorSurface(
+  context: Ctx2UiRoot,
+  parentLevelPath: string,
+  field: string,
+  totalFiles: number,
+  nativeParent: Ctx2UiSurfaceRuntime,
+  onNativeRetired?: () => void,
+): Ctx2UiSurfaceRuntime {
+  const invocation = createUiSurfaceInvocation({ params: { field } });
+  const control = {
+    host: 'popup' as const,
+    kind: 'picture-editor',
+    instanceId: `ejs-picture-editor-${++pictureSequence}`,
+    invocation,
+  };
+  const contents = () => ({
+    state: { currentIndex: 0, busy: false, error: null },
+    layout: {
+      editor: createUiSemanticLayoutNode(
+        'picture-editor',
+        'editor',
+        'PictureEditor',
+        '[data-picture-editor]',
+      ),
+      actions: createUiSemanticLayoutNode(
+        'picture-actions',
+        'actions',
+        'PictureEditorActions',
+        '[data-picture-editor-actions]',
+      ),
+    },
+    data: { field, totalFiles },
+  });
+  if (
+    !nativeParent?.isActive ||
+    nativeParent.levelPath !== parentLevelPath ||
+    context.context.getNode(parentLevelPath) !== nativeParent.level ||
+    nativeParent.hasChild()
+  ) {
+    throw new Error('Native picture editor requires an available physical parent');
+  }
+  const surface = new Ctx2UiSurfaceRuntime(
+    context,
+    control,
+    (nodes) => {
+      nodes.control.addChild('invocation', undefined, null, 'ui-invocation').populate(invocation);
+      nodes.control
+        .addChild('result', undefined, null, 'ui-result')
+        .populate(createUiSurfaceResult());
+      const content = contents();
+      for (const [key, value] of Object.entries(content.state)) nodes.state.addChild(key, value);
+      for (const [key, layout] of Object.entries(content.layout)) {
+        const meta = Object.getOwnPropertyDescriptor(
+          layout,
+          Symbol.for('manatos.ctx.node-properties'),
+        )?.value;
+        if (!meta || typeof meta !== 'object')
+          throw new Error('Picture editor semantic layout metadata missing');
+        nodes.layout.addChild(key, meta, null, 'ui-layout-node');
+      }
+      for (const [key, value] of Object.entries(content.data)) nodes.data.addChild(key, value);
+    },
+    nativeParent,
+    onNativeRetired,
+  );
+  if (surface.levelPath !== `${parentLevelPath}.level`) {
+    surface.dispose();
+    throw new Error('Native picture editor physical path mismatch');
+  }
+  return surface;
+}
 
 /** Owns one nested #level, image decoding, canvas operations and batch confirmation. */
 export class PictureEditorPopup {
@@ -38,7 +99,7 @@ export class PictureEditorPopup {
   private dialog: HTMLElement | null = null;
   private title: MountedPopupTitle | null = null;
   private lease: EjsModalLease | null = null;
-  private surface: UiHostLevelRuntime<EditorLevel> | null = null;
+  private surface: Ctx2UiSurfaceRuntime | null = null;
   private readonly prepared: Array<PreparedPicture | null>;
   private readonly previews: string[];
   private index = 0;
@@ -48,6 +109,7 @@ export class PictureEditorPopup {
   private image: HTMLImageElement | null = null;
   private frame = 0;
   private generation = 0;
+  private disposed = false;
   private imageScale = 1;
   private minScale = 1;
   private offset = { x: 0, y: 0 };
@@ -63,7 +125,7 @@ export class PictureEditorPopup {
   private readonly canvasHeight: number;
 
   constructor(
-    private readonly context: ContextTreeRuntime<ManatOSRuntimeRootContext>,
+    private readonly context: Ctx2UiRoot,
     private readonly parentLevelPath: string,
     private readonly field: string,
     private readonly files: readonly File[],
@@ -79,7 +141,14 @@ export class PictureEditorPopup {
     private readonly languages: () => readonly UiLanguageDefinition[],
     private readonly changeLanguage: (language: string) => void,
     private readonly fontScale: () => number,
+    private readonly nativeParent: Ctx2UiSurfaceRuntime,
   ) {
+    if (
+      !nativeParent?.isActive ||
+      nativeParent.levelPath !== parentLevelPath ||
+      context.context.getNode(parentLevelPath) !== nativeParent.level
+    )
+      throw new Error('Native picture editor parent is missing or retired');
     this.prepared = files.map(() => null);
     this.previews = files.map((file) => URL.createObjectURL(file));
     this.canvasHeight = Math.round(
@@ -88,37 +157,25 @@ export class PictureEditorPopup {
   }
 
   open(): void {
-    if (this.backdrop || !this.files.length) return;
+    if (this.disposed || this.backdrop || !this.files.length) return;
     try {
-      this.surface = new UiHostLevelRuntime<EditorLevel>(
+      this.surface = createPictureEditorSurface(
         this.context,
-        {
-          host: 'popup',
-          kind: 'picture-editor',
-          instanceId: `ejs-picture-editor-${++pictureSequence}`,
-          invocation: createUiSurfaceInvocation({ params: { field: this.field } }),
-        },
-        () => ({
-          state: { currentIndex: 0, busy: false, error: null },
-          layout: {
-            editor: createUiSemanticLayoutNode(
-              'picture-editor',
-              'editor',
-              'PictureEditor',
-              '[data-picture-editor]',
-            ),
-            actions: createUiSemanticLayoutNode(
-              'picture-actions',
-              'actions',
-              'PictureEditorActions',
-              '[data-picture-editor-actions]',
-            ),
-          },
-          data: { field: this.field, totalFiles: this.files.length },
-        }),
-        undefined,
         this.parentLevelPath,
+        this.field,
+        this.files.length,
+        this.nativeParent,
+        () => {
+          // Native ancestor/root deletion bypasses the EJS close button.
+          // Dispose private URLs and DOM synchronously before retiring the owner.
+          if (!this.disposed) {
+            this.dispose();
+            this.onClose();
+          }
+        },
       );
+      if (this.disposed || (this.surface && !this.surface.isActive))
+        throw new Error('Native picture editor retired during opening');
       const backdrop = document.createElement('div');
       backdrop.className = 'ejs-picture-editor-backdrop';
       const dialog = document.createElement('section');
@@ -186,29 +243,25 @@ export class PictureEditorPopup {
   private titleModel() {
     return {
       icon: 'bi-image',
-      title: this.language === 'EL' ? 'Επιλογή εικόνας' : 'Choose photo',
-      subtitle: this.language === 'EL' ? 'Επεξεργασία εικόνας' : 'Picture editor',
+      title: resolveMetadataText('@UIS.PictureChoosePhoto', this.language),
+      subtitle: resolveMetadataText('@UIS.PicturePictureEditor', this.language),
     };
   }
   refreshLanguage(next: MetadataLanguage): void {
     this.language = next;
     this.title?.updateTitle(this.titleModel());
     this.title?.updateLanguage();
-    const set = (selector: string, en: string, el: string) => {
+    const set = (selector: string, reference: string) => {
       const node = this.dialog?.querySelector<HTMLElement>(selector);
-      if (node) node.textContent = this.language === 'EL' ? el : en;
+      if (node) node.textContent = resolveMetadataText(reference, this.language);
     };
-    set('[data-picture-move-text]', 'Move', 'Μετακίνηση');
-    set('[data-picture-crop-text]', 'Crop area', 'Περιοχή περικοπής');
-    set(
-      '[data-picture-help]',
-      'Move or zoom the picture, or select Crop area and drag over the portion to keep.',
-      'Μετακινήστε ή μεγεθύνετε την εικόνα. Επιλέξτε περιοχή περικοπής σύροντας πάνω στην εικόνα.',
-    );
-    set('[data-picture-loading-text]', 'Preparing image…', 'Προετοιμασία εικόνας…');
-    set('[data-picture-cancel]', 'Cancel', 'Άκυρον');
-    set('[data-picture-cropmode="free"]', 'Free', 'Ελεύθερη');
-    set('[data-picture-cropmode="proportional"]', 'Proportional', 'Αναλογική');
+    set('[data-picture-move-text]', '@UIS.PictureMove');
+    set('[data-picture-crop-text]', '@UIS.PictureCropArea');
+    set('[data-picture-help]', '@UIS.PictureMoveZoomPictureSelectCropAreaDragOver');
+    set('[data-picture-loading-text]', '@UIS.PicturePreparingImage');
+    set('[data-picture-cancel]', '@UIS.PictureCancel');
+    set('[data-picture-cropmode="free"]', '@UIS.PictureFree');
+    set('[data-picture-cropmode="proportional"]', '@UIS.PictureProportional');
     this.refresh();
   }
   refreshDebuggerControls(): void {
@@ -223,6 +276,8 @@ export class PictureEditorPopup {
     return this.dialog?.querySelector<HTMLCanvasElement>('[data-picture-canvas]') ?? null;
   }
   private markError(message: string): void {
+    if (this.surface && !this.surface.isActive) return;
+    if (!this.isLive) return;
     this.surface?.set('state.error', message || null);
     const error = this.dialog?.querySelector<HTMLElement>('[data-picture-error]');
     if (error) {
@@ -236,14 +291,19 @@ export class PictureEditorPopup {
     const canvas = this.canvas();
     if (canvas) canvas.dataset.pictureMode = this.mode;
     const status = dialog.querySelector<HTMLElement>('[data-picture-loading]');
-    if (status) status.hidden = this.loaded || !!this.surface?.level.state.error;
+    const surfaceError =
+      this.surface?.isActive && this.surface.nodes.state.getChild('error')?.getValue();
+    if (status) status.hidden = this.loaded || !!surfaceError;
     for (const button of dialog.querySelectorAll<HTMLButtonElement>(
       '[data-picture-tool], [data-picture-cropmode]',
     )) {
       const tool = button.dataset.pictureTool;
       const mode = button.dataset.pictureCropmode;
       button.hidden =
-        mode !== undefined && !this.policy.cropModes.includes(mode as 'free' | 'proportional');
+        mode !== undefined &&
+        (this.mode !== 'crop' ||
+          this.policy.cropModes.length < 2 ||
+          !this.policy.cropModes.includes(mode as 'free' | 'proportional'));
       button.disabled = !this.loaded || this.busy;
       button.classList.toggle('active', tool === this.mode || mode === this.cropMode);
     }
@@ -257,12 +317,8 @@ export class PictureEditorPopup {
     if (label)
       label.textContent =
         this.index + 1 < this.files.length
-          ? this.language === 'EL'
-            ? 'Επόμενη φωτογραφία'
-            : 'Next picture'
-          : this.language === 'EL'
-            ? 'Χρήση φωτογραφίας'
-            : 'Use photo';
+          ? resolveMetadataText('@UIS.PictureNextPicture', this.language)
+          : resolveMetadataText('@UIS.PictureUsePhoto', this.language);
     const batch = dialog.querySelector<HTMLElement>('[data-picture-batch]');
     if (batch) {
       batch.hidden = !this.collection || this.files.length <= 1;
@@ -286,6 +342,7 @@ export class PictureEditorPopup {
   }
   private async loadCurrent(): Promise<void> {
     const generation = ++this.generation;
+    if (this.disposed) return;
     this.loaded = false;
     this.image = null;
     this.edited = false;
@@ -301,7 +358,7 @@ export class PictureEditorPopup {
       const image = new Image();
       image.src = this.previews[this.index]!;
       await image.decode();
-      if (generation !== this.generation || !this.dialog) return;
+      if (generation !== this.generation || !this.isLive) return;
       if (!image.naturalWidth || !image.naturalHeight) throw new Error('Invalid picture.');
       this.image = image;
       const canvas = this.canvas()!;
@@ -319,11 +376,14 @@ export class PictureEditorPopup {
       this.paint();
       this.refresh();
     } catch (error) {
-      if (generation === this.generation) {
+      if (generation === this.generation && this.isLive) {
         this.markError(error instanceof Error ? error.message : String(error));
         this.refresh();
       }
     }
+  }
+  private get isLive(): boolean {
+    return !this.disposed && this.dialog !== null && this.surface?.isActive === true;
   }
   private clampOrigin(): void {
     const canvas = this.canvas(),
@@ -511,7 +571,7 @@ export class PictureEditorPopup {
     this.cancel();
   };
   private cancel(): void {
-    if (!this.busy) this.onClose();
+    if (this.isLive && !this.busy) this.onClose();
   }
   private async readOriginal(file: File): Promise<PreparedPicture> {
     const dataUrl = await new Promise<string>((resolve, reject) => {
@@ -525,17 +585,24 @@ export class PictureEditorPopup {
     return { contentType: file.type, dataBase64: dataUrl.slice(split + 1), size: file.size };
   }
   private async prepareCurrent(): Promise<void> {
-    if (!this.loaded || !this.image) throw new Error('Picture not ready.');
-    if (!this.prepared[this.index] || this.edited)
-      this.prepared[this.index] =
+    if (!this.isLive || !this.loaded || !this.image) throw new Error('Picture not ready.');
+    if (!this.prepared[this.index] || this.edited) {
+      const selectedIndex = this.index;
+      const prepared =
         this.collection && !this.edited
-          ? await this.readOriginal(this.files[this.index]!)
+          ? await this.readOriginal(this.files[selectedIndex]!)
           : await this.prepare();
+      // Decoding/encoding can finish after owner retirement; never retain
+      // private image bytes or attach a result to a reused popup path.
+      if (this.isLive && this.index === selectedIndex) this.prepared[selectedIndex] = prepared;
+    }
   }
   private async switchFile(index: number): Promise<void> {
+    if (!this.isLive) return;
     this.setBusy(true);
     try {
       await this.prepareCurrent();
+      if (!this.isLive) return;
       this.index = index;
       this.surface?.set('state.currentIndex', index);
       await this.loadCurrent();
@@ -546,26 +613,30 @@ export class PictureEditorPopup {
     }
   }
   private setBusy(value: boolean): void {
+    if (!this.isLive) return;
     this.busy = value;
     this.surface?.set('state.busy', value);
     this.refresh();
   }
   private async apply(): Promise<void> {
-    if (this.busy || !this.loaded) return;
+    if (!this.isLive || this.busy || !this.loaded) return;
     this.setBusy(true);
     this.markError('');
     try {
       await this.prepareCurrent();
+      if (!this.isLive) return;
       if (this.index + 1 < this.files.length) {
         this.index++;
         this.surface?.set('state.currentIndex', this.index);
         await this.loadCurrent();
       } else {
         const pictures: PreparedPicture[] = [];
-        for (let i = 0; i < this.files.length; i++)
+        for (let i = 0; i < this.files.length; i++) {
           pictures.push(this.prepared[i] ?? (await this.readOriginal(this.files[i]!)));
+          if (!this.isLive) return;
+        }
         await this.onAccept(pictures);
-        this.onClose();
+        if (this.isLive) this.onClose();
       }
     } catch (error) {
       this.markError(error instanceof Error ? error.message : String(error));
@@ -624,6 +695,8 @@ export class PictureEditorPopup {
     };
   }
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
     ++this.generation;
     if (this.frame) cancelAnimationFrame(this.frame);
     document.removeEventListener('keydown', this.onKeydown, true);
@@ -646,5 +719,8 @@ export class PictureEditorPopup {
     this.surface = null;
     this.previews.forEach((url) => URL.revokeObjectURL(url));
     this.previews.length = 0;
+    this.prepared.fill(null);
+    this.image = null;
+    this.loaded = false;
   }
 }

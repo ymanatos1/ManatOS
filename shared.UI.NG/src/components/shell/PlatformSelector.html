@@ -32,17 +32,19 @@
     class="platform-toggle"
     [attr.aria-label]="multilingual().resolve('@CM.SelectPlatform')"
     [title]="multilingual().resolve('@CM.SelectPlatform')"
-    [attr.aria-expanded]="open()"
+    [disabled]="locked()"
+    [attr.aria-expanded]="open() && !locked()"
     (click)="toggle($event)"
   >
     ▾
   </button>
 
-  @if (open()) {
+  @if (open() && !locked()) {
   <div class="platform-menu">
+    @if (allowNone()) {
     <button
       type="button"
-      class="platform-option"
+      class="platform-option platform-option-none"
       [title]="multilingual().resolve('@CM.NoPlatformSelected')"
       [class.selected]="current() === null"
       (click)="select(null, $event)"
@@ -50,8 +52,7 @@
       <span class="check">{{ current() === null ? '✓' : '' }}</span>
       <span>{{ multilingual().resolve('@CM.None') }}</span>
     </button>
-
-    @for (platform of platforms(); track platform.id) {
+    } @for (platform of platforms(); track platform.id) {
     <button
       type="button"
       class="platform-option"

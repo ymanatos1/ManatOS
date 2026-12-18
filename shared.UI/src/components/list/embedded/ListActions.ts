@@ -6,7 +6,7 @@ import { ListEmbeddedBase } from './base.js';
  * UIS ownership: the available row-independent page action controls, leaving the Surface to commit the resulting action. */
 export class ListActionsEmbedded extends ListEmbeddedBase {
   populateLayout(target: UiSemanticLayoutNode, writer: UiEmbeddedLayoutWriter): void {
-    for (const action of uiSurfaceActions('list', 'popup'))
+    for (const action of uiSurfaceActions('list', 'popup', this.definition.allowClear === true))
       writer.add(target, action.id, 'action', `[data-surface-action="${action.id}"]`);
   }
 }

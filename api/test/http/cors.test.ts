@@ -42,6 +42,9 @@ describe('API CORS policy', () => {
     expect(response.headers.vary).toContain('Origin');
     expect(response.headers['access-control-expose-headers']).toContain('x-request-id');
     expect(response.headers['access-control-expose-headers']).toContain('x-manatos-transaction-id');
+    expect(response.headers['access-control-expose-headers']).toContain(
+      'x-manatos-diagnostics-envelope',
+    );
     expect(response.headers['access-control-allow-credentials']).toBeUndefined();
   });
 
@@ -94,6 +97,20 @@ describe('API CORS policy', () => {
     expect(response.headers['access-control-allow-methods']).toContain('POST');
     expect(response.headers['access-control-allow-headers']).toContain('Authorization');
     expect(response.headers['access-control-allow-headers']).toContain('x-manatos-transaction-id');
+  });
+
+  it('allows the selected-platform header on a public UI bootstrap preflight', async () => {
+    const { app } = await createTestApi();
+
+    const response = await request(app)
+      .options('/api/v1/public/ui-bootstrap')
+      .set('Origin', 'http://localhost:3002')
+      .set('Access-Control-Request-Method', 'GET')
+      .set('Access-Control-Request-Headers', 'x-manatos-platform-id, x-request-id');
+
+    expect(response.status).toBe(204);
+    expect(response.headers['access-control-allow-origin']).toBe('http://localhost:3002');
+    expect(response.headers['access-control-allow-headers']).toContain('x-manatos-platform-id');
   });
 
   it('rejects an unknown-origin preflight', async () => {

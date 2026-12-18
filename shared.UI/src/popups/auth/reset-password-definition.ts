@@ -1,4 +1,4 @@
-import type { UiPopupDefinition } from '../popup-definition.js';
+import type { UiPopupDefinition, UiPopupFormattedText } from '../popup-definition.js';
 
 /** Password-reset entry from an emailed link: token stays in Flow state, not UI CTX. */
 export const RESET_PASSWORD_POPUP: UiPopupDefinition = {
@@ -70,13 +70,6 @@ export const RESET_PASSWORD_POPUP: UiPopupDefinition = {
     ],
     actions: [
       {
-        id: 'cancel',
-        label: '@CM.Back',
-        icon: 'bi-arrow-left',
-        type: 'button',
-        alignment: 'start',
-      },
-      {
         id: 'resetPassword',
         label: '@CM.SetPassword',
         type: 'submit',
@@ -85,3 +78,66 @@ export const RESET_PASSWORD_POPUP: UiPopupDefinition = {
     ],
   },
 };
+
+/** The same localized, read-only identity is used by the reset form and its result messages. */
+export function passwordRecoveryIdentityText(identity: unknown): UiPopupFormattedText | null {
+  if (!identity || typeof identity !== 'object') return null;
+  const { accountName, username, email } = identity as Record<string, unknown>;
+  if (
+    typeof accountName !== 'string' ||
+    typeof username !== 'string' ||
+    typeof email !== 'string' ||
+    !accountName.trim() ||
+    !username.trim() ||
+    !email.trim()
+  )
+    return null;
+  return {
+    kind: 'formatted-text',
+    parts: [
+      { text: { EN: 'Account: ', EL: 'Λογαριασμός: ' }, style: 'plain' },
+      { text: { EN: accountName, EL: accountName }, style: 'bold' },
+      { text: { EN: ' · Username: ', EL: ' · Όνομα χρήστη: ' }, style: 'plain' },
+      { text: { EN: username, EL: username }, style: 'bold' },
+      { text: ' · Email: ', style: 'plain' },
+      { text: { EN: email, EL: email }, style: 'italic' },
+    ],
+  };
+}
+
+/** Public recovery describes the supplied identity only, not a resolved account. */
+export function passwordRecoveryRequestIdentityText(identity: string): UiPopupFormattedText {
+  return {
+    kind: 'formatted-text',
+    parts: [
+      {
+        text: { EN: 'Submitted username or email: ', EL: 'Όνομα χρήστη ή email που υποβλήθηκε: ' },
+        style: 'plain',
+      },
+      { text: { EN: identity, EL: identity }, style: identity.includes('@') ? 'italic' : 'bold' },
+    ],
+  };
+}
+
+export function createResetPasswordPopupDefinition(identity: unknown): UiPopupDefinition {
+  const text = passwordRecoveryIdentityText(identity);
+  const view = RESET_PASSWORD_POPUP.view;
+  if (!text || !view) return RESET_PASSWORD_POPUP;
+  return {
+    ...RESET_PASSWORD_POPUP,
+    view: {
+      ...view,
+      content: view.content.map((item) =>
+        item.id === 'reset-password-section' && item.kind === 'section'
+          ? {
+              ...item,
+              children: [
+                { id: 'recovery-account', kind: 'note', icon: 'bi-person-circle', text },
+                ...item.children,
+              ],
+            }
+          : item,
+      ),
+    },
+  };
+}

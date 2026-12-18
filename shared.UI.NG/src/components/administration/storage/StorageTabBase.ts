@@ -1,5 +1,5 @@
 import { Directive, ElementRef, computed, inject, input } from '@angular/core';
-import type { MetadataLanguage } from '@manatos/shared';
+import type { MetadataLanguage } from '@manatos/shared/modern';
 import type { UiPopupTabDefinition } from '@manatos/shared-ui';
 import type { PopupContext } from '../../surfaces/PopupContext';
 import { StorageWizardState } from './StorageWizardState';

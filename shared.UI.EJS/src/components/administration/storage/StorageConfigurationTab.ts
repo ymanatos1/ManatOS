@@ -24,8 +24,8 @@ export class StorageConfigurationTab {
       {},
       {
         Content: `
-      <div class="col-md-7" data-popup-layout-id="storage-name"><label class="form-label fw-semibold" for="storage-name">${e(t(view, 'Configuration name', 'Όνομα ρύθμισης'))}</label><input class="form-control" id="storage-name" data-storage-name value="${e(flow.draft.name)}" maxlength="160" ${flow.readOnly || flow.busy ? 'disabled' : ''}></div>
-      <div class="col-md-5" data-popup-layout-id="storage-adapter"><label class="form-label fw-semibold" for="storage-adapter-picker">${e(t(view, 'Storage adapter', 'Προσαρμογέας'))}</label>
+      <div class="col-md-7" data-popup-layout-id="storage-name"><label class="form-label fw-semibold" for="storage-name">${e(t(view, '@SETTINGS.StorageConfigurationName'))}</label><input class="form-control" id="storage-name" data-storage-name value="${e(flow.draft.name)}" maxlength="160" ${flow.readOnly || flow.busy ? 'disabled' : ''}></div>
+      <div class="col-md-5" data-popup-layout-id="storage-adapter"><label class="form-label fw-semibold" for="storage-adapter-picker">${e(t(view, '@SETTINGS.StorageStorageAdapter'))}</label>
       <details class="storage-rich-picker" data-storage-adapter-picker>
         <summary class="btn btn-outline-secondary w-100 d-flex align-items-center text-start gap-2" id="storage-adapter-picker" ${flow.readOnly || flow.busy || flow.configuration ? 'aria-disabled="true" tabindex="-1"' : ''}>
           <img src="${e(flow.adapter?.logoUrl ?? '/images/storage-adapters/json.svg')}" alt="" width="24" height="24" class="rounded">
@@ -36,7 +36,7 @@ export class StorageConfigurationTab {
           for (const adapter of flow.snapshot.adapters) {
             const family =
               adapter.familyPath.map((name) => tr(view, name)).join(' › ') ||
-              e(t(view, 'Other', 'Άλλο'));
+              e(t(view, '@SETTINGS.StorageOther'));
             const members = groups.get(family) ?? [];
             members.push(adapter);
             groups.set(family, members);
@@ -50,7 +50,7 @@ export class StorageConfigurationTab {
         })()}</div>
       </details></div>
       <div class="col-12 small text-secondary">${tr(view, flow.adapter?.description ?? '')}</div>
-      <div class="col-12 small">${e(t(view, 'Adapter family', 'Οικογένεια'))}: ${(flow.adapter?.familyPath ?? []).map((item) => tr(view, item)).join(' / ')} · ${flow.adapter?.runtimeAvailable ? e(t(view, 'Runtime available', 'Διαθέσιμο')) : e(t(view, 'Configuration and preparation only', 'Μόνο διαμόρφωση και προετοιμασία'))}</div>`,
+      <div class="col-12 small">${e(t(view, '@SETTINGS.StorageAdapterFamily'))}: ${(flow.adapter?.familyPath ?? []).map((item) => tr(view, item)).join(' / ')} · ${flow.adapter?.runtimeAvailable ? e(t(view, '@SETTINGS.StorageRuntimeAvailable')) : e(t(view, '@SETTINGS.StorageConfigurationPreparationOnly'))}</div>`,
       },
     );
     return renderNativeComponent(

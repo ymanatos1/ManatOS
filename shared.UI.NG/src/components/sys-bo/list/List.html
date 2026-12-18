@@ -5,13 +5,43 @@
   [class.manatos-list-panel-layout]="embeddedRows() !== null && embeddedLayout() === 'panel-list'"
   data-list
   data-list-layout="List"
+  [class.manatos-list-opening]="embeddedRows() === null && openingVeil()"
+  [attr.inert]="embeddedRows() !== null ? (embeddedLoading() ? '' : null) : (context?.level()?.state?.list?.loading && !openingVeil() ? '' : null)"
+  [attr.aria-busy]="embeddedRows() !== null ? embeddedLoading() : (openingVeil() || context?.level()?.state?.list?.loading === true)"
   [style.--manatos-list-column-count]="embeddedRows() !== null ? displayColumns().length : (context?.columns()?.length ?? 0)"
+  [style.--manatos-list-column-tracks]="columnLayout().tracks"
+  [style.--manatos-list-column-minimum]="columnLayout().minimumWidth"
 >
+  <div
+    class="manatos-list-opening-overlay"
+    [class.manatos-list-activity-overlay]="embeddedRows() !== null || !openingVeil()"
+    role="status"
+    [hidden]="embeddedRows() !== null ? !loadingSpinner() : !((openingVeil() && openingSpinner()) || loadingSpinner())"
+  >
+    <span class="manatos-list-opening-spinner" aria-hidden="true"></span>
+    <span
+      >{{ uiText('ListLoading', embeddedRows() !== null ? embeddedLanguage() : (context?.language()
+      ?? 'EN')) }}</span
+    >
+  </div>
   @if (embeddedRows(); as rows) {
   <div class="manatos-list-table" role="table" data-list-table>
-    <manatos-list-columns-row [embeddedColumns]="displayColumns()" />
+    <manatos-list-columns-row
+      [embeddedColumns]="displayColumns()"
+      [embeddedLoading]="embeddedLoading()"
+      [embeddedSortField]="embeddedSortField()"
+      [embeddedSortDirection]="embeddedSortDirection()"
+      [sortAvailable]="sortAvailable()"
+      (sortRequested)="!embeddedLoading() && embeddedSort.emit($event)"
+    />
     <div class="manatos-list-rows" role="rowgroup">
-      @for (row of rows; track row['id'] ?? $index) {
+      @for (row of rows; track row['__relationshipId'] ?? row['id'] ?? $index) { @if
+      (embeddedRowTemplate(); as rowTemplate) {
+      <ng-container
+        [ngTemplateOutlet]="rowTemplate"
+        [ngTemplateOutletContext]="{ $implicit: row, index: $index, columns: displayColumns() }"
+      />
+      } @else {
       <manatos-list-row
         [index]="$index"
         [embeddedRow]="row"
@@ -19,27 +49,42 @@
         [embeddedEntityKey]="embeddedEntityKey()"
         [embeddedLanguage]="embeddedLanguage()"
         [embeddedReferences]="embeddedReferences()"
-        (click)="openEmbedded(row, $event)"
+        (embeddedRowOpen)="!embeddedLoading() && embeddedRowOpen.emit($event)"
       />
-      } @empty {
+      } } @empty { @if (!embeddedLoading()) {
       <div class="manatos-list-empty">
-        {{ embeddedLanguage() === 'EL' ? 'Δεν υπάρχουν σχετικές εγγραφές.' : 'No related entries.'
-        }}
+        {{ embeddedEmptyText() || uiText('ListNoRelatedEntries', embeddedLanguage()) }}
       </div>
-      }
+      } }
     </div>
   </div>
-  } @else {
-  <manatos-list-header />
-  @if (context?.level()?.state?.list?.loading) {
-  <div data-list-status role="status">
-    {{context?.language() === 'EL' ? 'Φόρτωση…' : 'Loading…'}}
+  @if (embeddedPaging(); as paging) {
+  <manatos-list-pagination
+    [embeddedPaging]="paging"
+    [embeddedLoading]="embeddedLoading()"
+    [embeddedLanguage]="embeddedLanguage()"
+    (embeddedPageAction)="!embeddedLoading() && embeddedPageAction.emit($event)"
+  />
+  } } @else { @if (listNotice(); as notice) {
+  <div class="manatos-list-notice" [attr.data-tone]="notice.tone" role="note" data-list-notice>
+    @if (notice.icon) {
+    <i [class]="'bi bi-' + notice.icon" aria-hidden="true"></i>
+    }
+    <div>
+      @if (notice.title) {
+      <strong>{{ notice.title }}</strong>
+      } {{ notice.text }}
+    </div>
   </div>
+  }
+  <manatos-list-header />
+  @if (context?.level()?.state?.list?.loading && !openingVeil()) {
+  <div data-list-status role="status">{{uiText('ListLoading', context?.language() ?? 'EN')}}</div>
   } @if (context?.level()?.state?.list?.error) {
   <div data-list-status role="alert">{{context?.level()?.state?.list?.error}}</div>
   }
   <div class="manatos-list-table" role="table" [attr.aria-label]="context?.entityLabel()">
-    <manatos-list-columns-row />
+    <manatos-list-columns-row [sortAvailable]="sortAvailable()" />
     <div class="manatos-list-rows" role="rowgroup">
       @for (row of context?.level()?.data?.list ?? []; track row['id'] ?? $index) {
       <manatos-list-row
@@ -47,9 +92,13 @@
         (rowSelected)="rowSelected.emit($event)"
         (rowConfirmed)="rowConfirmed.emit($event)"
       />
-      } @empty {
-      <div class="manatos-list-empty">{{ context?.emptyMessage() }}</div>
-      }
+      } @empty { @if (!context?.level()?.state?.list?.loading &&
+      !context?.level()?.state?.list?.error && context?.level()?.state?.list?.loadSucceeded ===
+      true) {
+      <div class="manatos-list-empty">
+        <span>{{ context?.emptyMessage() }}</span>
+      </div>
+      } }
     </div>
   </div>
   <manatos-list-pagination />

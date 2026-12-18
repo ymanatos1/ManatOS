@@ -1,3 +1,4 @@
+import { hasIndependentIdentityAuthority } from '../../auth/authorization-rule.js';
 import { Router, type Request, type RequestHandler } from 'express';
 
 import {
@@ -6,30 +7,51 @@ import {
   SysBOUserRole,
   NotFoundError,
   ValidationAppError,
+  ConflictError,
   type SysBOEntity,
   type SysBOMetadata,
   type SysBOUIMetadata,
-} from '@manatos/shared';
+  relationshipForField,
+  RECORD_SAVING_PATH,
+  RECORD_SAVING_REVISION,
+} from '@manatos/shared/modern';
 import { operationContext } from '@manatos/shared/node';
+import { apiContextRuntime } from '../../context/api-context-runtime.js';
+import { config } from '../../config.js';
 
 import { authenticatedAuditActor, type AuditActor } from '../../audit/audit-service.js';
 
-import type { AuthorizationService } from '../../auth/authorization-service.js';
+import type {
+  AuthorizationService,
+  AuthorizationSubject,
+} from '../../auth/authorization-service.js';
 
 import { explicitTransactionMiddleware } from '../middleware/explicit-transaction.js';
 import type { GenericSysBOService } from '../../services/sysbo/generic-service.js';
 
-import { getEffectiveSysBOUIMetadata } from '../../metadata/sysbo-ui-registry.js';
-
 import { parseListQuery } from '../query.js';
+import { sanitize } from '../../services/sysbo/public-record.js';
 import {
   resolveEntityReferences,
   type ReferenceRecordReader,
 } from '../../services/sysbo/reference-resolution.js';
 import { imageVariantMap, readImageVariant } from '../../services/sysbo/image-variants.js';
 import { thumbnailPicture } from '../../services/sysbo/picture-rendition.js';
+import {
+  assertReadableReferenceTargets as assertReferenceTargets,
+  referenceSourceApplies,
+  referenceCandidateApplies,
+  type ReferenceTargetReader,
+} from '../../services/sysbo/reference-policy.js';
 
-import { sendCommand, sendQuery } from '../response.js';
+import { sendCommand, sendFailure, sendQuery } from '../response.js';
+import type { RelatedRecordPersistence } from '../../services/sysbo/related-collection-saving.js';
+import {
+  resolveRelatedCollections,
+  resolveDraftRelatedCollections,
+  fitRichResponseBudget,
+  type RelatedCollectionReader,
+} from '../../services/sysbo/related-collection-resolution.js';
 
 /**
  * Builds the standard REST CRUD router for a metadata-driven SysBO.
@@ -69,11 +91,194 @@ export function createSysBORouter<T extends SysBOEntity>(
    * and other account-specific processing before persistence.
    */
 
-  customCreate?: (body: Record<string, unknown>, actor: AuditActor) => Promise<T>,
-  customUpdate?: (id: string, body: Record<string, unknown>, actor: AuditActor) => Promise<T>,
+  customCreate?: (
+    body: Record<string, unknown>,
+    actor: AuditActor,
+    preparedValues?: boolean,
+  ) => Promise<T>,
+  customUpdate?: (
+    id: string,
+    body: Record<string, unknown>,
+    actor: AuditActor,
+    skipUnchangedWrite?: boolean,
+    preparedValues?: boolean,
+  ) => Promise<T>,
   referenceReader?: ReferenceRecordReader,
+  relatedReaders?: ReadonlyMap<string, RelatedCollectionReader>,
+  referenceConflict?: (
+    objectKey: string,
+    field: string,
+    candidateId: string,
+    sourceId: string,
+  ) => Promise<boolean>,
+  readBridgeTarget?: ReferenceTargetReader,
+  relationshipServices?: ReadonlyMap<string, GenericSysBOService<SysBOEntity>>,
+  persistRelatedRecord?: RelatedRecordPersistence,
+  onCommittedCreate?: (req: Request) =>
+    | {
+        pendingNotice: string;
+        notify(id: string): Promise<string | undefined>;
+      }
+    | undefined,
 ): Router {
   const router = Router();
+
+  // The normal authenticated route retains the revision captured by middleware.
+  // A directly mounted router captures its own read operation before any await.
+  const beginRead = (req: Request) => req.assertCommittedRead ?? authorization.beginCommittedRead();
+
+  /** HTTP authorization, distinct from transactional relationship integrity. */
+  const assertReadableReferenceTargets = (
+    subject: AuthorizationSubject,
+    changes: Readonly<Record<string, unknown>>,
+    record: Readonly<Record<string, unknown>>,
+    previous?: Readonly<Record<string, unknown>>,
+  ): Promise<void> => {
+    if (!readBridgeTarget && !referenceReader) return Promise.resolve();
+    const readTarget: ReferenceTargetReader =
+      readBridgeTarget ??
+      (async (key, fields) => {
+        const id = fields['id'];
+        if (Object.keys(fields).length !== 1 || typeof id !== 'string') return null;
+        const target = await referenceReader?.(key, id);
+        return target ? (target as unknown as Readonly<Record<string, unknown>>) : null;
+      });
+    return assertReferenceTargets(
+      metadata,
+      subject,
+      authorization,
+      changes,
+      record,
+      previous,
+      readTarget,
+    );
+  };
+
+  /** Existing field-level security policy, shared by both ordinary CRUD and Save. */
+  const assertUpdatePolicy = async (
+    subject: AuthorizationSubject,
+    existing: SysBOEntity,
+    changes: Readonly<Record<string, unknown>>,
+    entityKey = metadata.key,
+  ): Promise<void> => {
+    await authorization.assertCanUpdate(subject, entityKey, existing, changes);
+  };
+
+  /** Independent Save owns its transaction on the server, never in the caller's workspace. */
+  router.post(RECORD_SAVING_PATH, async (req, res) => {
+    const subject = securityContext(req);
+    if (req.header('x-manatos-transaction-id') !== undefined)
+      throw new ValidationAppError('Record Saving does not accept a caller-owned transaction.');
+    const actor = authenticatedAuditActor(subject.userId, subject.userName);
+    const authorizeReference = async (key: string, record: SysBOEntity): Promise<void> => {
+      try {
+        await authorization.assertCan('read', subject, key, record);
+      } catch (error) {
+        // Missing and unreadable targets must remain indistinguishable.
+        if (error instanceof ForbiddenAppError) throw new NotFoundError('Reference', key);
+        throw error;
+      }
+    };
+    const committedCreate = onCommittedCreate?.(req);
+    const result = await service.saveIndependentRecord(req.body, actor, {
+      authorizeRead: (record) => authorization.assertCan('read', subject, metadata.key, record),
+      ...(committedCreate ? { committedCreate } : {}),
+      // The source is authorized before any target lookup or mutation. The
+      // Save owner then checks the effective targets and final persisted record.
+      authorizeWrite: async (existing, values) => {
+        if (existing) await assertUpdatePolicy(subject, existing, values);
+        else await authorization.assertCan('create', subject, metadata.key);
+      },
+      persist: async (existing, values) => {
+        return service.persistSavingBase(existing, values, actor, customCreate, customUpdate);
+      },
+      inverseWriter: async (sourceKey, sourceId, changes) => {
+        const source = relationshipServices?.get(sourceKey);
+        const effectiveSource = apiContextRuntime.entityMetadata(sourceKey);
+        if (!source || !effectiveSource)
+          throw new ValidationAppError('Inverse Reference persistence is unavailable.');
+        const existing = await source.get(sourceId);
+        if (!existing) throw new NotFoundError('Reference', sourceId);
+        await authorization.assertCan('read', subject, sourceKey, existing);
+        await assertUpdatePolicy(subject, existing, changes, sourceKey);
+        // The inverse owner may store its endpoint in a platform extension.
+        // Reuse the same transactional record writer, with server-owned values.
+        const write = await source.persistRelatedRecord(existing, {}, changes, actor, {
+          authorizeRead: (record) => authorization.assertCan('read', subject, sourceKey, record),
+          authorizeReference,
+          ...(persistRelatedRecord
+            ? {
+                persist: (before, values) => persistRelatedRecord(sourceKey, before, values, actor),
+              }
+            : {}),
+        });
+        await write.confirm();
+      },
+      authorizeReference,
+      ...(relationshipServices
+        ? {
+            collectionAccess: {
+              services: relationshipServices,
+              authorizeOwnerMutation: (supporting) =>
+                authorization.assertOwnerSupportingMutation(subject, supporting),
+              ...(persistRelatedRecord ? { persist: persistRelatedRecord } : {}),
+              authorize: (action, key, record, changes) =>
+                action === 'update' && record && changes
+                  ? assertUpdatePolicy(subject, record, changes, key)
+                  : authorization.assertCan(action, subject, key, record),
+            },
+          }
+        : {}),
+      readRelatedCollections: async (record, keys) => {
+        const related = await resolveRelatedCollections(
+          metadata.key,
+          record as unknown as Record<string, unknown>,
+          apiContextRuntime.entityUIMetadata(metadata.key) ?? undefined,
+          keys.join(','),
+          relatedReaders ?? new Map(),
+          subject,
+          referenceReader
+            ? (key, rows) =>
+                resolveEntityReferences(
+                  key,
+                  rows,
+                  subject,
+                  authorization,
+                  referenceReader,
+                  readBridgeTarget,
+                )
+            : undefined,
+          authorization,
+          referenceReader,
+          readBridgeTarget,
+        );
+        if (
+          !fitRichResponseBudget(
+            { ...sanitize(record, metadata), relatedCollections: related },
+            related,
+          ) ||
+          keys.some((key) => !related[key]?.complete || related[key]?.error)
+        )
+          throw new ValidationAppError('Saved collection cannot be returned completely.');
+        return related;
+      },
+      authorizeOperation: (entityKey, operation) => {
+        const declaration = (
+          apiContextRuntime.entityMetadata(
+            entityKey,
+          ) as unknown as SysBOMetadata<SysBOEntity> | null
+        )?.recordSavingOperations?.[operation];
+        if (
+          !declaration?.roles.includes(subject.role) ||
+          !config.INTERNAL_API_KEY ||
+          req.header('x-internal-api-key') !== config.INTERNAL_API_KEY
+        )
+          throw new ForbiddenAppError('Protected Record Saving requires trusted authority.');
+      },
+    });
+    res.set('Cache-Control', 'no-store');
+    sendCommand(res, 'Record saved successfully.', result);
+  });
 
   router.use(explicitTransactionMiddleware(service));
 
@@ -81,12 +286,14 @@ export function createSysBORouter<T extends SysBOEntity>(
    * Return the hard-coded, UI-neutral BO metadata.
    */
   router.get('/$metadata', async (req, res) => {
+    const assertCurrent = beginRead(req);
     const subject = securityContext(req);
     await authorization.assertCan('read', subject, metadata.key);
 
-    sendQuery(res, {
-      metadata,
-    });
+    const effective = apiContextRuntime.entityMetadata(metadata.key);
+    if (!effective) throw new NotFoundError('SysBO metadata', metadata.key);
+    assertCurrent();
+    sendQuery(res, { metadata: effective });
   });
 
   /**
@@ -96,15 +303,17 @@ export function createSysBORouter<T extends SysBOEntity>(
    * other UI clients later. It deliberately contains no EJS/Bootstrap detail.
    */
   router.get('/$metadata-ui', async (req, res) => {
+    const assertCurrent = beginRead(req);
     const subject = securityContext(req);
     await authorization.assertCan('read', subject, metadata.key);
 
-    const metadataUI = getEffectiveSysBOUIMetadata(metadata);
+    const metadataUI = apiContextRuntime.entityUIMetadata(metadata.key) ?? undefined;
 
     if (!metadataUI) {
       throw new NotFoundError('SysBO UI metadata', metadata.key);
     }
 
+    assertCurrent();
     sendQuery(res, { metadataUI });
   });
 
@@ -112,6 +321,7 @@ export function createSysBORouter<T extends SysBOEntity>(
    * List entries with filtering, sorting and pagination.
    */
   router.get('/', async (req, res) => {
+    const assertCurrent = beginRead(req);
     await operationContext.runRoot(
       `List ${metadata.pluralLabel}`,
 
@@ -119,8 +329,11 @@ export function createSysBORouter<T extends SysBOEntity>(
         const subject = securityContext(req);
         await authorization.assertCan('read', subject, metadata.key);
 
+        const queryMetadata = apiContextRuntime.hasSelectedRuntime()
+          ? apiContextRuntime.entityMetadata(metadata.key)
+          : null;
         const result = await service.list(
-          parseListQuery(req, metadata),
+          parseListQuery(req, (queryMetadata ?? metadata) as unknown as SysBOMetadata<T>),
           // Current storage is Map-backed, so authorization can filter the
           // materialized collection before client filters/paging. Future RDBMS
           // adapters should translate the same policy into database predicates.
@@ -130,8 +343,13 @@ export function createSysBORouter<T extends SysBOEntity>(
         const includeMetadataUI = req.query.includeMetadataUI === 'true';
         const includeMetadata = includeMetadataUI || req.query.includeMetadata === 'true';
         const metadataUI: SysBOUIMetadata | undefined = includeMetadataUI
-          ? getEffectiveSysBOUIMetadata(metadata)
+          ? (apiContextRuntime.entityUIMetadata(metadata.key) ?? undefined)
           : undefined;
+        const effectiveMetadata = includeMetadata
+          ? apiContextRuntime.entityMetadata(metadata.key)
+          : null;
+        if (includeMetadata && !effectiveMetadata)
+          throw new NotFoundError('SysBO metadata', metadata.key);
 
         const items = result.items.map((item) => sanitize(item, metadata, true));
         const references =
@@ -142,6 +360,7 @@ export function createSysBORouter<T extends SysBOEntity>(
                 subject,
                 authorization,
                 referenceReader,
+                readBridgeTarget,
               )
             : undefined;
         const variant = readImageVariant(req.query.variant);
@@ -154,10 +373,11 @@ export function createSysBORouter<T extends SysBOEntity>(
           variant === null
             ? undefined
             : imageVariantMap(variant, metadata.key, items, references ?? {});
+        assertCurrent();
         sendQuery(res, {
           ...(references ? { references } : {}),
           ...(imageVariants ? { imageVariants } : {}),
-          ...(includeMetadata ? { metadata } : {}),
+          ...(effectiveMetadata ? { metadata: effectiveMetadata } : {}),
           ...(metadataUI ? { metadataUI } : {}),
 
           items,
@@ -181,13 +401,266 @@ export function createSysBORouter<T extends SysBOEntity>(
    * The returned flags are advisory presentation inputs only; every actual API
    * operation still performs its authoritative authorization check.
    */
+  /** Non-persisting, authorized create preview with the same canonical defaults as Create. */
+  router.get('/$draft', async (req, res) => {
+    const assertCurrent = beginRead(req);
+    const subject = securityContext(req);
+    await authorization.assertCan('create', subject, metadata.key);
+    const prepared = service.prepareCreateDraft();
+    // A draft is a complete Field-value record, not just its non-null defaults.
+    // Calculations may reference optional Fields before the user enters anything.
+    // Use this request's effective schema so platform extensions are included too.
+    const scope = apiContextRuntime.currentLevel();
+    const fieldsNode = scope
+      ? apiContextRuntime
+          .getContext()
+          .getNode('$entities', scope)
+          ?.getChild(metadata.name)
+          ?.getChild('metadata')
+          ?.getChild('fieldDefinition')
+      : null;
+    const fields = fieldsNode
+      ? fieldsNode.getChildren().map((node) => ({
+          key: String(node.getName()),
+          sensitive: node.getChild('sensitive')?.getValue() === true,
+          applicationManaged: node.getChild('applicationManaged')?.getValue() === true,
+          readOnly: node.getChild('readOnly')?.getValue() === true,
+        }))
+      : Object.values(metadata.fieldDefinition);
+    // Only explicitly prepared public read-only facts may be included for
+    // application-managed Fields; never expose sensitive or resource inputs.
+    const record = Object.fromEntries(
+      fields
+        .filter(
+          (field) =>
+            !field.sensitive &&
+            (!field.applicationManaged || (field.readOnly && Object.hasOwn(prepared, field.key))),
+        )
+        .map((field) => [field.key, prepared[field.key] ?? null]),
+    );
+    const relatedCollections = await resolveDraftRelatedCollections(
+      metadata.key,
+      apiContextRuntime.entityUIMetadata(metadata.key) ?? undefined,
+      subject,
+      authorization,
+    );
+    res.set('Cache-Control', 'no-store');
+    assertCurrent();
+    sendQuery(res, {
+      record,
+      ...(Object.keys(relatedCollections).length ? { relatedCollections } : {}),
+    });
+  });
+
+  /** Authoritative reference eligibility: no List-page limit and no client permission flags. */
+  router.post('/$reference-choice', async (req, res) => {
+    const assertCurrent = beginRead(req);
+    const subject = securityContext(req);
+    const fieldKey = req.body?.field;
+    const sourceId = req.body?.sourceId;
+    const candidateId = req.body?.candidateId;
+    const guid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (
+      typeof fieldKey !== 'string' ||
+      typeof sourceId !== 'string' ||
+      (sourceId !== 'new' && !guid.test(sourceId)) ||
+      typeof candidateId !== 'string' ||
+      !guid.test(candidateId)
+    )
+      throw new ValidationAppError('Invalid reference choice.', 'Invalid reference selection.');
+    const sourceMetadata = apiContextRuntime.entityMetadata(
+      metadata.key,
+    ) as unknown as SysBOMetadata<SysBOEntity> | null;
+    if (!sourceMetadata)
+      throw new ValidationAppError('Unknown reference source.', 'Invalid reference selection.');
+    const field = sourceMetadata.fieldDefinition[fieldKey];
+    const direct = relationshipForField(sourceMetadata, fieldKey);
+    const inverse = field?.inverseRelationship;
+    const inverseOwner = inverse
+      ? (apiContextRuntime.entityMetadata(
+          inverse.objectKey,
+        ) as unknown as SysBOMetadata<SysBOEntity> | null)
+      : null;
+    const inverseRelationship = inverseOwner?.relationships?.[inverse?.relationship ?? ''];
+    // Only User.principalId has an existing inverse-write service contract.
+    // Do not advertise arbitrary computed or inverse fields as writable.
+    const userPrincipalInverse =
+      metadata.key === 'sys-users' &&
+      fieldKey === 'principalId' &&
+      field?.persistent === false &&
+      inverse?.objectKey === 'sys-principals' &&
+      inverse.relationship === 'user' &&
+      inverseRelationship?.cardinality === 'one-to-one' &&
+      inverseRelationship.references.objectKey === 'sys-users' &&
+      inverseRelationship.fields.length === 1 &&
+      inverseRelationship.fields[0] === 'userId' &&
+      inverseRelationship.references.fields.length === 1 &&
+      inverseRelationship.references.fields[0] === 'id';
+    const targetKey = direct?.relationship.references.objectKey ?? inverse?.objectKey;
+    if (
+      field?.type !== 'reference' ||
+      field.sensitive ||
+      field.readOnly ||
+      field.applicationManaged ||
+      (field.persistent === false && !userPrincipalInverse) ||
+      !targetKey ||
+      !apiContextRuntime.entityMetadata(targetKey) ||
+      !referenceReader
+    )
+      throw new ValidationAppError('Unknown reference field.', 'Invalid reference selection.');
+    const identityAssignment =
+      (metadata.key === 'sys-principals' && fieldKey === 'userId') || userPrincipalInverse;
+    const delegatedIdentity = identityAssignment && !hasIndependentIdentityAuthority(subject.role);
+    // A non-Admin must have an explicit platform-policy grant. In particular,
+    // the ordinary self-service User update grant does not authorize identity assignment.
+    if (delegatedIdentity && subject.role !== SysBOUserRole.Superuser)
+      throw new ForbiddenAppError('Only an Administrator may assign a Principal identity User.');
+    let source: Readonly<Record<string, unknown>>;
+    if (sourceId === 'new') {
+      // User's inverse Principal Field belongs to the existing Entry only.
+      if (userPrincipalInverse) throw new ForbiddenAppError('Reference is not eligible.');
+      await authorization.assertCan('create', subject, metadata.key);
+      if (delegatedIdentity && !authorization.allowsPlatformIdentityEndpoint(subject, metadata.key))
+        throw new ForbiddenAppError('Reference is not eligible.');
+      source = service.prepareCreateDraft();
+    } else {
+      const owner = await service.get(sourceId);
+      if (!owner) throw new NotFoundError(metadata.label, sourceId);
+      await authorization.assertCan('update', subject, metadata.key, owner);
+      if (
+        delegatedIdentity &&
+        !authorization.allowsPlatformIdentityEndpoint(subject, metadata.key, owner)
+      )
+        throw new ForbiddenAppError('Reference is not eligible.');
+      source = owner as unknown as Readonly<Record<string, unknown>>;
+    }
+    const original = source;
+    const rawDraft: unknown = req.body?.sourceDraft;
+    if (rawDraft !== undefined) {
+      if (
+        !rawDraft ||
+        typeof rawDraft !== 'object' ||
+        Array.isArray(rawDraft) ||
+        Object.keys(rawDraft).length > 40
+      )
+        throw new ValidationAppError(
+          'Invalid reference source draft.',
+          'Invalid reference selection.',
+        );
+      const overrides = rawDraft as Record<string, unknown>;
+      for (const key of Object.keys(overrides)) {
+        const definition = sourceMetadata.fieldDefinition[key];
+        if (
+          !definition ||
+          definition.sensitive ||
+          definition.readOnly ||
+          definition.applicationManaged ||
+          definition.generated ||
+          definition.persistent === false ||
+          key === 'id' ||
+          (typeof overrides[key] === 'object' && overrides[key] !== null)
+        )
+          throw new ValidationAppError(
+            'Invalid source draft field.',
+            'Invalid reference selection.',
+          );
+      }
+      source = { ...source, ...service.normalizeReferenceDraft(overrides) };
+    }
+    const candidate = await referenceReader(targetKey, candidateId);
+    if (!candidate) throw new NotFoundError('Reference', candidateId);
+    await authorization.assertCan('read', subject, targetKey, candidate);
+    if (
+      delegatedIdentity &&
+      !authorization.allowsPlatformIdentityEndpoint(subject, targetKey, candidate)
+    )
+      throw new ForbiddenAppError('Reference is not eligible.');
+    const target = apiContextRuntime.entityMetadata(
+      targetKey,
+    ) as unknown as SysBOMetadata<SysBOEntity> | null;
+    if (!target)
+      throw new ValidationAppError('Unknown reference target.', 'Invalid reference selection.');
+    const selection =
+      direct?.relationship.selection ??
+      (inverseRelationship?.references.objectKey === metadata.key
+        ? inverseRelationship.selection
+        : undefined);
+    const inverseSource =
+      !direct && inverseRelationship?.references.objectKey === metadata.key
+        ? inverseRelationship
+        : undefined;
+    const deny = (): never => {
+      throw new ForbiddenAppError('Reference is not eligible.');
+    };
+    const record = candidate as unknown as Record<string, unknown>;
+    if (
+      !authorization.platformReferenceChoiceAllowed(
+        subject,
+        metadata.key,
+        fieldKey,
+        sourceId === 'new' ? 'create' : 'edit',
+        original,
+        source,
+        record,
+      )
+    )
+      deny();
+    if (userPrincipalInverse) {
+      // The existing User service writes Principal.userId transactionally.
+      // Preview must require permission on that actual owner and may not mutate.
+      await authorization.assertCan('update', subject, targetKey, candidate);
+      const linkedId = record[inverseRelationship!.fields[0]!];
+      if (
+        linkedId != null &&
+        linkedId !== '' &&
+        (typeof linkedId !== 'string' ||
+          sourceId === 'new' ||
+          linkedId.toLowerCase() !== sourceId.toLowerCase())
+      ) {
+        throw new ForbiddenAppError('Reference is not eligible.');
+      }
+    }
+    if (
+      direct &&
+      (!referenceSourceApplies(direct.relationship, source, `${metadata.key}.${fieldKey}`) ||
+        !referenceCandidateApplies(direct.relationship, sourceMetadata, source, target, record))
+    )
+      deny();
+    if (
+      inverseSource &&
+      inverseOwner &&
+      (!referenceSourceApplies(inverseSource, record, `${metadata.key}.${fieldKey}`) ||
+        !referenceCandidateApplies(inverseSource, inverseOwner, record, sourceMetadata, source))
+    )
+      deny();
+    const unique = selection?.uniqueThrough;
+    if (unique && !userPrincipalInverse) {
+      // Direct selections own the FK on the source. Inverse selections instead
+      // check the candidate's canonical FK above; the two IDs are opposite.
+      if (
+        !referenceConflict ||
+        (await referenceConflict(unique.objectKey, unique.field, candidateId, sourceId))
+      )
+        deny();
+    }
+    res.set('Cache-Control', 'no-store');
+    assertCurrent();
+    sendQuery(res, {
+      ...sanitize(candidate, target as unknown as SysBOMetadata<SysBOEntity>),
+      __referenceFieldAvailability: { [fieldKey]: true },
+    });
+  });
+
   router.get('/$capabilities', async (req, res) => {
+    const assertCurrent = beginRead(req);
     const subject = securityContext(req);
 
+    const capabilities = await authorization.capabilities(subject, metadata.key);
+    assertCurrent();
     sendQuery(res, {
       sysBOKey: metadata.key,
       scope: 'collection',
-      capabilities: await authorization.capabilities(subject, metadata.key),
+      capabilities,
     });
   });
 
@@ -199,6 +672,7 @@ export function createSysBORouter<T extends SysBOEntity>(
    * flags so this endpoint cannot disclose the existence of an unreadable row.
    */
   router.get('/:id/$capabilities', async (req, res) => {
+    const assertCurrent = beginRead(req);
     const id = String(req.params.id ?? '');
     const item = await service.get(id);
 
@@ -209,16 +683,19 @@ export function createSysBORouter<T extends SysBOEntity>(
     const subject = securityContext(req);
     await authorization.assertCan('read', subject, metadata.key, item);
 
+    const capabilities = await authorization.capabilities(subject, metadata.key, item);
+    assertCurrent();
     sendQuery(res, {
       sysBOKey: metadata.key,
       scope: 'record',
       recordId: id,
-      capabilities: await authorization.capabilities(subject, metadata.key, item),
+      capabilities,
     });
   });
 
   /** Storage-neutral binary picture-field endpoint. */
   router.get('/:id/$picture/:field', async (req, res) => {
+    const assertCurrent = beginRead(req);
     const id = String(req.params.id ?? '');
     const fieldKey = String(req.params.field ?? '');
     const item = await service.get(id);
@@ -227,6 +704,7 @@ export function createSysBORouter<T extends SysBOEntity>(
     await authorization.assertCan('read', subject, metadata.key, item);
     const stored = await service.readPicture(id, fieldKey);
     if (!stored) {
+      assertCurrent();
       res.sendStatus(404);
       return;
     }
@@ -242,6 +720,7 @@ export function createSysBORouter<T extends SysBOEntity>(
         : null;
     // A deployment without ImageMagick remains image-functional; the response
     // explicitly labels the original fallback rather than masquerading as a thumbnail.
+    assertCurrent();
     res.set('X-ManatOS-Image-Variant', thumbnail ? 'thumbnail' : 'original');
     res.set('Cache-Control', 'private, max-age=300');
     res.type(thumbnail ? 'image/webp' : stored.picture.contentType);
@@ -281,7 +760,7 @@ export function createSysBORouter<T extends SysBOEntity>(
     const updated = await service.writePicture(
       id,
       fieldKey,
-      contentType as import('@manatos/shared').SysBOPictureValue['contentType'],
+      contentType as import('@manatos/shared/modern').SysBOPictureValue['contentType'],
       bytes,
       actor,
     );
@@ -302,6 +781,7 @@ export function createSysBORouter<T extends SysBOEntity>(
 
   /** Ordered picture-collection resource endpoints. */
   router.get('/:id/$pictures/:field/:pictureId', async (req, res) => {
+    const assertCurrent = beginRead(req);
     const id = String(req.params.id ?? '');
     const fieldKey = String(req.params.field ?? '');
     const pictureId = String(req.params.pictureId ?? '');
@@ -311,9 +791,11 @@ export function createSysBORouter<T extends SysBOEntity>(
     await authorization.assertCan('read', subject, metadata.key, item);
     const stored = await service.readPictureItem(id, fieldKey, pictureId);
     if (!stored) {
+      assertCurrent();
       res.sendStatus(404);
       return;
     }
+    assertCurrent();
     res.set('Cache-Control', 'private, max-age=300');
     res.type(stored.picture.contentType);
     res.send(stored.bytes);
@@ -353,7 +835,8 @@ export function createSysBORouter<T extends SysBOEntity>(
         );
       }
       return {
-        contentType: contentType as import('@manatos/shared').SysBOPictureValue['contentType'],
+        contentType:
+          contentType as import('@manatos/shared/modern').SysBOPictureValue['contentType'],
         bytes,
       };
     });
@@ -367,6 +850,7 @@ export function createSysBORouter<T extends SysBOEntity>(
    * Read one BO entry by its generated GUID.
    */
   router.get('/:id', async (req, res) => {
+    const assertCurrent = beginRead(req);
     /*
      * Express 5 types route parameters conservatively as potentially
      * string | string[] | undefined.
@@ -392,6 +876,7 @@ export function createSysBORouter<T extends SysBOEntity>(
         await authorization.assertCan('read', subject, metadata.key, item);
 
         const record = sanitize(item, metadata);
+        const revision = service.savingRevision(record);
         const references =
           req.query.includeReferences === 'true' && referenceReader
             ? await resolveEntityReferences(
@@ -400,6 +885,7 @@ export function createSysBORouter<T extends SysBOEntity>(
                 subject,
                 authorization,
                 referenceReader,
+                readBridgeTarget,
               )
             : undefined;
         const variant = readImageVariant(req.query.variant);
@@ -412,15 +898,99 @@ export function createSysBORouter<T extends SysBOEntity>(
           variant === null
             ? undefined
             : imageVariantMap(variant, metadata.key, [record], references ?? {});
-        // Preserve the existing record shape when the option is absent. For an
-        // expanded single-entry GET the references sit beside the record fields.
-        sendQuery(res, {
+        const relatedCollections =
+          req.query.includeRelated === undefined
+            ? undefined
+            : await resolveRelatedCollections(
+                metadata.key,
+                item as unknown as Record<string, unknown>,
+                apiContextRuntime.entityUIMetadata(metadata.key) ?? undefined,
+                req.query.includeRelated,
+                relatedReaders ?? new Map(),
+                subject,
+                referenceReader
+                  ? (entityKey, rows) =>
+                      resolveEntityReferences(
+                        entityKey,
+                        rows,
+                        subject,
+                        authorization,
+                        referenceReader,
+                        readBridgeTarget,
+                      )
+                  : undefined,
+                authorization,
+                referenceReader,
+                readBridgeTarget,
+              );
+        if (relatedCollections && service.savingRevision(record) !== revision)
+          throw new ConflictError(
+            'RECORD_LOAD_REVISION_CONFLICT',
+            'Related records changed during loading.',
+            'Reload the record.',
+          );
+        // Preserve ordinary GET shape. Bound the actual serialized Rich GET
+        // envelope, including the record, reference catalogues and variants.
+        const payload = {
           ...record,
+          [RECORD_SAVING_REVISION]: revision,
+          ...(relatedCollections ? { relatedCollections } : {}),
           ...(references ? { references } : {}),
           ...(imageVariants ? { imageVariants } : {}),
-        });
+        };
+        if (relatedCollections && !fitRichResponseBudget(payload, relatedCollections)) {
+          sendFailure(
+            res,
+            413,
+            'RELATED_RESPONSE_TOO_LARGE',
+            'Rich GET response is too large.',
+            false,
+          );
+          return;
+        }
+        assertCurrent();
+        sendQuery(res, payload);
       },
     );
+  });
+
+  /** Independently read one complete related collection; reauthorize the owner. */
+  router.get('/:id/$related/:collection', async (req, res) => {
+    const assertCurrent = beginRead(req);
+    if (req.query.cursor !== undefined)
+      throw new ValidationAppError(
+        'Related collection cursors are no longer supported.',
+        'Refresh the collection.',
+      );
+    const id = String(req.params.id ?? '');
+    const item = await service.get(id);
+    if (!item) throw new NotFoundError(metadata.label, id);
+    const subject = securityContext(req);
+    await authorization.assertCan('read', subject, metadata.key, item);
+    const related = await resolveRelatedCollections(
+      metadata.key,
+      item as unknown as Record<string, unknown>,
+      apiContextRuntime.entityUIMetadata(metadata.key) ?? undefined,
+      String(req.params.collection ?? ''),
+      relatedReaders ?? new Map(),
+      subject,
+      referenceReader
+        ? (entityKey, rows) =>
+            resolveEntityReferences(
+              entityKey,
+              rows,
+              subject,
+              authorization,
+              referenceReader,
+              readBridgeTarget,
+            )
+        : undefined,
+      authorization,
+      referenceReader,
+      readBridgeTarget,
+    );
+    assertCurrent();
+    sendQuery(res, related[String(req.params.collection ?? '')]);
   });
 
   /**
@@ -434,6 +1004,11 @@ export function createSysBORouter<T extends SysBOEntity>(
         const subject = securityContext(req);
         await authorization.assertCan('create', subject, metadata.key);
 
+        const changes = (req.body ?? {}) as Record<string, unknown>;
+        await assertReadableReferenceTargets(subject, changes, {
+          ...service.prepareCreateDraft(),
+          ...changes,
+        });
         const actor = authenticatedAuditActor(subject.userId, subject.userName);
 
         scope.comment('name', req.body?.name);
@@ -518,10 +1093,26 @@ export function createSysBORouter<T extends SysBOEntity>(
       await authorization.assertCan('delete', subject, metadata.key, existing);
     }
 
+    // Existing rows need only authorize newly changed reference values. Draft
+    // identifiers are resolved and validated by the transactional service.
+    const originals = new Map(
+      entriesOriginal.map((row) => [String(row[identityField] ?? ''), row] as const),
+    );
+    for (const row of entries) {
+      const id = String(row[identityField] ?? '');
+      const baseline = originals.get(id);
+      const changed = Object.fromEntries(
+        Object.entries(row).filter(
+          ([key, value]) => !baseline || JSON.stringify(baseline[key]) !== JSON.stringify(value),
+        ),
+      );
+      await assertReadableReferenceTargets(subject, changed, row, baseline);
+    }
     const actor = authenticatedAuditActor(subject.userId, subject.userName);
     const result = await service.commitAggregate(
       { entries, entriesOriginal, identityField },
       actor,
+      (root) => authorization.creatorDeletionEffects(subject, metadata.key, root),
     );
     sendCommand(res, `${metadata.label} aggregate committed successfully.`, {
       items: result.items.map((item) => sanitize(item, metadata)),
@@ -550,23 +1141,14 @@ export function createSysBORouter<T extends SysBOEntity>(
           throw new NotFoundError(metadata.label, id);
         }
 
-        await authorization.assertCan('update', subject, metadata.key, existing);
-
-        /**
-         * Role assignment is an administrator capability, independent from a
-         * user's ability to update other fields on their own SysBOUser record.
-         * This also guarantees that the new Superuser role cannot be granted
-         * by a User/Superuser through a direct API PATCH.
-         */
-        if (
-          metadata.key === 'sys-users' &&
-          req.body?.role !== undefined &&
-          req.body.role !== (existing as { role?: unknown }).role &&
-          subject.role !== SysBOUserRole.Admin
-        ) {
-          throw new ForbiddenAppError('Only an Admin may change a user role.');
-        }
-
+        const changes = (req.body ?? {}) as Record<string, unknown>;
+        await assertUpdatePolicy(subject, existing, changes);
+        await assertReadableReferenceTargets(
+          subject,
+          changes,
+          { ...(existing as Record<string, unknown>), ...changes },
+          existing as Record<string, unknown>,
+        );
         const actor = authenticatedAuditActor(subject.userId, subject.userName);
 
         scope.addContext({
@@ -597,6 +1179,7 @@ export function createSysBORouter<T extends SysBOEntity>(
    * the plan again when DELETE executes so stale client plans are never trusted.
    */
   router.get('/:id/$delete-impact', async (req, res) => {
+    const assertCurrent = beginRead(req);
     const id = String(req.params.id ?? '');
     const existing = await service.get(id);
     if (!existing) throw new NotFoundError(metadata.label, id);
@@ -617,6 +1200,7 @@ export function createSysBORouter<T extends SysBOEntity>(
     const authorized = await authorization.can('delete', subject, metadata.key, existing);
 
     if (!authorized) {
+      assertCurrent();
       sendQuery(res, {
         targetObjectKey: metadata.key,
         targetId: id,
@@ -628,10 +1212,17 @@ export function createSysBORouter<T extends SysBOEntity>(
       return;
     }
 
-    sendQuery(res, {
-      authorized: true,
-      ...service.deleteImpact(id),
-    });
+    const impact = service.deleteImpact(id);
+    // Only Administrators can inspect all dependent records of a given Entity.
+    // Collection-level read permission is NOT sufficient to disclose counts.
+    // Keep global execute/confirmation facts accurate; DELETE independently
+    // enforces all relationship policies regardless of this preview.
+    const visibleImpacts =
+      subject.role === SysBOUserRole.Admin
+        ? impact.impacts.filter((item) => apiContextRuntime.entityIsEffective(item.objectKey))
+        : [];
+    assertCurrent();
+    sendQuery(res, { authorized: true, ...impact, impacts: visibleImpacts });
   });
 
   /**
@@ -664,7 +1255,26 @@ export function createSysBORouter<T extends SysBOEntity>(
             deletedBy: actor.userName,
           });
 
-          await service.delete(id, actor);
+          try {
+            await service.delete(id, actor, (root) =>
+              authorization.creatorDeletionEffects(subject, metadata.key, root),
+            );
+          } catch (error) {
+            // A non-Admin may delete an audit-related record without being
+            // entitled to inspect the individual records blocking its deletion.
+            if (
+              subject.role !== SysBOUserRole.Admin &&
+              error instanceof ConflictError &&
+              error.code === 'DELETE_RESTRICTED_BY_RELATIONSHIP'
+            ) {
+              throw new ConflictError(
+                error.code,
+                'Deletion is restricted by related records.',
+                'Deletion is restricted by related records.',
+              );
+            }
+            throw error;
+          }
 
           sendCommand(res, `${metadata.label} '${existing.name}' deleted successfully.`, { id });
         },
@@ -673,55 +1283,6 @@ export function createSysBORouter<T extends SysBOEntity>(
   );
 
   return router;
-}
-
-/**
- * Converts an internal persisted entity into an API-safe representation.
- *
- * Sensitive metadata fields, such as SysBOUser.passwordHash, are never
- * returned to API callers.
- *
- * SysBOUser exposes only:
- *
- *   hasPassword: boolean
- *
- * rather than the hash itself.
- */
-function sanitize<T extends SysBOEntity>(
-  item: T,
-  metadata: SysBOMetadata<T>,
-  omitPictures = false,
-): Record<string, unknown> {
-  const source = item as unknown as Record<string, unknown>;
-
-  const result: Record<string, unknown> = {};
-
-  const fields = Object.values(metadata.fieldDefinition).sort(
-    (left, right) => left.order - right.order,
-  );
-
-  for (const field of fields) {
-    if (field.sensitive || (omitPictures && field.type === 'pictures')) {
-      continue;
-    }
-
-    result[field.key] = source[field.key];
-  }
-
-  /*
-   * Password existence is useful account information,
-   * whereas passwordHash is security-sensitive internal data.
-   */
-  if (metadata.key === 'sys-users') {
-    result.hasPassword = Boolean(source.passwordHash);
-  }
-
-  if (metadata.key === 'sys-ext-auth-providers') {
-    const hasClientSecret = Boolean(source.clientSecretEncrypted);
-    result.hasClientSecret = hasClientSecret;
-  }
-
-  return result;
 }
 
 /**

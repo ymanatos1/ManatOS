@@ -2,7 +2,7 @@ import { mkdir } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-import { ValidationAppError } from '@manatos/shared';
+import { ValidationAppError } from '@manatos/shared/modern';
 
 import type {
   StorageTargetConnectionResult,

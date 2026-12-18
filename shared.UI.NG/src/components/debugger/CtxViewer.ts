@@ -17,22 +17,20 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import type {
-  ContextTreeRuntime,
-  ExpressionCapabilityDelegate,
-  ManatOSRuntimeRootContext,
-} from '@manatos/shared';
+import type { ExpressionCapabilityDelegate } from '@manatos/shared/modern';
 import {
   PopupWindowHost,
   ctxCliRootPath,
   formatCtxValue,
   nearestExistingCtxPath,
   searchCtx,
-  type ApplicationState,
+  type CtxDebuggerContext,
   type CtxSearchMode,
   type CtxSearchSyntax,
   multilingual,
 } from '@manatos/shared-ui';
+
+import type { NgApplicationOwner } from '../../runtime/ng-debugger-context';
 
 import { Cli, type CliSessionSnapshot } from './Cli';
 import { CtxCaption } from './ctxViewer/CtxCaption';
@@ -58,8 +56,8 @@ export class CtxViewer implements OnInit, OnChanges, AfterViewInit, OnDestroy {
     ] as const),
   );
 
-  readonly context = input.required<ContextTreeRuntime<ManatOSRuntimeRootContext>>();
-  readonly state = input<ApplicationState | null>(null);
+  readonly context = input.required<CtxDebuggerContext>();
+  readonly state = input<NgApplicationOwner | null>(null);
   readonly rootPath = input('ctx');
   readonly requestedRevealPath = input<string | null>(null);
   readonly requestedRevealToken = input(0);
@@ -216,7 +214,8 @@ export class CtxViewer implements OnInit, OnChanges, AfterViewInit, OnDestroy {
 
   protected readonly statistics = computed(() => {
     this.revision();
-    const stats = this.context().statistics(this.rootPath());
+    if (this.rootPath() !== 'ctx') return '';
+    const stats = this.context().statistics();
     return `${stats.nodes} nodes · ${this.formatLogicalSize(stats.bytes)}`;
   });
 
@@ -230,6 +229,28 @@ export class CtxViewer implements OnInit, OnChanges, AfterViewInit, OnDestroy {
   ngOnChanges(changes: SimpleChanges): void {
     if (!this.initialized) return;
 
+    if (changes['context'] || changes['rootPath']) {
+      // A mounted Angular viewer may receive another CTX owner. Transfer the
+      // one view subscription; CtxTree already redraws on a changed input.
+      this.unsubscribeContext?.();
+      this.unsubscribeContext = null;
+      if (this.watchChangedTimer) clearTimeout(this.watchChangedTimer);
+      this.watchChangedTimer = null;
+      this.watchChangedPath.set(null);
+      if (changes['context']) {
+        // Watches and an external CLI belong to the old source, not merely
+        // to a path that a different owner might reuse.
+        this.watchedPath.set(null);
+        this.cliCurrentPath.set(this.rootPath());
+        if (this.detachedCli) {
+          this.detachedCli.setInput('context', this.context());
+          this.detachedCli.setInput('startPath', this.rootPath());
+        }
+      }
+      this.revision.set(this.context().revision);
+      this.subscribeToContext();
+      this.recoverSelection();
+    }
     if (changes['requestedRevealPath'] || changes['requestedRevealToken']) {
       this.revealRequestedPath();
     }
@@ -246,9 +267,23 @@ export class CtxViewer implements OnInit, OnChanges, AfterViewInit, OnDestroy {
     if (this.requestedRevealToken() <= 0) return;
 
     const path = this.requestedRevealPath();
-    if (!path || this.context().get(path) === undefined) return;
+    if (!path || !this.context().describe(path)) return;
 
     this.select(path);
+  }
+
+  private subscribeToContext(): void {
+    const context = this.context();
+    const root = this.rootPath();
+    this.unsubscribeContext = context.subscribe(
+      (mutation) => {
+        this.visibleTree()?.applyMutation(mutation);
+        this.revision.set(Math.max(this.revision(), mutation.revision, context.revision));
+        this.recoverSelection();
+        this.handleWatchMutation(mutation.paths);
+      },
+      { label: `CtxViewer:${root}`, path: root },
+    );
   }
 
   ngOnInit(): void {
@@ -268,15 +303,7 @@ export class CtxViewer implements OnInit, OnChanges, AfterViewInit, OnDestroy {
     }
 
     this.revision.set(this.context().revision);
-    this.unsubscribeContext = this.context().subscribe(
-      (mutation) => {
-        this.visibleTree()?.applyMutation(mutation);
-        this.revision.set(mutation.revision);
-        this.recoverSelection();
-        this.handleWatchMutation(mutation.paths);
-      },
-      { label: `CtxViewer:${root}`, path: root },
-    );
+    this.subscribeToContext();
 
     const state = this.state();
     if (state) {

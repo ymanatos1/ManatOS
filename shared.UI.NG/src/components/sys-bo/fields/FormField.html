@@ -6,22 +6,25 @@
   [class.is-readonly]="field().readOnly"
   [attr.data-entry-field]="field().field"
 >
-  <label class="manatos-form-field-label"
-    >{{ field().label }}:@if (field().required) {
-    <strong class="manatos-form-required">(*)</strong> }</label
-  >
+  <div class="manatos-form-field-heading">
+    <label class="manatos-form-field-label"
+      >{{ field().label }}:@if (field().required) {
+      <strong class="manatos-form-required">(*)</strong> }</label
+    >
+    @if (labelTools()) { <manatos-field-tools-menu [field]="field()" /> }
+  </div>
   <div
     class="manatos-form-field-control"
-    [class.is-semantic]="policy().semantic && policy().tools.length === 0"
-    [class.has-field-tools]="policy().tools.length > 0"
+    [class.is-semantic]="semanticFrame()"
+    [class.has-field-tools]="policy().tools.length > 0 && !labelTools()"
     data-entry-value
   >
-    <div class="manatos-typed-field" [attr.data-entry-typed-field]="field().type">
+    <div class="manatos-typed-field" [attr.data-entry-typed-field]="nativeKind()">
       <ng-container *ngComponentOutlet="controlType(); inputs: componentInputs()" />
     </div>
   </div>
   @if (!field().valid) {
-  <div class="manatos-form-field-issues" role="status">
+  <div class="manatos-form-field-issues text-danger" role="status">
     @for (issue of field().issues; track issue) { <small>{{ issue }}</small> }
   </div>
   }

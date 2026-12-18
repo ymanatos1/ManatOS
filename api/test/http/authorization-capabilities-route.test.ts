@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import request from 'supertest';
 
-import { PANOPTES_PLATFORM_ID, PROTOCRM_PLATFORM_ID, SysBOUserRole } from '@manatos/shared';
+import {
+  PANOPTES_PLATFORM_ID,
+  PROTOCRM_PLATFORM_ID,
+  SysBOPrincipalType,
+  SysBOUserRole,
+} from '@manatos/shared';
 import { SYSTEM_AUDIT_ACTOR } from '../../src/audit/audit-service.js';
 
 import {
@@ -281,7 +286,7 @@ describe('SysBO authorization capability API', () => {
     });
   });
 
-  it('keeps User platform access false even when licenses exist', async () => {
+  it('grants platformless User platform access without requiring a License', async () => {
     const context = await createTestApi();
     const user = await context.services.users.createUser(
       {
@@ -308,7 +313,129 @@ describe('SysBO authorization capability API', () => {
     expect(response.status).toBe(200);
     expect(response.body?.data).toEqual({
       platformId: PROTOCRM_PLATFORM_ID,
-      capabilities: { platformAccess: false },
+      capabilities: { platformAccess: true },
     });
   });
+  it.each([SysBOUserRole.Superuser, SysBOUserRole.User])(
+    'enforces the actual creation platform and ordinary business CRUD for %s',
+    async (role) => {
+      const context = await createTestApi();
+      await seedAdmin(context.services.users);
+      const admin = await loginAdmin(context.app);
+      const password = 'Platform-User-Test-42!';
+      const created = await request(context.app)
+        .post('/api/v1/SysUsers')
+        .set('authorization', bearer(admin))
+        .set('x-manatos-platform-id', PANOPTES_PLATFORM_ID)
+        .send({
+          name: 'Scoped',
+          email: 'scoped@example.test',
+          password,
+          role,
+          emailVerified: true,
+          enabled: true,
+        });
+      expect(created.status).toBe(201);
+      expect(created.body.data.platformId).toBe(PANOPTES_PLATFORM_ID);
+      const userId = created.body.data.id as string;
+      const login = await request(context.app)
+        .post('/api/v1/auth/login')
+        .send({ identity: 'Scoped', password });
+      expect(login.status).toBe(200);
+      const token = login.body.data.accessToken as string;
+      const stale = {
+        authorization: bearer(token),
+        'x-manatos-platform-id': PROTOCRM_PLATFORM_ID,
+      };
+      const allowed = {
+        authorization: bearer(token),
+        'x-manatos-platform-id': PANOPTES_PLATFORM_ID,
+      };
+      const me = await request(context.app).get('/api/v1/auth/me').set(stale);
+      expect(me.status).toBe(200);
+      expect(me.body.data.allowedPlatformIds).toEqual([PANOPTES_PLATFORM_ID]);
+      for (const platform of [PANOPTES_PLATFORM_ID, PROTOCRM_PLATFORM_ID]) {
+        const capability = await request(context.app)
+          .get(`/api/v1/platforms/${platform}/$capabilities`)
+          .set(stale);
+        expect(capability.status).toBe(200);
+        expect(capability.body.data.capabilities.platformAccess).toBe(
+          platform === PANOPTES_PLATFORM_ID,
+        );
+      }
+      const projection = await request(context.app)
+        .get(`/api/v1/authorization/context/${PANOPTES_PLATFORM_ID}/$capabilities`)
+        .set(stale);
+      expect(projection.status).toBe(200);
+      expect(projection.body.data.entities['sys-guards']).toMatchObject({
+        read: true,
+        create: true,
+      });
+      const denied = await request(context.app)
+        .get(`/api/v1/authorization/context/${PROTOCRM_PLATFORM_ID}/$capabilities`)
+        .set(allowed);
+      expect(denied.status).toBe(403);
+      expect((await request(context.app).get('/api/v1/SysGuards').set(stale)).status).toBe(403);
+      const list = await request(context.app)
+        .get('/api/v1/SysGuards')
+        .set('authorization', bearer(token));
+      expect(list.status).toBe(200);
+
+      const company = await context.store.sysPrincipals.create(
+        {
+          name: 'Own company',
+          principalType: SysBOPrincipalType.Company,
+          parentId: null,
+          enabled: true,
+        },
+        SYSTEM_AUDIT_ACTOR,
+      );
+      const person = await context.store.sysPrincipals.create(
+        {
+          name: 'Own person',
+          principalType: SysBOPrincipalType.Person,
+          parentId: company.id,
+          rootId: company.id,
+          userId,
+          enabled: true,
+        },
+        SYSTEM_AUDIT_ACTOR,
+      );
+      const guard = await request(context.app).post('/api/v1/SysGuards').set(allowed).send({
+        name: 'Scoped Guard',
+        principalId: person.id,
+        employerCompanyId: company.id,
+        enabled: true,
+      });
+      expect(guard.status).toBe(201);
+      const path = `/api/v1/SysGuards/${guard.body.data.id}`;
+      expect((await request(context.app).get(path).set(allowed)).status).toBe(200);
+      const updated = await request(context.app)
+        .patch(path)
+        .set(allowed)
+        .send({ description: 'Updated' });
+      expect(updated.status).toBe(200);
+      expect((await request(context.app).delete(path).set(stale)).status).toBe(403);
+      expect((await request(context.app).delete(path).set(allowed)).status).toBe(200);
+      const usersBefore = context.store.sysUsers.values().length;
+      const delegatedUser = await request(context.app).post('/api/v1/SysUsers').set(allowed).send({
+        name: 'DelegatedUser',
+        email: 'delegated@example.test',
+        enabled: true,
+      });
+      if (role === SysBOUserRole.Superuser) {
+        expect(delegatedUser.status).toBe(201);
+        expect(delegatedUser.body.data).toMatchObject({
+          role: SysBOUserRole.User,
+          platformId: PANOPTES_PLATFORM_ID,
+        });
+        expect(delegatedUser.body.data.principalId ?? null).toBeNull();
+        expect(context.store.committedUser(delegatedUser.body.data.id)?.createdById).toBe(userId);
+        expect(context.store.sysUsers.values().length).toBe(usersBefore + 1);
+      } else {
+        expect(delegatedUser.status).toBe(403);
+        expect(context.store.sysUsers.values().length).toBe(usersBefore);
+      }
+    },
+  );
 });

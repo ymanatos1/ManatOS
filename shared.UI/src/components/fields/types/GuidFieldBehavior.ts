@@ -7,7 +7,7 @@ export class GuidFieldBehavior extends UiSimpleFieldBehavior {
   override readonly control = {
     input: 'none',
     semantic: true,
-    tools: [],
+    tools: ['copy', 'inspect-ctx'],
     icon: 'fingerprint',
   } as const;
 }

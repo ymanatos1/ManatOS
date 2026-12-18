@@ -1,0 +1,33 @@
+<div
+  class="manatos-entry-collection-editor"
+  data-entry-layout-id="__UIS_Id__"
+  data-entry-collection-editor
+  style="--manatos-entry-span: __UIS_Span__"
+>
+  <div class="d-flex align-items-center gap-2 mb-2">
+    <button type="button" class="btn btn-sm btn-outline-secondary" data-collection-toggle>
+      <i class="bi bi-chevron-down" aria-hidden="true"></i>
+    </button>
+    <strong data-collection-title>__UIS_Label__</strong>
+    <button
+      type="button"
+      class="btn btn-sm btn-outline-primary ms-auto"
+      data-collection-add
+      hidden
+    ></button>
+  </div>
+  <small class="text-secondary" role="status" data-collection-message hidden></small>
+  <div data-collection-rows></div>
+  <div class="manatos-collection-draft" data-collection-draft hidden>
+    <div class="manatos-entry-fields" data-collection-fields></div>
+    <div class="text-danger" role="status" data-collection-issue hidden></div>
+    <div class="d-flex justify-content-end gap-2 mt-2">
+      <button type="button" class="btn btn-sm btn-primary" data-collection-accept></button>
+      <button
+        type="button"
+        class="btn btn-sm btn-outline-secondary"
+        data-collection-cancel
+      ></button>
+    </div>
+  </div>
+</div>

@@ -21,6 +21,9 @@ type ActiveMenu = {
 @Injectable({ providedIn: 'root' })
 export class UiTransientMenuCoordinator {
   private active: ActiveMenu | null = null;
+  owns(owner: HTMLElement, node: Node): boolean {
+    return !!this.active && owner.contains(this.active.anchor) && this.active.menu.contains(node);
+  }
   private readonly outside = (event: PointerEvent): void => {
     const active = this.active;
     if (!active) return;
@@ -64,13 +67,21 @@ export class UiTransientMenuCoordinator {
     const isReference = menu.classList.contains('manatos-reference-quick-panel');
     const isFilters = menu.classList.contains('manatos-list-filters');
     const isEnum = menu.classList.contains('manatos-enum-menu');
+    const illustratedChoices = isEnum && menu.querySelector('.manatos-field-option-image');
     const desiredWidth = isTools
       ? 240
       : isReference
         ? 420
         : isFilters
           ? 500
-          : Math.max(rect.width, menu.classList.contains('manatos-list-view-menu') ? 150 : 180);
+          : Math.max(
+              rect.width,
+              menu.classList.contains('manatos-list-view-menu')
+                ? 150
+                : illustratedChoices
+                  ? 304
+                  : 180,
+            );
     const width = Math.max(0, Math.min(desiredWidth, viewportWidth));
     menu.style.width = `${width}px`;
     menu.style.minWidth = '0';
@@ -79,7 +90,10 @@ export class UiTransientMenuCoordinator {
     menu.style.right = 'auto';
     menu.style.insetInlineEnd = 'auto';
     menu.style.margin = '0';
-    const left = Math.max(margin, Math.min(rect.left, window.innerWidth - width - margin));
+    const preferredLeft = menu.classList.contains('manatos-entry-save-menu')
+      ? rect.right - width
+      : rect.left;
+    const left = Math.max(margin, Math.min(preferredLeft, window.innerWidth - width - margin));
     const below = Math.max(0, window.innerHeight - rect.bottom - margin - 4);
     const above = Math.max(0, rect.top - margin - 4);
     // Measure unconstrained first, then choose the side with sufficient space.

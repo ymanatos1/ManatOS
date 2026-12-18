@@ -1,9 +1,12 @@
 import {
   allManatOSObjectMetadata,
+  allManatOSStoredObjectDeclarations,
+  allManatOSSubsystemMetadata,
   relationshipForField,
   type SysBOFieldMetadata,
   type SysBOFieldType,
-} from '@manatos/shared';
+  type ManatOSSubsystemMetadata,
+} from '@manatos/shared/modern';
 
 export interface RdbmsDesiredColumn {
   name: string;
@@ -70,10 +73,8 @@ function column(
  * physical mechanism. Adapter strategy decides whether those semantics become
  * native constraints/generated values or adapter-side behavior.
  */
-export const desiredRdbmsSchema: readonly RdbmsDesiredTable[] = Object.values(
-  allManatOSObjectMetadata,
-)
-  .map((metadata) => ({
+export const desiredRdbmsSchema: readonly RdbmsDesiredTable[] = [
+  ...Object.values(allManatOSStoredObjectDeclarations).map(({ metadata }) => ({
     name: tableName(metadata.key),
     objectKey: metadata.key,
     columns: Object.values(metadata.fieldDefinition)
@@ -84,5 +85,30 @@ export const desiredRdbmsSchema: readonly RdbmsDesiredTable[] = Object.values(
       )
       .map((field) => column(metadata, field))
       .sort((a, b) => a.name.localeCompare(b.name)),
-  }))
-  .sort((a, b) => a.name.localeCompare(b.name));
+  })),
+  // An extension table has the canonical entity's same identity: no second BO.
+  ...(Object.values(allManatOSSubsystemMetadata) as readonly ManatOSSubsystemMetadata[]).flatMap(
+    (subsystem) =>
+      Object.entries(subsystem.entityExtensions ?? {}).flatMap(([key, extension]) => {
+        if (!extension.storage) return [];
+        const metadata = allManatOSObjectMetadata[key as keyof typeof allManatOSObjectMetadata];
+        if (!metadata) throw new Error(`Unknown extension entity: ${key}`);
+        return [
+          {
+            name: extension.storage.collection,
+            objectKey: key,
+            columns: [
+              {
+                name: 'id',
+                fieldType: 'guid' as const,
+                required: true,
+                unique: true,
+                referencedObjectKey: key,
+              },
+              ...Object.values(extension.fieldDefinition).map((field) => column(metadata, field)),
+            ].sort((a, b) => a.name.localeCompare(b.name)),
+          },
+        ];
+      }),
+  ),
+].sort((a, b) => a.name.localeCompare(b.name));

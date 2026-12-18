@@ -1,20 +1,14 @@
 /* Canonical framework-neutral field semantics: used by EJS1 and NG1. */
-.manatos-field-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  border: 1px solid #d2dce7;
-  border-radius: 999px;
-  padding: 3px 8px;
-  font-size: calc(11px * var(--manatos-font-scale, 1));
-  white-space: nowrap;
-  background: #f6f8fa;
-  color: #596879;
+/* Match EJS0's compact canonical Date and Duration controls, including their Tools.
+   The Field's metadata-defined grid slot and label remain unchanged. */
+.manatos-form-field-control:has(> .manatos-typed-field[data-entry-typed-field='date']) {
+  width: min(100%, 13.5rem);
 }
-.manatos-field-badge--success {
-  background: #ecfaf1;
-  color: #18864b;
-  border-color: #bae5ca;
+.manatos-form-field-control:has(> .manatos-typed-field[data-entry-typed-field='duration']) {
+  width: min(100%, 38rem);
+}
+.manatos-form-field-control:has(> .manatos-typed-field[data-entry-typed-field='version']) {
+  width: min(100%, 21rem);
 }
 .manatos-field-entry-name {
   display: inline-flex;
@@ -28,7 +22,7 @@
   align-items: center;
   gap: 6px;
 }
-.manatos-field-enum .bi {
+.manatos-field-enum:not(.manatos-field-badge) .bi {
   color: #395c83;
 }
 manatos-boolean-field,
@@ -53,6 +47,7 @@ manatos-version-field {
 }
 
 /* Entry references and enum tones reuse type-specific FieldBehavior semantics. */
+.manatos-field-entry-label,
 .manatos-field-reference {
   display: inline-flex;
   align-items: center;
@@ -72,38 +67,9 @@ manatos-version-field {
 .manatos-field-reference-photo {
   width: 23px;
   height: 23px;
+  flex: 0 0 23px;
   border-radius: 50%;
   object-fit: cover;
-}
-.manatos-field-badge--danger {
-  background: #fff1f1;
-  border-color: #f0c5c5;
-  color: #af3c3c;
-}
-.manatos-field-badge--warning {
-  background: #fff8e9;
-  border-color: #f5e0af;
-  color: #876016;
-}
-.manatos-field-badge--info {
-  background: #eef8ff;
-  border-color: #bcdff4;
-  color: #176c92;
-}
-.manatos-field-badge--primary {
-  background: #eef3ff;
-  border-color: #cad7f5;
-  color: #3158ad;
-}
-.manatos-field-badge--email {
-  border-radius: 5px;
-  text-decoration: none;
-  background: #eef5ff;
-  color: #265c9a;
-}
-.manatos-field-badge--version {
-  border-radius: 5px;
-  background: #f6f6fa;
 }
 
 .manatos-entry-photo-thumbnail {
@@ -133,8 +99,7 @@ manatos-version-field {
   text-align: start;
   cursor: pointer;
 }
-.manatos-enum-trigger > span,
-.manatos-enum-trigger [data-entry-enum-current] {
+.manatos-enum-trigger > [data-entry-enum-current] {
   flex: 1;
   min-width: 0;
 }
@@ -157,7 +122,7 @@ manatos-version-field {
 .manatos-enum-menu button {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   width: 100%;
   padding: 7px 9px;
   border: 0;
@@ -492,31 +457,55 @@ manatos-version-field {
 }
 .manatos-pictures-item {
   position: relative;
-  display: flex;
-  gap: 3px;
-  align-items: flex-end;
+  width: 6rem;
+  height: 6rem;
+  flex: 0 0 6rem;
+  overflow: hidden;
   border: 1px solid #d7e2ef;
-  border-radius: 5px;
-  padding: 4px;
+  border-radius: 0.55rem;
+  background: #f8fafc;
+  cursor: grab;
+}
+.manatos-pictures-item:active {
+  cursor: grabbing;
 }
 .manatos-pictures-item img {
-  width: 78px;
-  height: 78px;
+  width: 100%;
+  height: 100%;
   object-fit: cover;
 }
 .manatos-pictures-item button {
-  background: #fff;
-  border: 1px solid #cfdae7;
+  position: absolute;
+  top: 0.25rem;
+  right: 0.25rem;
+  z-index: 1;
+  border: 0;
   border-radius: 4px;
+  padding: 0.15rem 0.35rem;
+  background: #dc3545;
+  color: #fff;
+  line-height: 1.25;
   cursor: pointer;
 }
+.manatos-pictures-item button:hover {
+  background: #b42330;
+}
 .manatos-pictures-add {
+  width: 6rem;
+  height: 6rem;
   border: 1px dashed #9aafc9;
-  background: #fff;
   border-radius: 5px;
-  min-width: 75px;
-  min-height: 80px;
+  background: #fff;
   cursor: pointer;
+}
+.manatos-pictures-help {
+  display: block;
+  flex-basis: 100%;
+  width: 100%;
+  margin-top: 0.25rem;
+  color: #64748b;
+  font-size: 0.875em;
+  line-height: 1.45;
 }
 
 .manatos-picture-input-error {

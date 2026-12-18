@@ -14,11 +14,13 @@ import {
   findApiTrafficEntry,
   projectApiTrafficEntries,
   projectApiTrafficRoutes,
+  reconcileApiTrafficView,
   toggleApiTrafficPause,
   type ApiTrafficSnapshot,
-  type ApplicationState,
   multilingual,
 } from '@manatos/shared-ui';
+
+import type { NgApplicationOwner } from '../../runtime/ng-debugger-context';
 
 import { ApiTrafficViewerToolbar } from './apiTrafficViewer/ApiTrafficViewerToolbar';
 import { ApiTrafficViewerList } from './apiTrafficViewer/ApiTrafficViewerList';
@@ -40,7 +42,7 @@ export class ApiTrafficViewer implements OnInit, OnDestroy {
 
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
 
-  readonly state = input<ApplicationState | null>(null);
+  readonly state = input<NgApplicationOwner | null>(null);
 
   protected readonly revision = signal(apiTrafficHistory.revision);
   protected readonly selectedId = signal<number | null>(null);
@@ -81,9 +83,18 @@ export class ApiTrafficViewer implements OnInit, OnDestroy {
 
   ngOnInit(): void {
     this.loadState();
-    this.unsubscribeHistory = apiTrafficHistory.subscribe((revision) =>
-      this.revision.set(revision),
-    );
+    let scopeGeneration = apiTrafficHistory.snapshot().scopeGeneration;
+    this.unsubscribeHistory = apiTrafficHistory.subscribe((revision) => {
+      const next = reconcileApiTrafficView(
+        apiTrafficHistory,
+        { pausedSnapshot: this.pausedSnapshot(), selectedId: this.selectedId() },
+        scopeGeneration,
+      );
+      scopeGeneration = apiTrafficHistory.snapshot().scopeGeneration;
+      this.pausedSnapshot.set(next.pausedSnapshot);
+      this.selectedId.set(next.selectedId);
+      this.revision.set(revision);
+    });
     const state = this.state();
     if (state) {
       this.unsubscribeState = state.subscribe((change) => {

@@ -7,5 +7,11 @@
   @if (item().illustration; as image) {
   <img class="manatos-unsaved-illustration" [src]="image" alt="" aria-hidden="true" />
   } @else { <i [class]="'bi ' + item().icon" aria-hidden="true"></i> }
-  <span>{{ multilingual().resolve(item().text) }}</span>
+  <span>
+    @for (part of parts(); track $index) { @if (part.bold) {
+    <strong>{{ part.text }}</strong>
+    } @else if (part.italic) {
+    <em>{{ part.text }}</em>
+    } @else { {{ part.text }} } }
+  </span>
 </div>

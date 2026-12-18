@@ -1,3 +1,4 @@
+import { allManatOSEntityDeclarations, apiPathFor } from '@manatos/shared/modern';
 import { openApiSecuritySchemes, openApiTags } from './openapi/common.js';
 import {
   nativeOAuthStartOperation,
@@ -60,107 +61,40 @@ import {
   uiContextCapabilitiesOperation,
 } from './openapi/sysbo-operations.js';
 
+/** Preserve existing OpenAPI group names while deriving resource identity from the catalogue. */
+function standardSysBOTag(entry: (typeof allManatOSEntityDeclarations)[string]): string {
+  if (entry.subsystem === 'surveillance') return 'SysBO / Panoptes Surveillance';
+  const resourceName = apiPathFor(entry.key)
+    .replace(/^Sys/, '')
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2');
+  const auxiliary =
+    entry.subsystem === 'contacts' || (entry.subsystem === 'principals' && !entry.uiMetadata);
+  return `${auxiliary ? 'SysBO Aux' : 'SysBO'} / ${resourceName}`;
+}
+
 /**
  * Build the OpenAPI 3.1 specification from responsibility-focused operation modules.
  * The composer is deliberately small: route-family modules own endpoint detail while
  * this file owns the externally visible API topology.
  */
 export function buildOpenApiSpec() {
-  const standardSysBOs = [
-    {
-      path: '/api/v1/SysPrincipals',
-      name: 'Principal',
-      tag: 'SysBO / Principals',
-      uiMetadata: true,
-      aggregateCommit: true,
-    },
-    {
-      path: '/api/v1/SysEmailAddresses',
-      name: 'Email address',
-      tag: 'SysBO Aux / Email Addresses',
-      uiMetadata: false,
-      aggregateCommit: true,
-    },
-    {
-      path: '/api/v1/SysPrincipalEmailAddresses',
-      name: 'Principal email address',
-      tag: 'SysBO Aux / Principal Email Addresses',
-      uiMetadata: false,
-      aggregateCommit: true,
-    },
-    {
-      path: '/api/v1/SysTelephoneNumbers',
-      name: 'Telephone number',
-      tag: 'SysBO Aux / Telephone Numbers',
-      uiMetadata: false,
-      aggregateCommit: true,
-    },
-    {
-      path: '/api/v1/SysPrincipalTelephoneNumbers',
-      name: 'Principal telephone number',
-      tag: 'SysBO Aux / Principal Telephone Numbers',
-      uiMetadata: false,
-      aggregateCommit: true,
-    },
-    {
-      path: '/api/v1/SysAddresses',
-      name: 'Address',
-      tag: 'SysBO Aux / Addresses',
-      uiMetadata: false,
-      aggregateCommit: true,
-    },
-    {
-      path: '/api/v1/SysPrincipalAddresses',
-      name: 'Principal address',
-      tag: 'SysBO Aux / Principal Addresses',
-      uiMetadata: false,
-      aggregateCommit: true,
-    },
-    {
-      path: '/api/v1/SysApplications',
-      name: 'Application',
-      tag: 'SysBO / Applications',
-      uiMetadata: true,
-      aggregateCommit: true,
-    },
-    {
-      path: '/api/v1/SysGuards',
-      name: 'Guard',
-      tag: 'SysBO / Panoptes Surveillance',
-      uiMetadata: true,
-      aggregateCommit: true,
-    },
-    {
-      path: '/api/v1/SysProjects',
-      name: 'Project',
-      tag: 'SysBO / Panoptes Surveillance',
-      uiMetadata: true,
-      aggregateCommit: true,
-    },
-    {
-      path: '/api/v1/SysPosts',
-      name: 'Post',
-      tag: 'SysBO / Panoptes Surveillance',
-      uiMetadata: true,
-      aggregateCommit: true,
-    },
-    {
-      path: '/api/v1/SysLicenses',
-      name: 'License',
-      tag: 'SysBO / Licenses',
-      uiMetadata: true,
-      aggregateCommit: true,
-    },
-  ] as const;
-
+  // Ordinary resources are discovered from the same catalogue that registers
+  // the actual routers. Specialized endpoint families retain their explicit docs.
   const standardSysBOPaths = Object.assign(
     {},
-    ...standardSysBOs.map((definition) =>
-      genericSysBOPaths(definition.path, definition.name, definition.tag, {
-        uiMetadata: definition.uiMetadata,
-        aggregateCommit: definition.aggregateCommit,
-      }),
-    ),
+    ...Object.values(allManatOSEntityDeclarations)
+      .filter(
+        (entry) =>
+          entry.key !== 'sys-users' &&
+          entry.key !== 'sys-ext-auth-providers' &&
+          entry.key !== 'sys-configurations',
+      )
+      .map((entry) =>
+        genericSysBOPaths(`/api/v1/${apiPathFor(entry.key)}`, entry.name, standardSysBOTag(entry), {
+          uiMetadata: !!entry.uiMetadata,
+          aggregateCommit: true,
+        }),
+      ),
   );
 
   const userPaths = genericSysBOPaths('/api/v1/SysUsers', 'User', 'SysBO / Users', {

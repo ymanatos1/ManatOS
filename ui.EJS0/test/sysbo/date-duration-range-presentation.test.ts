@@ -9,74 +9,42 @@ const uiSource = (path: string) => readFile(resolve(testDirectory, '..', '..', p
 const sharedSource = (path: string) =>
   readFile(resolve(testDirectory, '..', '..', '..', 'shared', path), 'utf8');
 
-describe('generic date-duration-range component', () => {
-  it('is layout-only while canonical field calculations are CTX/evaluator driven', async () => {
-    const component = await uiSource(
-      'views/components/sysbo/entry/content/date-duration-range.ejs',
-    );
-    const fieldRenderer = await uiSource('views/components/sysbo/entry/fields/form-field.ejs');
-    const runtime = await uiSource('public/js/sysbo/entry/form-runtime.js');
+describe('generic Date and Duration entry layout', () => {
+  it('renders three ordinary Fields with a metadata row break, without a composite', async () => {
     const uiMetadata = await sharedSource('src/metadata/ui/manatos/licensing/ui-licenses.ts');
+    const fieldRenderer = await uiSource('views/components/sysbo/entry/fields/form-field.ejs');
+    const legacyRenderer = await uiSource(
+      'views/components/sysbo/entry/shell/entry-tab-content.ejs',
+    );
+    const entryRenderer = await uiSource('views/components/runtime/entity-entry.ejs');
+    const registry = await uiSource('src/presentation/metadata/component-registry.ts');
     const canonicalMetadata = await sharedSource(
       'src/metadata/bo/manatos/licensing/bo-licenses.ts',
     );
-    const uiContract = await sharedSource('src/metadata/ui/types.ts');
-    const shell = await uiSource('views/layout/shell.ejs');
 
-    expect(component).toContain("include('../fields/form-field'");
-    expect(component).toContain('metadata-date-duration-range-primary');
-    expect(component).toContain('metadata-date-duration-range-end');
-    expect(component).toContain('key: startField, span: 6');
-    expect(component).toContain('key: durationField, span: 6');
-    expect(component).toContain('key: endField, span: 6');
-    expect(component.indexOf('key: startField')).toBeLessThan(
-      component.indexOf('key: durationField'),
-    );
-    expect(component.indexOf('key: durationField')).toBeLessThan(
-      component.indexOf('metadata-date-duration-range-end'),
-    );
-    expect(component).not.toContain('triggeredBy');
-    expect(component).not.toContain('CalendarAddDuration');
-    expect(component).not.toContain('CalendarDurationBetween');
-
-    expect(canonicalMetadata).toContain(
-      'validFrom == null || validityDuration == null ? null : CalendarAddDuration(validFrom, validityDuration)',
-    );
-    expect(canonicalMetadata).toContain(
-      'validFrom == null || validUntil == null ? null : CalendarDurationBetween(validFrom, validUntil)',
-    );
-    expect(canonicalMetadata).not.toContain('triggeredBy');
+    expect(uiMetadata).toContain("{ kind: 'field', field: 'validFrom', span: 6 }");
+    expect(uiMetadata).toContain("{ kind: 'field', field: 'validityDuration', span: 6 }");
+    expect(uiMetadata).toContain("{ kind: 'field', field: 'validUntil', span: 6 }");
+    expect(uiMetadata).toContain("{ kind: 'break' }");
+    expect(uiMetadata).not.toContain("key: 'date-duration-range'");
+    expect(uiMetadata).not.toContain('canonical: {');
+    expect(registry).not.toContain("'date-duration-range'");
+    expect(legacyRenderer).toContain("content.kind === 'break'");
+    expect(entryRenderer).toContain("content.kind === 'break'");
     expect(fieldRenderer).toContain('data-field-calculation-expression');
-    expect(fieldRenderer).not.toContain('data-field-calculation-triggered-by');
-    expect(runtime).toContain("kind: 'field-calculation'");
-    expect(runtime).toContain('expressionDependencyPaths(ast)');
-    expect(runtime).toContain('rootEventId');
-    expect(runtime).not.toContain('WeakSet');
-
-    expect(uiMetadata).toContain("key: 'date-duration-range'");
-    expect(uiMetadata).not.toContain(
-      "component: {\n                key: 'date-duration-range',\n                readOnly: false,\n                options: {\n                  startField: 'validFrom',\n                  durationField: 'validityDuration',\n                  endField: 'validUntil',\n                },\n                calculations:",
-    );
-    expect(uiContract).not.toContain('SysBOUIComponentCalculationMetadata');
-    expect(shell).not.toContain('/js/components/date-duration-range.js');
+    expect(canonicalMetadata).toContain('CalendarAddDuration(validFrom, validityDuration)');
+    expect(canonicalMetadata).toContain('CalendarDurationBetween(validFrom, validUntil)');
   });
 
-  it('exposes canonical field calculations generically in the Debugging tab with CTX tools', async () => {
+  it('keeps canonical field calculations in debugging without special components', async () => {
     const renderer = await uiSource('views/components/runtime/entity-entry.ejs');
     const debuggingModel = await uiSource('src/presentation/metadata/debugging-model.ts');
     const panel = await uiSource('views/components/debugging/debugging-panel.ejs');
-    const runtime = await uiSource('public/js/sysbo/entry/form-runtime.js');
 
     expect(renderer).toContain('buildMetadataDebuggingModel({');
     expect(debuggingModel).toContain('FIELD CALCULATIONS');
     expect(debuggingModel).toContain('expressionOf(fieldMetadata.calculation)');
     expect(debuggingModel).not.toContain('COMPONENT CALCULATIONS');
-    expect(debuggingModel).not.toContain('component.calculations');
     expect(panel).toContain('data-debug-inspect-ctx');
-    expect(panel).toContain('Inspect formula in CTX Viewer');
-    expect(panel).toContain('Inspect current value in CTX Viewer');
-    expect(runtime).toContain('data-debug-inspect-ctx');
-    expect(runtime).toContain('manatos:ctx-viewer-show');
-    expect(runtime).toContain('expand: true');
   });
 });

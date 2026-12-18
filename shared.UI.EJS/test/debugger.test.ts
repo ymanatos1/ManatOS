@@ -1,9 +1,10 @@
 // @vitest-environment happy-dom
 
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
-  ApplicationState,
+  Ctx2ApplicationState,
+  createCtx2DebuggerContext,
   createMemoryUiStateRuntime,
   apiTrafficHistory,
 } from '@manatos/shared-ui';
@@ -17,16 +18,25 @@ import {
   mountDebugger,
 } from '../src/index.js';
 
-function createState(): ApplicationState {
-  return new ApplicationState('EJS', '1', createMemoryUiStateRuntime());
+const liveStates = new Set<Ctx2ApplicationState>();
+function createState(): Ctx2ApplicationState {
+  const state = new Ctx2ApplicationState('EJS', '1', createMemoryUiStateRuntime());
+  liveStates.add(state);
+  return state;
 }
+
+afterEach(() => {
+  for (const state of liveStates) state.destroy();
+  liveStates.clear();
+  apiTrafficHistory.clear();
+  document.body.replaceChildren();
+});
 
 describe('@manatos/shared-ui-ejs debugger', () => {
   it('mounts the CTX viewer and removes only viewer-owned CTX subscriptions on close', () => {
     const state = createState();
-    const applicationUnsubscribe = state.context.subscribe(() => undefined, {
+    const applicationUnsubscribe = state.context.subscribe('ctx', 'change', () => undefined, {
       label: 'ApplicationFieldDependency',
-      path: 'ctx',
     });
     const host = document.createElement('div');
     document.body.appendChild(host);
@@ -85,7 +95,12 @@ describe('@manatos/shared-ui-ejs debugger', () => {
     const state = createState();
     const host = document.createElement('div');
     document.body.appendChild(host);
-    const tree = createCtxTree(document, state.context, 'ctx', () => undefined);
+    const tree = createCtxTree(
+      document,
+      createCtx2DebuggerContext(state.context),
+      'ctx',
+      () => undefined,
+    );
     host.appendChild(tree.element);
     const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
     const scrollIntoView = vi.fn();
@@ -149,9 +164,9 @@ describe('@manatos/shared-ui-ejs debugger', () => {
     document.body.appendChild(host);
     const properties = createCtxProperties(
       document,
-      state.context,
+      createCtx2DebuggerContext(state.context),
       'ctx.company',
-      state.context.revision,
+      state.context.getRevision(),
       () => undefined,
       () => undefined,
     );
@@ -177,7 +192,7 @@ describe('@manatos/shared-ui-ejs debugger', () => {
     document.body.appendChild(host);
     let closed = false;
     const cli = createCli(document, {
-      context: state.context,
+      context: createCtx2DebuggerContext(state.context),
       startPath: 'ctx',
       closeRequested: () => {
         closed = true;

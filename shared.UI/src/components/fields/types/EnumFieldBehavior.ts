@@ -4,7 +4,7 @@ import {
   canonicalEnumMetadata,
   isEmptyEntryFieldValue,
   type MetadataLanguage,
-} from '@manatos/shared';
+} from '@manatos/shared/modern';
 import {
   UiSimpleFieldBehavior,
   escapeFieldHtml,
@@ -28,15 +28,36 @@ export class EnumFieldBehavior extends UiSimpleFieldBehavior {
   ): unknown | undefined {
     if (event.control !== 'select') return undefined;
     if (event.value === '') return null;
-    // Both globally declared enums and inline values use the same prepared map.
-    return this.items.has(event.value) ? event.value : undefined;
+    // HTML selects report string keys; store the declared member VALUE, preserving
+    // its string/number type rather than inventing a numeric-string Enum value.
+    return this.items.get(event.value)?.value;
   }
+  override copyText(
+    value: unknown,
+    language: MetadataLanguage,
+    display?: { readonly options?: readonly UiFieldOption[] },
+  ): string {
+    return (
+      display?.options?.find((item) => item.value === String(value))?.label ??
+      this.formatText(value, language)
+    );
+  }
+
   private readonly items = new Map<string, ReturnType<typeof enumItemsForField>[number]>();
+  private nativeEnumAvailable: boolean | null = null;
 
   override prepare(context: Parameters<UiSimpleFieldBehavior['prepare']>[0]): void {
     super.prepare(context);
     this.items.clear();
-    for (const item of enumItemsForField(context.field)) this.items.set(String(item.value), item);
+    this.nativeEnumAvailable =
+      context.runtime && context.field.enum
+        ? context.runtime.enumItems(context.field.enum) !== null
+        : null;
+    const items =
+      context.runtime && context.field.enum
+        ? (context.runtime.enumItems(context.field.enum) ?? [])
+        : enumItemsForField(context.field);
+    for (const item of items) this.items.set(String(item.value), item);
   }
   override filterOptions(language: MetadataLanguage): readonly UiFieldOption[] {
     return Array.from(this.items.values(), (item) => ({
@@ -51,7 +72,12 @@ export class EnumFieldBehavior extends UiSimpleFieldBehavior {
     options: readonly UiFieldOption[],
   ): readonly string[] {
     const issues = [...super.validate(value, required, options)];
-    if (this.metadata?.field.enum && !canonicalEnumMetadata(this.metadata.field.enum))
+    if (
+      this.metadata?.field.enum &&
+      (this.nativeEnumAvailable === null
+        ? !canonicalEnumMetadata(this.metadata.field.enum)
+        : !this.nativeEnumAvailable)
+    )
       issues.push('Unavailable declared enum');
     if (
       !isEmptyEntryFieldValue(value) &&

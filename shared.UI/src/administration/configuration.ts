@@ -1,3 +1,5 @@
+import { resolveMetadataText, type MetadataLanguage } from '@manatos/shared/modern';
+
 /** API-projected, redacted Configuration setting. Raw encrypted secrets never reach UIS. */
 export interface UiConfigurationSetting {
   readonly id: string;
@@ -34,8 +36,48 @@ export function groupUiConfigurations(
   return [...grouped].map(([name, members]) => ({ name, items: members }));
 }
 
+/** Localized, disposable Configuration presentation; API identifiers and values are immutable. */
+const GROUP_REFERENCE: Readonly<Record<string, string>> = {
+  UI: '@SETTINGS.ConfigurationGroup_UI',
+  API: '@SETTINGS.ConfigurationGroup_API',
+  Mail: '@SETTINGS.ConfigurationGroup_Mail',
+  Logging: '@SETTINGS.ConfigurationGroup_Logging',
+  'Errors & diagnostics': '@SETTINGS.ConfigurationGroup_Errorsdiagnostics',
+  Sessions: '@SETTINGS.ConfigurationGroup_Sessions',
+  Donations: '@SETTINGS.ConfigurationGroup_Donations',
+  Other: '@SETTINGS.ConfigurationGroup_Other',
+};
+
+export function configurationGroupLabel(name: string, language: MetadataLanguage): string {
+  const reference = GROUP_REFERENCE[name];
+  return reference ? resolveMetadataText(reference, language) : name;
+}
+
+export function configurationSettingLabel(
+  item: UiConfigurationSetting,
+  language: MetadataLanguage,
+): string {
+  // An unknown/administrator-created setting must retain its canonical name.
+  const reference = `@SETTINGS.ConfigurationSettingLabel_${item.name}`;
+  const resolved = resolveMetadataText(reference, language);
+  return resolved === reference ? item.name : resolved;
+}
+
+export function configurationSettingDescription(
+  item: UiConfigurationSetting,
+  language: MetadataLanguage,
+): string {
+  const original = item.description ?? '';
+  const reference = `@SETTINGS.ConfigurationSettingDescription_${item.name}`;
+  // Do not replace modified/custom API descriptions just because the ID matches.
+  return resolveMetadataText(reference, 'EN') === original
+    ? resolveMetadataText(reference, language)
+    : original;
+}
+
 /**
- * Fast input feedback only. The API performs the authoritative validation
+ * Fast input feedback returns a semantic message reference, never a localized or
+ * persisted value. The API performs the authoritative validation
  * before applying any setting, including settings changed in another session.
  */
 export function configurationInputError(
@@ -49,16 +91,16 @@ export function configurationInputError(
   if (item.valueType === 'number') {
     const number = Number(value);
     if (!Number.isFinite(number) || number <= 0) {
-      return 'Enter a positive number.';
+      return '@SETTINGS.ConfigurationValidationPositiveNumber';
     }
   }
 
   if (item.valueType === 'boolean' && value !== 'true' && value !== 'false') {
-    return 'Choose true or false.';
+    return '@SETTINGS.ConfigurationValidationBoolean';
   }
 
   if (item.valueType === 'enum' && item.allowedValues && !item.allowedValues.includes(value)) {
-    return 'Choose one of the available values.';
+    return '@SETTINGS.ConfigurationValidationEnum';
   }
 
   return null;

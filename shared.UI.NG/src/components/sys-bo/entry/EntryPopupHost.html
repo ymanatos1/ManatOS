@@ -12,6 +12,7 @@
     role="dialog"
     aria-modal="true"
     [attr.aria-label]="title().title"
+    [attr.data-entry-density]="invocationPresentation()?.entryDensity ?? null"
     tabindex="-1"
     [style.--manatos-font-scale]="fontScalePercent() / 100"
   >
@@ -25,9 +26,9 @@
       (fontScaleChanged)="setFontScale($event)"
       [debuggerForeground]="debuggerForeground()"
       [debuggerAllowed]="debuggerAllowed()"
-      [showCloseButton]="true"
+      [showCloseButton]="allowXClosure()"
       (debuggerRequested)="inspect()"
-      (closeRequested)="dismissed.emit()"
+      (closeRequested)="requestXClose()"
     >
       @if (entryContent(); as entry) {
       <manatos-entry-ui-view-selector
@@ -44,7 +45,9 @@
     <p role="alert" class="manatos-entry-selection-error">{{ selectionError() }}</p>
     }
     <manatos-entry-page-host
-      [contextTree]="contextTree()"
+      [nativeRoot]="nativeRoot()"
+      [nativeRuntime]="nativeRuntime()"
+      [nativeParent]="nativeParent()"
       [entityKey]="entityKey()"
       [recordId]="recordId()"
       [entryMode]="entryMode()"

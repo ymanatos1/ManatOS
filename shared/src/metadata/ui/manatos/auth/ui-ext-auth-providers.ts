@@ -139,7 +139,143 @@ export const sysBOExtAuthProvidersUIMetadata: SysBOUIMetadata = {
           {
             kind: 'component',
             span: 12,
-            component: { key: 'provider-credentials', readOnly: false },
+            component: {
+              key: 'provider-credentials',
+              readOnly: false,
+              composition: [
+                {
+                  kind: 'component',
+                  span: 12,
+                  component: {
+                    key: 'information-panel',
+                    readOnly: true,
+                    bindings: {
+                      state: {
+                        expression:
+                          "mode === 'create' ? null : credentialsVerified === true ? 'verified' : " +
+                          "clientId != null && clientId !== '' && hasClientSecret === true ? 'stored' : 'empty'",
+                      },
+                    },
+                    options: {
+                      label: 'Credential status',
+                      states: {
+                        verified: {
+                          tone: 'success',
+                          icon: 'check-circle-fill',
+                          title: 'Credentials verified',
+                          text: [
+                            'Client ID and Client secret are stored and were successfully tested',
+                            {
+                              field: 'credentialsVerifiedAt',
+                              format: 'datetime-elapsed',
+                              prefix: ' on ',
+                            },
+                            '. The plaintext secret is intentionally never returned to the UI.',
+                          ],
+                        },
+                        stored: {
+                          tone: 'warning',
+                          icon: 'exclamation-triangle-fill',
+                          title: 'Credentials stored, not verified',
+                          text: 'The stored Client ID and Client secret have not been successfully verified.',
+                        },
+                        empty: {
+                          tone: 'info',
+                          icon: 'info-circle-fill',
+                          title: 'No credentials stored',
+                          text: 'No Client ID and Client secret pair is stored. Credentials must be configured and verified before this provider can be used.',
+                        },
+                      },
+                    },
+                  },
+                },
+                // EJS0 parity: both inputs belong to the same transient Entry
+                // workflow. Neither the Client ID draft nor the secret is a
+                // generic CTX Field write before canonical Entry Save.
+                {
+                  kind: 'component',
+                  span: 6,
+                  component: {
+                    key: 'workflow-input',
+                    options: {
+                      name: 'clientId',
+                      label: 'Client ID',
+                      type: 'text',
+                      maxLength: 500,
+                      autocomplete: 'off',
+                    },
+                  },
+                },
+                {
+                  kind: 'component',
+                  span: 6,
+                  component: {
+                    key: 'workflow-input',
+                    options: {
+                      name: 'clientSecret',
+                      label: 'Client secret',
+                      type: 'password',
+                      maxLength: 2000,
+                      autocomplete: 'new-password',
+                      helpText:
+                        'Client ID and Client secret are one pending pair. Verification tests the screen values; only Save persists them.',
+                    },
+                  },
+                },
+                {
+                  kind: 'inline',
+                  content: [
+                    { kind: 'action', action: 'changeCredentials' },
+                    { kind: 'action', action: 'verifyCredentials' },
+                    { kind: 'action', action: 'removeCredentials' },
+                    { kind: 'field', field: 'credentialsVerified', representation: 'badge' },
+                  ],
+                },
+              ],
+              // One declarative action row; host flows own transient credential work.
+              actions: {
+                changeCredentials: {
+                  kind: 'flow',
+                  visible: true,
+                  enabled: {
+                    expression:
+                      "mode === 'create' ? permissions.create === true : " +
+                      "mode === 'edit' && permissions.update === true",
+                  },
+                  icon: 'pencil-square',
+                  tone: 'primary',
+                  emphasis: 'outline',
+                  label: 'Change credentials',
+                  flow: 'auth.credentials.change',
+                },
+                verifyCredentials: {
+                  kind: 'flow',
+                  visible: true,
+                  enabled: {
+                    expression:
+                      "mode === 'create' ? permissions.create === true : " +
+                      "mode === 'edit' && permissions.update === true",
+                  },
+                  icon: 'check2-circle',
+                  tone: 'success',
+                  emphasis: 'outline',
+                  label: 'Verify credentials',
+                  flow: 'auth.credentials.verify',
+                },
+                removeCredentials: {
+                  kind: 'flow',
+                  visible: true,
+                  enabled: {
+                    expression: "mode === 'edit' && permissions.update === true",
+                  },
+                  icon: 'key',
+                  tone: 'danger',
+                  emphasis: 'outline',
+                  label: 'Remove credentials',
+                  flow: 'auth.credentials.remove',
+                },
+              },
+            },
           },
           {
             kind: 'component',

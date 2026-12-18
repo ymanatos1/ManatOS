@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { resolveMetadataText } from '@manatos/shared';
 
 import {
   configurationInputError,
@@ -58,6 +59,23 @@ describe('NG1 Configuration contracts', () => {
     expect(
       hasDirtyConfigurationDrafts([ordinary, secret], new Map([['secret', 'new-secret']])),
     ).toBe(true);
+  });
+
+  it('returns language-neutral validation keys resolved only by the presentation layer', () => {
+    const cases = [
+      [setting({ valueType: 'number' }), '0', '@SETTINGS.ConfigurationValidationPositiveNumber'],
+      [setting({ valueType: 'boolean' }), 'yes', '@SETTINGS.ConfigurationValidationBoolean'],
+      [
+        setting({ valueType: 'enum', allowedValues: ['basic'] }),
+        'other',
+        '@SETTINGS.ConfigurationValidationEnum',
+      ],
+    ] as const;
+    for (const [configuration, value, reference] of cases) {
+      expect(configurationInputError(configuration, value)).toBe(reference);
+      expect(resolveMetadataText(reference, 'EN')).not.toBe(reference);
+      expect(resolveMetadataText(reference, 'EL')).not.toBe(reference);
+    }
   });
 
   it('validates enum, boolean and positive-number fields without changing API authority', () => {

@@ -45,7 +45,7 @@ export const sysBOApplicationsUIMetadata: SysBOUIMetadata = {
               },
             ],
           }),
-          tab('licenses', 'Licenses', 800, {
+          tab('licenses', '@EN.manatos.licensing.licenses.pluralLabel.Licenses', 800, {
             icon: 'key',
             layout: 'details',
             content: [
@@ -110,7 +110,7 @@ export const sysBOApplicationsUIMetadata: SysBOUIMetadata = {
           { kind: 'field', field: 'pictures', span: 12 },
         ],
       }),
-      tab('licenses', 'Licenses', 800, {
+      tab('licenses', '@EN.manatos.licensing.licenses.pluralLabel.Licenses', 800, {
         icon: 'key',
         layout: 'summary',
         visible: { expression: "mode !== 'create'" },
@@ -124,6 +124,7 @@ export const sysBOApplicationsUIMetadata: SysBOUIMetadata = {
       ...systemFieldOverrides,
       pictures: {
         presentation: {
+          toolsPlacement: 'label-end',
           pictureEditor: {
             maxSourceBytes: 20_000_000,
             cropAspectRatio: 1,
@@ -136,6 +137,7 @@ export const sysBOApplicationsUIMetadata: SysBOUIMetadata = {
       },
       details: {
         presentation: {
+          toolsPlacement: 'label-end',
           /*
            * Rich-text UI policy is declarative and local to this presentation.
            * The canonical BO field remains one persisted Markdown string.

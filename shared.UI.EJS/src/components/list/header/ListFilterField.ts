@@ -1,5 +1,6 @@
+import { resolveMetadataText } from '@manatos/shared/modern';
 import type { ListNativeRoute } from '../ListNativeInteractions.js';
-import type { MetadataLanguage } from '@manatos/shared';
+import type { MetadataLanguage } from '@manatos/shared/modern';
 import { renderNativeComponent } from '../../native-template.js';
 
 /** Concrete List Filter Field: renders its label and native select/input.
@@ -19,7 +20,7 @@ export function renderListFilterField(
   const control = filter.options.length
     ? renderNativeComponent(
         'ListFilterSelect',
-        { Field: filter.field, All: language === 'EL' ? 'Όλα' : 'All' },
+        { Field: filter.field, All: resolveMetadataText('@UIS.ListAll', language) },
         {
           Options: filter.options
             .map((option) =>
@@ -64,4 +65,32 @@ export function updateListFilterField(panel: HTMLElement, field: string, value: 
   );
   if (control && control !== control.ownerDocument.activeElement && control.value !== value)
     control.value = value;
+}
+
+/** Localized Field caption/choices are text-only projections of the same controls. */
+export function updateListFilterFieldPresentation(
+  panel: HTMLElement,
+  filter: {
+    readonly field: string;
+    readonly caption: string;
+    readonly options: readonly { readonly value: string; readonly label: string }[];
+  },
+  language: MetadataLanguage,
+): void {
+  const node = Array.from(
+    panel.querySelectorAll<HTMLElement>('[data-list-layout="ListFilterField"]'),
+  ).find((item) => item.dataset['listFilterField'] === filter.field);
+  if (!node) return;
+  if (node.firstChild?.nodeType === 3 && node.firstChild.textContent !== filter.caption)
+    node.firstChild.textContent = filter.caption;
+  const select = node.querySelector<HTMLSelectElement>('select');
+  if (!select) return;
+  const labels = new Map(filter.options.map((option) => [option.value, option.label]));
+  for (const option of select.options) {
+    const text =
+      option.value === ''
+        ? resolveMetadataText('@UIS.ListAll', language)
+        : labels.get(option.value);
+    if (text !== undefined && option.textContent !== text) option.textContent = text;
+  }
 }

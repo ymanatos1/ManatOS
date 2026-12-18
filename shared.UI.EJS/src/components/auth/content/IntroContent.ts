@@ -1,3 +1,4 @@
+import type { PopupPresentationRuntime } from '../../surfaces/PopupPresentationContracts.js';
 import { createNativeElement } from '../../native-template.js';
 import {
   BrowserUiPageContentSource,
@@ -5,7 +6,6 @@ import {
   renderUiPage,
   type UiPageTemplateContext,
   type UiPopupIntroDefinition,
-  type UiPopupRuntime,
 } from '@manatos/shared-ui';
 
 /**
@@ -24,30 +24,32 @@ export class IntroContent {
   append(item: UiPopupIntroDefinition, parent: HTMLElement, reconcile: () => void): void {
     const intro = createNativeElement('AuthIntro', { Id: item.id });
     parent.append(intro);
-    void this.load(intro, item.page, reconcile);
+    void this.load(intro, item.page, reconcile, item.reSignInWelcome === true);
   }
 
   async load(
     element: HTMLElement,
     page: { folder: string; name: string },
     reconcile: () => void = () => {},
+    reSignInWelcome = false,
   ): Promise<void> {
+    const language = this.language();
     const revision = String(Number(element.dataset['introRevision'] ?? 0) + 1);
     element.dataset.introRevision = revision;
     element.setAttribute('aria-busy', 'true');
     try {
       const html = await renderUiPage(this.source, page, {
         ...this.pageContext(),
-        $language: this.language(),
+        $language: language,
+        $reSignIn: reSignInWelcome,
+        $normalSignIn: !reSignInWelcome,
       });
       if (!element.isConnected || element.dataset['introRevision'] !== revision) return;
       element.innerHTML = html;
       element.classList.remove('auth-static-intro-error');
     } catch {
       if (!element.isConnected || element.dataset['introRevision'] !== revision) return;
-      element.textContent = multilingual(this.language(), []).resolve(
-        '@CM.AuthIntroductionLoadError',
-      );
+      element.textContent = multilingual(language, []).resolve('@CM.AuthIntroductionLoadError');
       element.classList.add('auth-static-intro-error');
     } finally {
       if (element.isConnected && element.dataset['introRevision'] === revision) {
@@ -57,12 +59,17 @@ export class IntroContent {
     }
   }
 
-  refresh(element: HTMLElement, runtime: UiPopupRuntime, reconcile: (tabId: string) => void): void {
+  refresh(
+    element: HTMLElement,
+    runtime: PopupPresentationRuntime,
+    reconcile: (tabId: string) => void,
+  ): void {
     for (const intro of element.querySelectorAll<HTMLElement>('[data-ejs-popup-intro]')) {
       const owner = intro.closest<HTMLElement>('[data-ejs-tab-panel]');
       const tab = runtime.views.find((entry) => entry.id === owner?.dataset['ejsTabPanel']);
       const item = tab?.content.find((entry) => entry.id === intro.dataset['ejsPopupIntro']);
-      if (item?.kind === 'intro' && tab) void this.load(intro, item.page, () => reconcile(tab.id));
+      if (item?.kind === 'intro' && tab)
+        void this.load(intro, item.page, () => reconcile(tab.id), item.reSignInWelcome === true);
     }
   }
 }

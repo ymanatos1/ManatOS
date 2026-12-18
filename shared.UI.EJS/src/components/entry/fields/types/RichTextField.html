@@ -1,4 +1,23 @@
-<!-- Typed Field owns its reusable FieldTools child, when supported. -->
+<!-- Shared RichText runtime presents Markdown, Visual and Preview; CTX2 owns the value. -->
 <span data-entry-field-tools-slot></span>
-<!-- RichTextField template: safe read-only rich-text preview (no HTML editor is currently mounted). -->
-<span class="manatos-form-rich" data-entry-control role="textbox" aria-readonly="true"></span>
+<div class="metadata-rich-text-field" data-rich-text-field>
+  <div class="metadata-rich-text-toolbar">
+    <button type="button" class="btn btn-sm btn-outline-secondary" data-rich-text-mode="visual">
+      Visual
+    </button>
+    <button type="button" class="btn btn-sm btn-outline-secondary" data-rich-text-mode="source">
+      Markdown
+    </button>
+    <button type="button" class="btn btn-sm btn-outline-secondary" data-rich-text-mode="preview">
+      Preview
+    </button>
+    <span class="metadata-rich-text-status" data-rich-text-engine-status>Markdown · Milkdown</span>
+  </div>
+  <div class="metadata-rich-text-visual d-none" data-rich-text-visual></div>
+  <textarea class="metadata-rich-text-source" data-entry-control data-rich-text-source></textarea>
+  <div class="metadata-rich-text-preview d-none" data-rich-text-preview></div>
+  <small class="metadata-rich-text-help">
+    Stored as <code data-rich-text-help-format>text/markdown</code>. Switch views without changing
+    the canonical format.
+  </small>
+</div>

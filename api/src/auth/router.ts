@@ -4,12 +4,14 @@ import { Router, type Request, type Response } from 'express';
 import {
   AppError,
   AuthenticationError,
+  ForbiddenAppError,
   AUTH_RATE_LIMITS,
   InMemoryRateLimiter,
   NotFoundError,
+  InvalidAccessTokenError,
   type RateLimitDecision,
   type SysBOUser,
-} from '@manatos/shared';
+} from '@manatos/shared/modern';
 
 import { operationContext, verifyAuthClientIp } from '@manatos/shared/node';
 
@@ -21,9 +23,11 @@ import type { SysBOUserService } from '../services/sysbo/user-service.js';
 
 import { accessTokenStore, type SessionClientInfo } from './access-token-store.js';
 
-import { requireAuthenticated } from './auth-middleware.js';
+import { requireAuthenticatedSession } from './auth-middleware.js';
+import { AuthorizationService } from './authorization-service.js';
 
 import { sendCommand, sendQuery } from '../http/response.js';
+import { projectPublicAccount, publicUser } from '../services/sysbo/public-record.js';
 
 /**
  * Authentication/session API.
@@ -152,6 +156,11 @@ export function createAuthRouter(users: SysBOUserService): Router {
     },
 
     async (req, res) => {
+      // Modern UI hosts must prove the same trusted authority they will need
+      // to send verification mail. Preserve the ordinary public registration API.
+      const key = req.header('x-internal-api-key');
+      if (key !== undefined && (!config.INTERNAL_API_KEY || key !== config.INTERNAL_API_KEY))
+        throw new ForbiddenAppError('Missing or invalid internal API key.');
       await operationContext.runRoot(
         'Register Guest SysBOUser',
 
@@ -295,7 +304,12 @@ export function createAuthRouter(users: SysBOUserService): Router {
 
           const clientInfo = sessionClientInfo(req);
 
-          const token = accessTokenStore.create(user, config.API_ACCESS_TOKEN_MINUTES, clientInfo);
+          const token = users.issueSession(
+            user,
+            config.API_ACCESS_TOKEN_MINUTES,
+            clientInfo,
+            'password',
+          );
 
           sendCommand(res, `User ${user.name} signed in successfully.`, {
             accessToken: token.token,
@@ -303,7 +317,7 @@ export function createAuthRouter(users: SysBOUserService): Router {
             sessionId: token.tokenId,
             expiresInSeconds: config.API_ACCESS_TOKEN_MINUTES * 60,
             expiresAt: new Date(token.expiresAt).toISOString(),
-            user: publicUser(user),
+            user: token.user,
           });
         },
       );
@@ -313,7 +327,7 @@ export function createAuthRouter(users: SysBOUserService): Router {
   /*
    * Everything below here requires an active session.
    */
-  router.use(requireAuthenticated);
+  router.use(requireAuthenticatedSession);
 
   /**
    * Return the current authenticated account.
@@ -322,13 +336,26 @@ export function createAuthRouter(users: SysBOUserService): Router {
     '/me',
 
     async (req, res) => {
-      const user = await users.get(req.auth!.userId);
+      const identityOnly = req.query.view === 'session';
+      const user = users.getCommittedUser(req.auth!.userId, !identityOnly);
+      if (!user) throw new NotFoundError('SysBOUser', req.auth!.userId);
 
-      if (!user) {
-        throw new NotFoundError('SysBOUser', req.auth!.userId);
+      // Verification uses the same validated token, without rebuilding Account Fields.
+      if (identityOnly) {
+        req.assertCommittedRead!();
+        sendQuery(res, { id: req.auth!.userId, name: req.auth!.userName, role: req.auth!.role });
+        return;
       }
-
-      sendQuery(res, publicUser(user));
+      const record = await projectPublicAccount(user);
+      if (!accessTokenStore.validate(req.accessToken!)) throw new InvalidAccessTokenError();
+      req.assertCommittedRead!();
+      sendQuery(res, {
+        ...record,
+        // A live session carries the committed role, even while a User edit is pending.
+        role: req.auth!.role,
+        permissions: req.auth!.permissions,
+        allowedPlatformIds: AuthorizationService.allowedPlatformIds(req.auth!),
+      });
     },
   );
 
@@ -459,22 +486,5 @@ function sessionClientInfo(req: Request): SessionClientInfo {
           ipAddress,
         }
       : {}),
-  };
-}
-
-/**
- * Never expose passwordHash.
- */
-function publicUser(user: SysBOUser) {
-  const {
-    passwordHash,
-
-    ...safe
-  } = user;
-
-  return {
-    ...safe,
-
-    hasPassword: Boolean(passwordHash),
   };
 }

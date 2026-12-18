@@ -1,4 +1,5 @@
-import type { ApiTrafficEntry } from '@manatos/shared-ui';
+import { projectApiTrafficTransactionLogs, type ApiTrafficEntry } from '@manatos/shared-ui';
+import { createApiTrafficLogsTab } from './ApiTrafficLogsTab.js';
 
 export interface ApiTrafficTransactionTabController {
   readonly element: HTMLElement;
@@ -13,6 +14,8 @@ export function createApiTrafficTransactionTab(
 ): ApiTrafficTransactionTabController {
   const element = document.createElement('div');
   element.className = 'api-traffic-transaction';
+
+  const lifecycle = createApiTrafficLogsTab(document, []);
 
   function render(id: string, values: readonly ApiTrafficEntry[]): void {
     const heading = document.createElement('strong');
@@ -32,6 +35,11 @@ export function createApiTrafficTransactionTab(
         return row;
       }),
     );
+    const logs = projectApiTrafficTransactionLogs(values, id);
+    if (logs.length) {
+      lifecycle.update(logs);
+      element.append(lifecycle.element);
+    }
   }
 
   render(transactionId, entries);
@@ -39,6 +47,7 @@ export function createApiTrafficTransactionTab(
     element,
     update: render,
     destroy() {
+      lifecycle.destroy();
       element.remove();
     },
   };

@@ -1,5 +1,19 @@
+import type { UiAuthenticationMethod } from '../domain/entities.js';
+import type {
+  EntityCollectionAuthorizationCapabilities,
+  EntityPermissionOverrides,
+  EntityOperationScopeMap,
+  EntityOperationExplanationMap,
+  OwnerCollectionPermissionMap,
+} from '../policies/authorization.js';
 import type { CompanyInfo, SysPlatform } from '../domain/company-platform.js';
 import type { ManatOSSubsystemContextProjection } from '../metadata/subsystems/registry.js';
+import {
+  collectionMemberKey,
+  lookupStructuralMember,
+  type MemberLookup,
+} from '../values/structural-lookup.js';
+import { identityPathOf } from '../values/identity-location.js';
 
 export interface ManatOSSysBOContext {
   key: string;
@@ -73,6 +87,8 @@ export interface ManatOSEntityContext {
   /** Owning subsystem, projected directly for CTX/debugger discovery. */
   subsystem: string;
   metadata?: unknown;
+  ['ui-metadata']?: unknown;
+  /** Legacy EJS0-only UI metadata, populated by its own registration path (not modern CTX2). */
   uiMetadata?: unknown;
   /** Canonical metadata-derived entry representation for browser/runtime consumers. */
   entryRepresentation?: unknown;
@@ -92,8 +108,9 @@ export type ManatOSEntitiesContext = Record<string, ManatOSEntityContext>;
  * Small lexical pointer node used to expose contextual state to descendants.
  *
  * Pointer nodes deliberately use the same `value` contract as stored CTX fields,
- * so the expression evaluator resolves them transparently while the CTX tree
- * still makes the contextual value explicit at the nearest owning node.
+ * so the CTX evaluation environment authorizes transparent navigation while
+ * the CTX tree keeps the contextual value explicit at its nearest owner.
+ * Direct members (including present undefined) always precede transparency.
  */
 export interface ManatOSContextPointer<T = unknown> {
   readonly kind: 'pointer';
@@ -129,30 +146,40 @@ export type ManatOSContextField<T = unknown> =
   ManatOSStoredContextField<T> | ManatOSCalculatedContextField<T>;
 export type ManatOSContextFields = Record<string, ManatOSContextField>;
 
+/** Legacy capability-only context also used by the frozen EJS0 owner. */
 export interface ManatOSPlatformPermissionContext {
-  /**
-   * Trusted UI decision facts resolved by the server for this platform.
-   * `platformAccess` is the first universal capability: it already includes
-   * the Admin bypass and license-derived entitlement result.
-   */
   capabilities: Readonly<{
-    platformAccess: boolean;
+    platformAccess?: boolean;
     [capability: string]: unknown;
   }>;
 }
 
+/** Collection-level facts only; record-specific decisions remain API-owned. */
+export interface ManatOSPermissionScopeContext extends ManatOSPlatformPermissionContext {
+  capabilities: Readonly<Record<string, boolean>>;
+  entities: EntityCollectionAuthorizationCapabilities;
+}
+
+/** Canonical API/modern UI permissions. Common is a scope, not a platform. */
 export interface ManatOSUserPermissionsContext {
-  /** Current website/application role, available to evaluator-driven role-specific presentation. */
   userRole: string;
-  /**
-   * Request-wide platform capability facts, keyed by canonical platform id.
-   * Record/entity CRUD capabilities do not belong here because they are scoped
-   * to the active page/record and are exposed by that page's `permissions`.
-   */
-  platforms: Readonly<Record<string, ManatOSPlatformPermissionContext>>;
+  platforms: Readonly<Record<string, ManatOSPermissionScopeContext>> &
+    Readonly<{ common: ManatOSPermissionScopeContext }>;
+  /** API-resolved policy summaries, keyed by Common or effective platform context. */
+  readonly entityOperationScopes?: Readonly<Record<string, EntityOperationScopeMap>>;
+  /** Explanations from the resolved rules, never additional authorization inputs. */
+  readonly entityOperationExplanations?: Readonly<Record<string, EntityOperationExplanationMap>>;
+  /** Master-mediated paths, separate from direct CRUD; keyed by context and master. */
+  readonly ownerCollectionPermissions?: Readonly<Record<string, OwnerCollectionPermissionMap>>;
+  /** Optional API-resolved deltas on session defaults; never effective CTX grants. */
+  readonly platformEntityOverrides?: Readonly<Record<string, EntityPermissionOverrides>>;
+  /** Opaque API-owned record-scope revisions; not grants or effective CTX values. */
+  readonly platformRecordScopeRevisions?: Readonly<Record<string, string>>;
 }
 
 export interface ManatOSUserContext {
+  /** Trusted method establishing the authenticated session, if known. */
+  authenticationMethod?: UiAuthenticationMethod | null;
   /** Effective application/runtime scope owning this user context. */
   scope: string;
   /** Expression-safe ctx.entities key that supplies this user's metadata. */
@@ -166,6 +193,13 @@ export interface ManatOSUserContext {
   mode: ManatOSContextPointer<string>;
   fields: ManatOSContextFields;
   /** Effective authorization context available to expressions and DEBUG. */
+  permissions: Pick<ManatOSUserPermissionsContext, 'userRole'> & {
+    platforms: Readonly<Record<string, ManatOSPlatformPermissionContext>>;
+  };
+}
+
+/** The modern API and UIS owners require the same complete permission shape. */
+export interface ManatOSRuntimeUserContext extends ManatOSUserContext {
   permissions: ManatOSUserPermissionsContext;
 }
 
@@ -181,67 +215,92 @@ export interface ManatOSUserContext {
  * `ctx.ui.level.data.list.entries['8c7d...']`.
  */
 export function contextCollectionMemberKey(value: unknown): string | null {
-  if (!value || typeof value !== 'object') return null;
-
-  const record = value as Record<string, unknown>;
-  for (const candidate of [record.id, record.key]) {
-    if (typeof candidate === 'string' && candidate.length > 0) {
-      return candidate;
-    }
-  }
-  return null;
+  return collectionMemberKey(value);
 }
 
-/**
- * Resolve one child member using ManatOS CTX semantics.
- *
- * Arrays keep normal zero-based numeric indexing while also supporting a
- * semantic keyed lookup for members with a stable `id`/`key`. Identifier-like
- * keys may be reached with member syntax; arbitrary ids (including UUIDs) use
- * quoted bracket syntax. This is intentionally a resolver concern: the
- * underlying CTX value remains a normal array and is not duplicated into a
- * second keyed object.
- */
 /** Marks a modern CTX root whose legacy names are resolver aliases, not members. */
 export const MODERN_CTX_ALIASES = Symbol.for('manatos.ctx.runtime-aliases');
 
-export function resolveContextMember(container: unknown, member: string | number): unknown {
-  if (container == null) return undefined;
+/** One canonical mapping for root aliases used by both evaluation and CTX paths. */
+const MODERN_ROOT_ALIASES: Readonly<Record<string, readonly (string | number)[]>> = {
+  entities: ['runtime', 'entities'],
+  enums: ['runtime', 'enums'],
+  user: ['runtime', 'user'],
+};
 
-  if (Array.isArray(container)) {
-    if (typeof member === 'number') return container[member];
-
-    if (member in container) {
-      return (container as unknown as Record<string, unknown>)[member];
-    }
-
-    return container.find((item) => contextCollectionMemberKey(item) === member);
-  }
-
-  if (typeof container !== 'object') return undefined;
-  // The expression evaluator and CTX share this lookup. Only the marked root
-  // redirects these names; ordinary nested objects retain their own members.
-  if (
-    (container as Record<symbol, unknown>)[MODERN_CTX_ALIASES] === true &&
-    (member === 'entities' || member === 'enums' || member === 'user')
-  ) {
-    const runtime = (container as { runtime?: Record<string, unknown> }).runtime;
-    return runtime?.[member];
-  }
-  return (container as Record<string, unknown>)[String(member)];
+/** Query the ONE authoritative alias table without duplicating its names in path APIs. */
+export function isContextRootAliasName(name: string): boolean {
+  return Object.hasOwn(MODERN_ROOT_ALIASES, name);
 }
 
-/** Resolve a pre-tokenized strict downward CTX path. */
+/** Expand an alias only at the marked root; nested members retain their own names. */
+export function canonicalContextRootMembers(
+  root: unknown,
+  members: readonly (string | number)[],
+): readonly (string | number)[] {
+  if (!root || typeof root !== 'object' || !members.length) return members;
+  if ((root as Record<symbol, unknown>)[MODERN_CTX_ALIASES] !== true) return members;
+  const first = members[0];
+  const alias =
+    typeof first === 'string' && Object.hasOwn(MODERN_ROOT_ALIASES, first)
+      ? MODERN_ROOT_ALIASES[first]
+      : undefined;
+  return alias ? [...alias, ...members.slice(1)] : members;
+}
+
+/**
+ * Presence-aware CTX lookup uses the SAME canonical root-alias mapping as
+ * `canonicalContextRootMembers` and the SAME structural lookup as records.
+ * Only a marked CTX root interprets aliases; nested objects remain ordinary.
+ * A marked alias takes priority even if its canonical target is undefined or
+ * absent: never fall back to a shadow alias-named property on the root.
+ */
+export function lookupContextMember(container: unknown, member: string | number): MemberLookup {
+  if (
+    container !== null &&
+    !Array.isArray(container) &&
+    typeof container === 'object' &&
+    (container as Record<symbol, unknown>)[MODERN_CTX_ALIASES] === true
+  ) {
+    const canonical = canonicalContextRootMembers(container, [member]);
+    if (canonical.length !== 1 || canonical[0] !== member) {
+      return lookupContextMembers(container, canonical);
+    }
+  }
+  return lookupStructuralMember(container, member);
+}
+
+/** Strict downward CTX lookup; present undefined is distinct from absent. */
+export function lookupContextMembers(
+  root: unknown,
+  members: readonly (string | number)[],
+): MemberLookup {
+  let value = root;
+  for (const member of members) {
+    const result = lookupContextMember(value, member);
+    if (!result.found) return result;
+    value = result.value;
+  }
+  return { found: true, value };
+}
+
+/**
+ * Public compatibility API: value-only CTX callers still receive undefined
+ * for either absent or present-undefined; expression resolution MUST use
+ * `lookupContextMember()` for lexical shadowing and Field transparency.
+ */
+export function resolveContextMember(container: unknown, member: string | number): unknown {
+  const result = lookupContextMember(container, member);
+  return result.found ? result.value : undefined;
+}
+
+/** Public value-returning form of strict downward CTX lookup. */
 export function resolveContextMembers(
   root: unknown,
   members: readonly (string | number)[],
 ): unknown {
-  let value = root;
-  for (const member of members) {
-    value = resolveContextMember(value, member);
-    if (value === undefined) return undefined;
-  }
-  return value;
+  const result = lookupContextMembers(root, members);
+  return result.found ? result.value : undefined;
 }
 
 /**
@@ -250,44 +309,24 @@ export function resolveContextMembers(
  * This is intentionally identity-based: it reports the path of the exact
  * object supplied to the evaluator. Detached scopes (for example a temporary
  * related row that is not currently attached to ctx) return null.
+ *
+ * Diagnostics are OBSERVATIONAL: unlike lexical ancestry, this traversal
+ * never evaluates getter-backed edges or getter-backed semantic array keys.
+ * Such paths cannot safely be discovered; returning null (or a positional
+ * array path) is preferable to changing application behavior while reporting.
+ *
+ * Declared-type ownership is DIFFERENT from diagnostics: a producer can attach
+ * a semantic declaration to a getter-backed CTX node. The explicit
+ * `semantic-owner` option retains that established getter-aware owner lookup,
+ * without making ordinary calculated-field diagnostics execute user getters.
+ * Both use the same identity walker and path formatter; no duplicate logic.
  */
-export function contextPathOf(ctxRoot: unknown, target: unknown): string | null {
-  if (ctxRoot === target) return 'ctx';
-  if (!ctxRoot || typeof ctxRoot !== 'object' || !target || typeof target !== 'object') {
-    return null;
-  }
-
-  const seen = new Set<unknown>();
-
-  const visit = (value: unknown, path: string): string | null => {
-    if (value === target) return path;
-    if (!value || typeof value !== 'object' || seen.has(value)) return null;
-    seen.add(value);
-
-    if (Array.isArray(value)) {
-      for (let index = 0; index < value.length; index += 1) {
-        const child = value[index];
-        const semanticKey = contextCollectionMemberKey(child);
-        const childPath = semanticKey
-          ? /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(semanticKey)
-            ? `${path}.${semanticKey}`
-            : `${path}[${JSON.stringify(semanticKey)}]`
-          : `${path}[${index}]`;
-        const found = visit(child, childPath);
-        if (found) return found;
-      }
-      return null;
-    }
-
-    for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
-      if (!child || typeof child !== 'object') continue;
-      const found = visit(child, `${path}.${key}`);
-      if (found) return found;
-    }
-    return null;
-  };
-
-  return visit(ctxRoot, 'ctx');
+export function contextPathOf(
+  ctxRoot: unknown,
+  target: unknown,
+  purpose: 'diagnostic' | 'semantic-owner' = 'diagnostic',
+): string | null {
+  return identityPathOf(ctxRoot, target, purpose === 'semantic-owner' ? 'read' : 'data-only');
 }
 
 export interface ManatOSEnumContext {

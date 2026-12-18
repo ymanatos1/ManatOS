@@ -1,24 +1,11 @@
+import type { PopupPresentationRuntime } from '../../surfaces/PopupPresentationContracts.js';
 /** UIS boundary: Messages own localized explanation/trace rendering and async static pages; the popup shell only provides modal/CTX lifecycle. This ownership separation is intentional; preserve it in future migrations. */
 import {
   multilingual,
   BrowserUiPageContentSource,
   renderUiPage,
-  UiPopupRuntime,
-  type UiPopupText,
+  resolvePopupMessageContent,
 } from '@manatos/shared-ui';
-
-function localize(value: unknown, language: 'EN' | 'EL'): unknown {
-  if (typeof value === 'string') return multilingual(language, []).resolve(value);
-  if (
-    value &&
-    typeof value === 'object' &&
-    typeof (value as Record<string, unknown>)['EN'] === 'string'
-  ) {
-    const literal = value as UiPopupText;
-    return typeof literal === 'string' ? literal : (literal[language] ?? literal.EN);
-  }
-  return value;
-}
 
 /** Trusted message HTML, illustration, and trace; no independent modal or CTX. */
 export class MessagePopupContent {
@@ -29,7 +16,7 @@ export class MessagePopupContent {
 
   constructor(private readonly language: () => 'EN' | 'EL') {}
 
-  append(parent: HTMLElement, popup: UiPopupRuntime): void {
+  append(parent: HTMLElement, popup: PopupPresentationRuntime): void {
     // NG1 keeps illustration and operation trace reactive to live #data changes.
     // Retain their DOM owners while the message body translates asynchronously.
     if (popup.definition.id !== 'message.error') {
@@ -63,7 +50,7 @@ export class MessagePopupContent {
     void this.refresh(article, popup);
   }
 
-  private refreshPresentation(article: HTMLElement, popup: UiPopupRuntime): void {
+  private refreshPresentation(article: HTMLElement, popup: PopupPresentationRuntime): void {
     const container = article.parentElement;
     if (!container) return;
     const params = popup.level.data.content;
@@ -100,9 +87,10 @@ export class MessagePopupContent {
     if (pre && pre.textContent !== text) pre.textContent = text ?? '';
   }
 
-  private showLoadingError(article: HTMLElement, popup: UiPopupRuntime): void {
+  private showLoadingError(article: HTMLElement, popup: PopupPresentationRuntime): void {
     const params = popup.level.data.content;
-    const detail = String(localize(params['text'] ?? params['message'] ?? '', this.language()));
+    const message = resolvePopupMessageContent(params, this.language());
+    const detail = message.plainText;
     const error = article.ownerDocument.createElement('p');
     error.setAttribute('role', 'alert');
     error.textContent = multilingual(this.language(), ['MessageLoadError']).MessageLoadError;
@@ -115,7 +103,7 @@ export class MessagePopupContent {
     article.append(error);
   }
 
-  async refresh(article: HTMLElement, popup: UiPopupRuntime): Promise<void> {
+  async refresh(article: HTMLElement, popup: PopupPresentationRuntime): Promise<void> {
     this.refreshPresentation(article, popup);
     const params = popup.level.data.content;
     const supplied = params['contentPage'];
@@ -150,6 +138,8 @@ export class MessagePopupContent {
     if (signature !== null && this.rendered.get(article) === signature) return;
     const revision = String(Number(article.dataset['messageRevision'] ?? 0) + 1);
     article.dataset.messageRevision = revision;
+    const message = resolvePopupMessageContent(params, this.language());
+    article.textContent = message.plainText;
     if (signature !== null) this.rendered.set(article, signature);
     try {
       const value = await renderUiPage(
@@ -157,9 +147,7 @@ export class MessagePopupContent {
         { folder: page['folder'], name: page['name'] },
         {
           $language: this.language(),
-          $message: Object.fromEntries(
-            Object.entries(params).map(([key, value]) => [key, localize(value, this.language())]),
-          ),
+          $message: message,
         },
       );
       if (article.isConnected && article.dataset['messageRevision'] === revision)

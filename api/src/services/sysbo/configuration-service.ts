@@ -5,7 +5,7 @@ import {
   type SysBOUpdateInput,
   type SysBOConfiguration,
   type SysBOConfigurationValueType,
-} from '@manatos/shared';
+} from '@manatos/shared/modern';
 import type { AuditActor } from '../../audit/audit-service.js';
 import type { InMemoryDataStore } from '../../storage/in-memory-data-store.js';
 import { SecretsEncryptionService } from '../../security/secrets-encryption-service.js';

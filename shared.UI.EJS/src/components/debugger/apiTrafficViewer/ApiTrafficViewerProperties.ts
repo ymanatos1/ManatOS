@@ -1,6 +1,8 @@
 import {
   multilingual,
   projectApiTrafficTransactionEntries,
+  projectApiTrafficDiagnosticTabs,
+  type ApiTrafficDiagnosticTabId,
   correlatedUiResourceResponse,
   apiTrafficResponseBody,
   type ApiTrafficEntry,
@@ -30,7 +32,7 @@ import {
 } from './tabs/ApiTrafficTransactionTab.js';
 
 type ApiTrafficDetailsTab =
-  'request' | 'response' | 'apiCtx' | 'storageCtx' | 'logs' | 'transaction';
+  'request' | 'response' | 'apiCtx' | 'logs' | 'transaction' | ApiTrafficDiagnosticTabId;
 
 interface ApiTrafficDetailsTabItem {
   readonly id: ApiTrafficDetailsTab;
@@ -42,8 +44,7 @@ type DetailsBodyController =
   | ApiTrafficPayloadTabController
   | ApiTrafficContextTabController
   | ApiTrafficLogsTabController
-  | ApiTrafficTransactionTabController
-  | { readonly element: HTMLElement; destroy(): void };
+  | ApiTrafficTransactionTabController;
 
 export interface ApiTrafficViewerPropertiesController {
   readonly element: HTMLElement;
@@ -86,6 +87,13 @@ export function createApiTrafficViewerProperties(
       'Duration',
       'State',
       'Error',
+      'ApiTrafficCapture',
+      'ApiTrafficDiagnosticsTruncated',
+      'ApiTrafficUpstream',
+      'ApiTrafficBodySource',
+      'ApiTrafficUpstreamBody',
+      'ApiTrafficCorrelatedBody',
+      'ApiTrafficUpstreamUnavailable',
     ] as const);
   const abortController = new AbortController();
   const element = document.createElement('section');
@@ -170,15 +178,11 @@ export function createApiTrafficViewerProperties(
             },
           ]
         : []),
-      ...(value.diagnostics?.storageContexts?.length
-        ? [
-            {
-              id: 'storageCtx' as const,
-              label: text.StorageCtxTab,
-              detail: text.StorageCtxDescription,
-            },
-          ]
-        : []),
+      ...projectApiTrafficDiagnosticTabs(value, text.StorageCtxTab).map((tab) => ({
+        id: tab.id,
+        label: tab.label,
+        detail: tab.kind === 'storage' ? text.StorageCtxDescription : text.LogsDescription,
+      })),
       ...(value.diagnostics?.logs?.length
         ? [
             {
@@ -208,7 +212,7 @@ export function createApiTrafficViewerProperties(
       { label: text.Path, value: value.path },
       { label: text.Started, value: value.startedAt },
       ...(value.source === 'surface-upstream'
-        ? [{ label: 'Capture', value: 'UI server → API (upstream summary)' }]
+        ? [{ label: text.ApiTrafficCapture, value: text.ApiTrafficUpstream }]
         : []),
       ...(value.transactionId ? [{ label: text.Transaction, value: value.transactionId }] : []),
     ];
@@ -223,13 +227,24 @@ export function createApiTrafficViewerProperties(
       ...(value.responseBody === undefined && correlatedUiResourceResponse(currentEntries, value)
         ? [
             {
-              label: 'Body source',
-              value: 'Correlated UI resource response (not raw upstream API)',
+              label: text.ApiTrafficBodySource,
+              value: text.ApiTrafficCorrelatedBody,
             },
           ]
         : value.source === 'surface-upstream'
-          ? [{ label: 'Body source', value: 'Upstream body not captured' }]
+          ? [
+              {
+                label: text.ApiTrafficBodySource,
+                value:
+                  value.responseBody === undefined
+                    ? text.ApiTrafficUpstreamUnavailable
+                    : text.ApiTrafficUpstreamBody,
+              },
+            ]
           : []),
+      ...(value.diagnostics?.truncated
+        ? [{ label: text.ApiTrafficCapture, value: text.ApiTrafficDiagnosticsTruncated }]
+        : []),
       ...(value.error ? [{ label: text.Error, value: value.error }] : []),
     ];
   }
@@ -258,21 +273,6 @@ export function createApiTrafficViewerProperties(
         );
       case 'apiCtx':
         return createApiTrafficContextTab(document, currentEntry.diagnostics!.apiContext!, true);
-      case 'storageCtx': {
-        const wrapper = document.createElement('div');
-        wrapper.className = 'api-traffic-storage-contexts';
-        const children = (currentEntry.diagnostics?.storageContexts ?? []).map((context) =>
-          createApiTrafficContextTab(document, context),
-        );
-        wrapper.append(...children.map((child) => child.element));
-        return {
-          element: wrapper,
-          destroy() {
-            for (const child of children) child.destroy();
-            wrapper.remove();
-          },
-        };
-      }
       case 'logs':
         return createApiTrafficLogsTab(document, currentEntry.diagnostics?.logs ?? []);
       case 'transaction':
@@ -281,21 +281,28 @@ export function createApiTrafficViewerProperties(
           currentEntry.transactionId!,
           projectApiTrafficTransactionEntries(currentEntries, currentEntry.transactionId),
         );
+      default: {
+        const detail = projectApiTrafficDiagnosticTabs(currentEntry, uiText().StorageCtxTab).find(
+          (item) => item.id === tab,
+        );
+        if (!detail) throw new Error('API diagnostic tab is unavailable');
+        return detail.kind === 'storage'
+          ? createApiTrafficContextTab(document, detail.context)
+          : createApiTrafficLogsTab(document, detail.logs);
+      }
     }
   }
 
   function controllerSource(tab: ApiTrafficDetailsTab): unknown {
     if (tab === 'apiCtx') return currentEntry.diagnostics?.apiContext ?? null;
-    if (tab === 'storageCtx') return currentEntry.diagnostics?.storageContexts ?? null;
+    if (tab.startsWith('storageCtx-')) return currentEntry.diagnostics?.storageContexts ?? null;
+    if (tab.startsWith('logFile-')) return currentEntry.diagnostics?.logs ?? null;
     return null;
   }
 
   function updateBodyController(tab: ApiTrafficDetailsTab): void {
     const source = controllerSource(tab);
-    if (
-      bodyControllerTab !== tab ||
-      ((tab === 'apiCtx' || tab === 'storageCtx') && bodyControllerSource !== source)
-    ) {
+    if (bodyControllerTab !== tab || bodyControllerSource !== source) {
       bodyController?.destroy();
       bodyController = createBodyController(tab);
       bodyControllerTab = tab;
@@ -399,7 +406,7 @@ export function createApiTrafficViewerProperties(
     element,
     refreshLanguage: render,
     update(nextEntry, nextEntries, nextHeightPreference) {
-      const identityChanged = nextEntry.requestId !== currentEntry.requestId;
+      const identityChanged = nextEntry.id !== currentEntry.id;
       currentEntry = nextEntry;
       currentEntries = nextEntries;
       if (identityChanged) {

@@ -10,16 +10,10 @@ export const SYSBO_PRINCIPAL_TYPE_ENUM = {
     canStandAloneOrganization: { expression: '!isContainer' },
   },
   values: {
-    Person: {
-      value: SysBOPrincipalType.Person,
-      label: { EN: 'Person', EL: 'Φυσικό πρόσωπο' },
-      icon: 'person',
-      isContainer: false,
-      canHaveParent: true,
-    },
     Company: {
       value: SysBOPrincipalType.Company,
       label: { EN: 'Company', EL: 'Εταιρεία' },
+      pluralLabel: { EN: 'Companies', EL: 'Εταιρείες' },
       icon: 'building',
       isContainer: true,
       canHaveParent: false,
@@ -27,13 +21,23 @@ export const SYSBO_PRINCIPAL_TYPE_ENUM = {
     Group: {
       value: SysBOPrincipalType.Group,
       label: { EN: 'Group', EL: 'Ομάδα' },
+      pluralLabel: { EN: 'Groups', EL: 'Ομάδες' },
       icon: 'people',
       isContainer: true,
+      canHaveParent: true,
+    },
+    Person: {
+      value: SysBOPrincipalType.Person,
+      label: { EN: 'Person', EL: 'Φυσικό πρόσωπο' },
+      pluralLabel: { EN: 'Persons', EL: 'Φυσικά πρόσωπα' },
+      icon: 'person',
+      isContainer: false,
       canHaveParent: true,
     },
     System: {
       value: SysBOPrincipalType.System,
       label: { EN: 'System', EL: 'Σύστημα' },
+      pluralLabel: { EN: 'Systems', EL: 'Συστήματα' },
       icon: 'gear',
       isContainer: false,
       canHaveParent: true,

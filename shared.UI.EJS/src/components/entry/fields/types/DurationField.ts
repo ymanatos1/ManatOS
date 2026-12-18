@@ -22,20 +22,17 @@ export class DurationField extends EntryFieldComponent {
     const years = root.querySelector<HTMLInputElement>('[data-duration-part="years"]');
     if (years) {
       years.readOnly = field.readOnly;
-      if (years.value !== parts.years && years.ownerDocument.activeElement !== years)
-        years.value = parts.years;
+      this.reconcileInput(years, parts.years, field);
     }
     const months = root.querySelector<HTMLInputElement>('[data-duration-part="months"]');
     if (months) {
       months.readOnly = field.readOnly;
-      if (months.value !== parts.months && months.ownerDocument.activeElement !== months)
-        months.value = parts.months;
+      this.reconcileInput(months, parts.months, field);
     }
     const days = root.querySelector<HTMLInputElement>('[data-duration-part="days"]');
     if (days) {
       days.readOnly = field.readOnly;
-      if (days.value !== parts.days && days.ownerDocument.activeElement !== days)
-        days.value = parts.days;
+      this.reconcileInput(days, parts.days, field);
     }
   }
 

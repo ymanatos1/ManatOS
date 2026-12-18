@@ -32,3 +32,23 @@ describe('Entry expression capability resource', () => {
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 });
+
+// The port reads the current CTX2 platform for EACH request; a reused Page/Popup
+// port must not keep an earlier platform after the user switches applications.
+describe('platform-scoped browser resource requests', () => {
+  it('uses the live platform for consecutive List and Entry requests', async () => {
+    let platform: string | null = 'panoptes';
+    const headers: Array<string | null> = [];
+    const fetcher = vi.fn(async (_path: string | URL | Request, init?: RequestInit) => {
+      headers.push(new Headers(init?.headers).get('x-manatos-platform-id'));
+      return Response.json({ success: true, data: {} });
+    });
+    const port = createUiBrowserSurfaceResourcePort(fetcher as typeof fetch, () => platform);
+    await port.request({ kind: 'sysbo.list', entityKey: 'sys-guards', query: {} });
+    platform = 'protocrm';
+    await port.request({ kind: 'sysbo.entry', entityKey: 'sys-users', recordId: 'test' });
+    platform = null;
+    await port.request({ kind: 'sysbo.list', entityKey: 'sys-users', query: {} });
+    expect(headers).toEqual(['panoptes', 'protocrm', 'common']);
+  });
+});

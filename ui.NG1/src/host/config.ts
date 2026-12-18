@@ -20,6 +20,7 @@ export interface Ng1HostConfig {
   readonly authDelegationSecret: string;
   /** Trusted API credential; never sent to Angular. External OAuth is disabled without it. */
   readonly internalApiKey?: string;
+  readonly allowAdminEmailVerification?: boolean;
   readonly publicBaseUrl?: string;
 
   readonly documentationRepositoryRoot: string;
@@ -99,6 +100,8 @@ export function readNg1HostConfig(environment: NodeJS.ProcessEnv): Ng1HostConfig
 
     apiBaseUrl: parseApiOrigin(required(environment, 'API_BASE_URL')),
     authDelegationSecret: required(environment, 'AUTH_DELEGATION_SECRET'),
+    allowAdminEmailVerification:
+      (environment['ALLOW_ADMIN_EMAIL_VERIFICATION'] ?? 'true') === 'true',
     ...(environment['INTERNAL_API_KEY']?.trim()
       ? { internalApiKey: environment['INTERNAL_API_KEY'].trim() }
       : {}),

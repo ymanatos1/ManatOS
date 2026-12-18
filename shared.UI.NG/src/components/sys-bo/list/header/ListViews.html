@@ -4,16 +4,18 @@
     #viewsAnchor
     class="manatos-list-btn"
     data-list-toggle-views
+    [hidden]="context.hideEmptyToolbarActions()"
+    [attr.title]="uiText('ListViewMode', context.language())"
+    [attr.aria-label]="uiText('ListViewMode', context.language())"
     type="button"
     (click)="toggle()"
     [attr.aria-expanded]="context.level()?.state?.list?.viewsOpen ?? false"
   >
-    <i class="bi bi-columns-gap" aria-hidden="true"></i> {{ context.language() === 'EL' ? 'Προβολή'
-    : 'View' }}
+    <i class="bi bi-grid" aria-hidden="true"></i>
   </button>
-  @if (context.level()?.state?.list?.viewsOpen) {
+  @if (context.level()?.state?.list?.viewsOpen && !context.hideEmptyToolbarActions()) {
   <div
-    class="manatos-list-view-menu"
+    class="manatos-list-view-menu manatos-uis-view-menu"
     role="menu"
     data-list-view-menu
     [manatosTransientMenu]="viewsAnchor"
@@ -22,12 +24,14 @@
     @for (view of context.views(); track view.key) {
     <button
       type="button"
+      class="manatos-uis-view-option"
       role="menuitemradio"
       [attr.data-list-view-key]="view.key"
       [attr.aria-checked]="context.level()?.state?.list?.view === view.key"
       (click)="select(view.key)"
     >
-      {{ view.label }}
+      <i class="bi bi-check-lg manatos-uis-view-check" aria-hidden="true"></i>
+      <span>{{ view.label }}</span>
     </button>
     }
   </div>

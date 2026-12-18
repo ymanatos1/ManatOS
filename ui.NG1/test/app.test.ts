@@ -1,13 +1,16 @@
 import { Component, provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { AppComponent } from '../src/app/app.component';
 
 import {
-  ApplicationState,
+  Ctx2ApplicationState,
+  createCtx2DebuggerContext,
   createMemoryUiStateRuntime,
   getUiPlatforms,
   resolveUiPlatformIdentity,
   resolveUiPageRoute,
+  type UiBrowserSessionStatus,
 } from '@manatos/shared-ui';
 
 import {
@@ -76,14 +79,15 @@ import {
         </manatos-page>
       </manatos-workspace>
 
-      <manatos-debugger [context]="state.context" />
+      <manatos-debugger [context]="debuggerContext" [state]="state" />
 
       <manatos-footer [state]="state" />
     </manatos-shell>
   `,
 })
 class TestHost {
-  protected readonly state = new ApplicationState('Angular', '1', createMemoryUiStateRuntime());
+  protected readonly state = new Ctx2ApplicationState('Angular', '1', createMemoryUiStateRuntime());
+  protected readonly debuggerContext = createCtx2DebuggerContext(this.state.context);
 
   protected readonly pagePresentation = resolveUiPageRoute('/', this.state.company)!.presentation;
 
@@ -178,5 +182,55 @@ describe('NG1 application', () => {
     expect(html).not.toContain('PageLayout');
 
     fixture.destroy();
+  });
+});
+
+describe('NG1 Entry password action integration', () => {
+  it('delegates native password buttons to the existing authorized Flow', () => {
+    const host = Object.create(AppComponent.prototype) as Record<string, unknown>;
+    const run = vi.fn().mockResolvedValue(undefined);
+    const closeMenus = vi.fn();
+    const tryOpenReSignInPopup = vi.fn();
+    let sessionStatus: UiBrowserSessionStatus = 'authenticated';
+    Object.assign(host, {
+      systemOutage: () => false,
+      pendingLogout: false,
+      sessionStatus: () => sessionStatus,
+      signedIn: () => sessionStatus === 'authenticated',
+      flows: { run },
+      closeMenus,
+      tryOpenReSignInPopup,
+    });
+    const button = document.createElement('button');
+    button.dataset['entryAuthFlow'] = 'auth.changePassword';
+    const handler = host['handleDocumentClick'] as (this: object, event: MouseEvent) => void;
+    button.addEventListener('click', (event) => handler.call(host, event));
+    document.body.append(button);
+    try {
+      button.click();
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(run).toHaveBeenCalledWith('auth.changePassword');
+      expect(closeMenus).toHaveBeenCalledTimes(1);
+      button.disabled = true;
+      button.click();
+      expect(run).toHaveBeenCalledTimes(1);
+      button.disabled = false;
+      sessionStatus = 'anonymous';
+      button.click();
+      sessionStatus = 'unverified';
+      button.click();
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(tryOpenReSignInPopup).not.toHaveBeenCalled();
+
+      sessionStatus = 'interrupted';
+      button.click();
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(tryOpenReSignInPopup).toHaveBeenCalledTimes(1);
+      button.disabled = true;
+      button.click();
+      expect(tryOpenReSignInPopup).toHaveBeenCalledTimes(1);
+    } finally {
+      button.remove();
+    }
   });
 });

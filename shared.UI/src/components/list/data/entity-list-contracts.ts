@@ -1,4 +1,4 @@
-import type { CompiledExpression } from '@manatos/shared';
+import type { CompiledExpression } from '@manatos/shared/modern';
 
 export type EntityListSortDirection = 'asc' | 'desc';
 export type EntityListSelectionMode = 'none' | 'single' | 'multiple';

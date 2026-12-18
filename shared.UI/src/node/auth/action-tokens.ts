@@ -8,12 +8,14 @@ type TokenRecord = {
   hash: Buffer;
   expiresAt: number;
   used: boolean;
+  reserved?: boolean;
   invalidated: boolean;
   verifiedBy?: string;
+  email?: string;
 };
 
 export type AuthTokenResult =
-  | { status: 'valid'; userId: string }
+  | { status: 'valid'; userId: string; email?: string }
   | { status: 'already-verified'; userId: string; source: string }
   | { status: 'invalid' };
 
@@ -23,7 +25,7 @@ export class AuthActionTokens {
 
   constructor(private readonly now: () => number = Date.now) {}
 
-  issue(userId: string, purpose: Purpose): string {
+  issue(userId: string, purpose: Purpose, email?: string): string {
     if (!userId.trim()) throw new Error('A user ID is required.');
 
     this.prune();
@@ -39,6 +41,7 @@ export class AuthActionTokens {
       expiresAt: this.now() + (purpose === 'verify-email' ? 24 * 60 : 30) * 60_000,
       used: false,
       invalidated: false,
+      ...(email === undefined ? {} : { email }),
     });
 
     return value;
@@ -52,7 +55,7 @@ export class AuthActionTokens {
       return { status: 'invalid' };
     }
 
-    if (record.used || record.expiresAt <= this.now()) {
+    if (record.used || record.reserved || record.expiresAt <= this.now()) {
       return { status: 'invalid' };
     }
 
@@ -62,23 +65,44 @@ export class AuthActionTokens {
         : { status: 'invalid' };
     }
 
-    return { status: 'valid', userId: record.userId };
+    return {
+      status: 'valid',
+      userId: record.userId,
+      ...(record.email === undefined ? {} : { email: record.email }),
+    };
   }
 
-  /** Consume synchronously before a privileged side effect; never reusable. */
-  consume(value: string, purpose: Purpose): AuthTokenResult {
+  /** Exclude competing redemption while the authoritative operation is pending. */
+  reserve(
+    value: string,
+    purpose: Purpose,
+  ):
+    | Exclude<AuthTokenResult, { status: 'valid' }>
+    | (Extract<AuthTokenResult, { status: 'valid' }> & { finish(committed: boolean): void }) {
     const result = this.inspect(value, purpose);
-
     if (result.status !== 'valid') return result;
-
     const id = credentialId(value);
-    if (!id) return { status: 'invalid' };
+    const record = id ? this.records.get(id) : undefined;
+    if (!record) return { status: 'invalid' };
+    record.reserved = true;
+    let finished = false;
+    return {
+      ...result,
+      finish: (committed) => {
+        if (finished) return;
+        finished = true;
+        record.reserved = false;
+        if (committed) record.used = true;
+      },
+    };
+  }
 
-    const record = this.records.get(id);
-    if (!record || record.used) return { status: 'invalid' };
-
-    record.used = true;
-    return result;
+  consume(value: string, purpose: Purpose): AuthTokenResult {
+    const result = this.reserve(value, purpose);
+    if (result.status !== 'valid') return result;
+    const { finish, ...identity } = result;
+    finish(true);
+    return identity;
   }
 
   invalidate(userId: string, purpose: Purpose, verifiedBy?: string): void {

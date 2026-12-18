@@ -8,11 +8,23 @@ import {
   sysBOUsersUIMetadata,
   tabContentKeys,
   enumItemsForField,
+  resolveSysBOUIView,
 } from '@manatos/shared';
 
 import { allSysBOUIMetadata } from '../../src/metadata/sysbo-ui-registry.js';
 
 describe('metadata-driven SysBO UI conventions', () => {
+  it('uses the same Admin-only policy on both sides of the User–Principal identity link', () => {
+    const userMain = resolveSysBOUIView(sysBOUsersUIMetadata).metadata;
+    const principalMain = resolveSysBOUIView(allSysBOUIMetadata['sys-principals']).metadata;
+    expect(userMain.record.fieldOverrides.principalId?.editable).toEqual({
+      expression: "$user.permissions.userRole === 'Admin'",
+    });
+    expect(principalMain.record.fieldOverrides.userId?.editable).toEqual({
+      expression: "$user.permissions.userRole === 'Admin'",
+    });
+  });
+
   it('gives every metadata-driven entry form the same icon-bearing General tab', () => {
     const entries = Object.values(allSysBOUIMetadata);
     expect(entries.length).toBeGreaterThan(0);
@@ -92,6 +104,7 @@ describe('metadata-driven SysBO UI conventions', () => {
       'firstName',
       'lastName',
       'name',
+      'companyRole',
       'userId',
       'description',
       'parentId',
@@ -107,6 +120,7 @@ describe('metadata-driven SysBO UI conventions', () => {
       { kind: 'field', field: 'firstName', span: 6 },
       { kind: 'field', field: 'lastName', span: 6 },
       { kind: 'field', field: 'name', span: 6 },
+      { kind: 'field', field: 'companyRole', span: 6, optional: true },
       { kind: 'field', field: 'userId', span: 6 },
       { kind: 'field', field: 'description', span: 12 },
       { kind: 'field', field: 'parentId', span: 6 },
@@ -229,7 +243,7 @@ describe('metadata-driven SysBO UI conventions', () => {
       label: '@EN.manatos.auth.users.label.VerifyEmail',
       icon: 'envelope-check',
       tone: 'success',
-      emphasis: 'outline',
+      emphasis: 'solid',
     });
   });
 
@@ -241,10 +255,12 @@ describe('metadata-driven SysBO UI conventions', () => {
     expect(licenses.record.fieldOverrides.name?.label).toBe(
       '@EN.manatos.licensing.licenses.label.LicenseName',
     );
-    expect(sysBOLicensesMetadata.fieldDefinition.platformId?.createDefaultValue).toEqual({
+    expect(sysBOLicensesMetadata.fieldDefinition.licensedPlatformId?.createDefaultValue).toEqual({
       expression: "FirstCtx($enums.SysPlatform.values, 'value')",
     });
-    expect(enumItemsForField(sysBOLicensesMetadata.fieldDefinition.platformId)[0]).toMatchObject({
+    expect(
+      enumItemsForField(sysBOLicensesMetadata.fieldDefinition.licensedPlatformId)[0],
+    ).toMatchObject({
       value: expect.any(String),
       label: { EN: 'protoCRM', EL: 'protoCRM' },
     });
@@ -269,24 +285,19 @@ describe('metadata-driven SysBO UI conventions', () => {
     });
     const general = licenses.record.tabs.find((tab) => tab.id === 'general');
     const contents = licenses.record.tabs.find((tab) => tab.id === 'contents');
-    const validityComponent = {
-      kind: 'component',
-      span: 12,
-      component: {
-        key: 'date-duration-range',
-        readOnly: false,
-        options: {
-          startField: 'validFrom',
-          durationField: 'validityDuration',
-          endField: 'validUntil',
-        },
-      },
-    };
-
-    // The validity trio intentionally lives at the top of Contents. Protect both
-    // sides of that presentation contract so it cannot drift back into General.
-    expect(general?.content).not.toContainEqual(validityComponent);
-    expect(contents?.content?.[0]).toEqual(validityComponent);
+    // Date and Duration are ordinary fields, ordered declaratively. The break
+    // keeps following fields on the next row for all UI implementations.
+    expect(contents?.content?.slice(0, 4)).toEqual([
+      { kind: 'field', field: 'validFrom', span: 6 },
+      { kind: 'field', field: 'validityDuration', span: 6 },
+      { kind: 'field', field: 'validUntil', span: 6 },
+      { kind: 'break' },
+    ]);
+    expect(general?.content).not.toContainEqual({
+      kind: 'field',
+      field: 'validityDuration',
+      span: 6,
+    });
     expect(general?.content).toContainEqual({ kind: 'field', field: 'description', span: 12 });
     expect(sysBOLicensesMetadata.fieldDefinition.quantity?.createDefaultValue).toBe(1);
     expect(sysBOLicensesMetadata.fieldDefinition.enabled?.createDefaultValue).toBe(true);
@@ -301,14 +312,14 @@ describe('metadata-driven SysBO UI conventions', () => {
       'validFrom',
       'validityDuration',
       'validUntil',
-      'platformId',
+      'licensedPlatformId',
       'applicationId',
       'rules',
     ]);
     expect(licenses.list.common.filterFields).toEqual([
       'name',
       'principalId',
-      'platformId',
+      'licensedPlatformId',
       'applicationId',
       'status',
       'enabled',
@@ -363,10 +374,72 @@ describe('metadata-driven SysBO UI conventions', () => {
       },
     });
     expect(secrets?.layout).toBe('form');
-    expect(secrets?.content?.[0]).toEqual({
+    // The original semantic component remains the EJS0 contract; modern UIS
+    // may add elementary composition without changing its key or read-only policy.
+    expect(secrets?.content?.[0]).toMatchObject({
       kind: 'component',
       span: 12,
-      component: { key: 'provider-credentials', readOnly: false },
+      component: {
+        key: 'provider-credentials',
+        readOnly: false,
+        composition: [
+          {
+            kind: 'component',
+            component: {
+              key: 'information-panel',
+              readOnly: true,
+              bindings: { state: { expression: expect.any(String) } },
+              options: {
+                states: {
+                  verified: { tone: 'success' },
+                  stored: { tone: 'warning' },
+                  empty: { tone: 'info' },
+                },
+              },
+            },
+          },
+          {
+            kind: 'component',
+            component: {
+              key: 'workflow-input',
+              options: { name: 'clientId', type: 'text' },
+            },
+          },
+          {
+            kind: 'component',
+            component: {
+              key: 'workflow-input',
+              options: { name: 'clientSecret', type: 'password', autocomplete: 'new-password' },
+            },
+          },
+          {
+            kind: 'inline',
+            content: [
+              { kind: 'action', action: 'changeCredentials' },
+              { kind: 'action', action: 'verifyCredentials' },
+              { kind: 'action', action: 'removeCredentials' },
+              { kind: 'field', field: 'credentialsVerified', representation: 'badge' },
+            ],
+          },
+        ],
+        actions: {
+          changeCredentials: {
+            kind: 'flow',
+            visible: true,
+            enabled: { expression: expect.any(String) },
+          },
+          verifyCredentials: {
+            kind: 'flow',
+            visible: true,
+            enabled: { expression: expect.any(String) },
+          },
+          removeCredentials: {
+            kind: 'flow',
+            visible: true,
+            enabled: { expression: expect.any(String) },
+          },
+        },
+      },
     });
     expect(secrets?.content).toContainEqual({
       kind: 'component',

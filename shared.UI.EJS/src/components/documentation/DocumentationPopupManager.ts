@@ -1,5 +1,5 @@
 import {
-  type ApplicationState,
+  type Ctx2ApplicationState,
   PopupWindowHost,
   type DocumentationLocation,
   type DocumentationPopupState,
@@ -15,7 +15,7 @@ import {
 export interface DocumentationPopupManagerOptions {
   readonly mainWindow: Window;
   readonly windowNamePrefix: string;
-  readonly state: ApplicationState;
+  readonly state: Ctx2ApplicationState;
   readonly attachRequested: (location: DocumentationLocation) => void;
 }
 

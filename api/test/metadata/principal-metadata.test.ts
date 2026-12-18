@@ -229,7 +229,7 @@ describe('SysBOPrincipal declarative enum metadata', () => {
     expect(refreshedMember?.rootId).toBe(movedTeam.id);
   });
 
-  it('normalizes parentId to null only for principal types that cannot have a parent at the API service boundary', async () => {
+  it('rejects disallowed parents instead of silently clearing parentId at the API service boundary', async () => {
     const context = await createTestApi();
     const root = await context.services.principals.create(
       {
@@ -252,11 +252,24 @@ describe('SysBOPrincipal declarative enum metadata', () => {
     );
     expect(person.parentId).toBe(root.id);
 
+    // The canonical (non-Panoptes) Company type cannot have a parent.
+    // Reject the invalid relationship instead of silently discarding user data.
+    await expect(
+      context.services.principals.create(
+        {
+          name: 'Child company attempt',
+          principalType: SysBOPrincipalType.Company,
+          parentId: root.id,
+          enabled: true,
+        },
+        SYSTEM_AUDIT_ACTOR,
+      ),
+    ).rejects.toMatchObject({ code: 'PRINCIPAL_PARENT_NOT_CONTAINER' });
     const company = await context.services.principals.create(
       {
-        name: 'Child company attempt',
+        name: 'Independent company',
         principalType: SysBOPrincipalType.Company,
-        parentId: root.id,
+        parentId: null,
         enabled: true,
       },
       SYSTEM_AUDIT_ACTOR,

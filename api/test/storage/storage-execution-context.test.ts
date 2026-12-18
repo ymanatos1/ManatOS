@@ -20,25 +20,26 @@ describe('storage API CTX execution', () => {
         const observed = await runStorageOperation('in-memory-json', 'transaction', () => {
           const level = apiContextRuntime.currentLevel();
           return {
-            name: level?.control.name,
+            name: level?.getNode('control.name')?.getValue(),
             userName: level ? undefined : null,
-            resources: level?.resources,
+            adapterId: level?.getNode('resources.storage.adapterId')?.getValue(),
+            familyId: level?.getNode('resources.storage.familyId')?.getValue(),
+            behaviors: level
+              ?.getNode('resources.storage.behaviors')
+              ?.getChildren()
+              .map((entry) => ({
+                behavior: entry.getNode('.behavior')?.getValue(),
+                mechanism: entry.getNode('.mechanism')?.getValue(),
+              })),
             path: apiContextRuntime.currentPath(),
           };
         });
 
         expect(observed.name).toBe('STORAGE · transaction');
-        expect(observed.path).toContain('level-storage-context-test');
-        expect(observed.resources).toMatchObject({
-          storage: {
-            adapterId: 'in-memory-json',
-            familyId: 'document-file',
-          },
-        });
-        expect(
-          (observed.resources?.storage as { behaviors?: readonly unknown[] } | undefined)
-            ?.behaviors,
-        ).toEqual(
+        expect(observed.path).toContain('ctx.api[');
+        expect(observed.adapterId).toBe('in-memory-json');
+        expect(observed.familyId).toBe('document-file');
+        expect(observed.behaviors).toEqual(
           expect.arrayContaining([
             expect.objectContaining({
               behavior: 'calculations.persisted',

@@ -11,9 +11,11 @@ import { ContentItemBase } from './PopupContentBase';
   standalone: true,
   host: { style: 'display: contents' },
   templateUrl: './PopupNoticeContent.html',
+  styleUrl: './PopupNoticeContent.css',
 })
 export class PopupNoticeContent extends ContentItemBase {
   // Project a transient status from PopupContext; do not introduce a separate
   // notice store in this native child or duplicate the popup's #state.
   protected readonly notice = computed(() => this.popup().notice());
+  protected readonly failure = computed(() => this.popup().level().state.noticeTone === 'danger');
 }

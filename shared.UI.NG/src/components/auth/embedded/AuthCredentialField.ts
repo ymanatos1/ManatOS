@@ -1,6 +1,6 @@
 import { Component, ElementRef, computed, input, output, signal, viewChild } from '@angular/core';
 import { multilingual, type UiPopupFieldDefinition } from '@manatos/shared-ui';
-import type { MetadataLanguage } from '@manatos/shared';
+import type { MetadataLanguage } from '@manatos/shared/modern';
 import type { AuthCredentialsMode } from './AuthCredentials';
 
 /**

@@ -61,7 +61,7 @@ export const sysBOLicensesUIMetadata: SysBOUIMetadata = {
                     relatedFields: ['validUntil'],
                   },
                   { kind: 'field', field: 'validityDuration' },
-                  { kind: 'field', field: 'platformId' },
+                  { kind: 'field', field: 'licensedPlatformId' },
                   { kind: 'field', field: 'applicationId', representation: 'entry-link' },
                   { kind: 'field', field: 'rules' },
                 ],
@@ -91,7 +91,7 @@ export const sysBOLicensesUIMetadata: SysBOUIMetadata = {
         applicationId: {
           label: '@EN.manatos.licensing.licenses.label.Application' /* Application */,
         },
-        platformId: {},
+        licensedPlatformId: {},
         status: {},
         validUntil: {},
         enabled: {},
@@ -112,17 +112,24 @@ export const sysBOLicensesUIMetadata: SysBOUIMetadata = {
       visibleFields: [
         'name',
         'principalId',
-        'platformId',
+        'licensedPlatformId',
         'applicationId',
         'status',
         'validUntil',
         'enabled',
       ],
-      filterFields: ['name', 'principalId', 'platformId', 'applicationId', 'status', 'enabled'],
+      filterFields: [
+        'name',
+        'principalId',
+        'licensedPlatformId',
+        'applicationId',
+        'status',
+        'enabled',
+      ],
       sortableFields: [
         'name',
         'principalId',
-        'platformId',
+        'licensedPlatformId',
         'applicationId',
         'status',
         'validUntil',
@@ -161,26 +168,12 @@ export const sysBOLicensesUIMetadata: SysBOUIMetadata = {
       tab('contents', 'Contents', 20, {
         icon: 'box-seam',
         layout: 'form',
-        /*
-         * License validity is one reusable composite concern. Keep its three
-         * canonical fields together and place the component first in Contents
-         * without teaching the generic renderer anything License-specific.
-         */
         content: [
-          {
-            kind: 'component',
-            span: 12,
-            component: {
-              key: 'date-duration-range',
-              readOnly: false,
-              options: {
-                startField: 'validFrom',
-                durationField: 'validityDuration',
-                endField: 'validUntil',
-              },
-            },
-          },
-          { kind: 'field', field: 'platformId' },
+          { kind: 'field', field: 'validFrom', span: 6 },
+          { kind: 'field', field: 'validityDuration', span: 6 },
+          { kind: 'field', field: 'validUntil', span: 6 },
+          { kind: 'break' },
+          { kind: 'field', field: 'licensedPlatformId' },
           { kind: 'field', field: 'applicationId' },
           { kind: 'field', field: 'rules' },
         ],

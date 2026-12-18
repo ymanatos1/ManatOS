@@ -1,0 +1,69 @@
+/* Shared UIS View-selector presentation. Selection is indicated only by a checkmark;
+   the background is reserved for hover/focus (never the selected state). */
+.manatos-uis-view-menu {
+  position: absolute;
+  z-index: 1200;
+  min-width: 9rem;
+  padding: 0.25rem;
+  border: 1px solid var(--manatos-border, #c7d5ea);
+  border-radius: 0.35rem;
+  background: var(--manatos-surface, #fff);
+  box-shadow: 0 7px 20px rgb(20 50 85 / 16%);
+}
+.manatos-uis-view-menu[hidden] {
+  display: none !important;
+}
+.manatos-uis-view-menu .manatos-uis-view-option {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  width: 100%;
+  min-height: 2rem;
+  padding: 0.4rem 0.55rem;
+  border: 0;
+  border-radius: 0.2rem;
+  background: transparent;
+  text-align: start;
+  font-family: inherit;
+  font-size: calc(12px * var(--manatos-font-scale, 1));
+  font-weight: 400;
+  line-height: 1.25;
+  color: inherit;
+  cursor: pointer;
+}
+/* Override older page-scoped selected backgrounds without changing the frozen EJS0 CSS. */
+.manatos-uis-view-menu .manatos-uis-view-option[aria-checked='true'] {
+  background: transparent;
+}
+.manatos-uis-view-menu .manatos-uis-view-option:hover:not(:disabled),
+.manatos-uis-view-menu .manatos-uis-view-option:focus-visible {
+  background: var(--manatos-hover, #e9f2ff);
+}
+.manatos-uis-view-menu .manatos-uis-view-option:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.manatos-uis-view-check {
+  flex: 0 0 1em;
+  width: 1em;
+  visibility: hidden;
+}
+.manatos-uis-view-option[aria-checked='true'] .manatos-uis-view-check {
+  visibility: visible;
+}
+
+/* A split Save menu is a primary action, not a white View selector. */
+.manatos-uis-view-menu.manatos-entry-save-menu {
+  padding: 0.5rem 0;
+  border-color: var(--bs-primary, #0d6efd);
+  background: var(--bs-primary, #0d6efd);
+  color: #fff;
+}
+.manatos-entry-save-menu .manatos-uis-view-option {
+  padding: 0.25rem 1rem;
+  color: #fff;
+}
+.manatos-entry-save-menu .manatos-uis-view-option:hover:not(:disabled),
+.manatos-entry-save-menu .manatos-uis-view-option:focus-visible {
+  background: color-mix(in srgb, var(--bs-primary, #0d6efd) 82%, #000);
+}

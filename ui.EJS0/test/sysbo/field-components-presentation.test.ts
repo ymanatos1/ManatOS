@@ -116,7 +116,7 @@ describe('metadata-driven entity field components', () => {
     expect(renderer).toContain('metadataComponentPartialFor');
     expect(registry).toContain("'contextual-help'");
     expect(registry).toContain("'provider-credentials'");
-    expect(registry).toContain("'date-duration-range'");
+    expect(registry).not.toContain("'date-duration-range'");
     expect(renderer).not.toContain("definition.key === 'sys-ext-auth-providers'");
     expect(renderer).not.toContain("definition.key === 'sys-licenses'");
   });

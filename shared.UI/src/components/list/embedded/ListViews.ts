@@ -22,6 +22,7 @@ export class ListViewsEmbedded extends ListEmbeddedBase {
       !uiListAvailableViews(
         this.definition.entityKey,
         'EN' /* Language-neutral identities; only display labels are localized by adapters. */,
+        this.runtimeCatalogue(),
       ).some((view) => view.key === event.action)
     )
       return null;
@@ -30,7 +31,11 @@ export class ListViewsEmbedded extends ListEmbeddedBase {
   populateLayout(target: UiSemanticLayoutNode, writer: UiEmbeddedLayoutWriter): void {
     writer.add(target, 'toggle', 'action', '[data-list-toggle-views]');
     const menu = writer.add(target, 'menu', 'region', '[data-list-view-menu]');
-    for (const view of uiListAvailableViews(this.definition.entityKey, 'EN')) {
+    for (const view of uiListAvailableViews(
+      this.definition.entityKey,
+      'EN',
+      this.runtimeCatalogue(),
+    )) {
       writer.add(menu, view.key, 'action', `[data-list-view-key="${view.key}"]`);
     }
   }

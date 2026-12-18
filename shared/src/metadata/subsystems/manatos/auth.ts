@@ -51,15 +51,27 @@ export const SYSBO_USER_ROLE_ENUM = {
     Admin: {
       value: SysBOUserRole.Admin,
       label: { EN: 'Admin', EL: 'Διαχειριστής' },
+      pluralLabel: { EN: 'Admins', EL: 'Διαχειριστές' },
       icon: 'shield-lock-fill',
     },
     Superuser: {
       value: SysBOUserRole.Superuser,
       label: { EN: 'Superuser', EL: 'Υπερχρήστης' },
+      pluralLabel: { EN: 'Superusers', EL: 'Υπερχρήστες' },
       icon: 'shield-check',
     },
-    User: { value: SysBOUserRole.User, label: { EN: 'User', EL: 'Χρήστης' }, icon: 'person-fill' },
-    Guest: { value: SysBOUserRole.Guest, label: { EN: 'Guest', EL: 'Επισκέπτης' }, icon: 'person' },
+    User: {
+      value: SysBOUserRole.User,
+      label: { EN: 'User', EL: 'Χρήστης' },
+      pluralLabel: { EN: 'Users', EL: 'Χρήστες' },
+      icon: 'person-fill',
+    },
+    Guest: {
+      value: SysBOUserRole.Guest,
+      label: { EN: 'Guest', EL: 'Επισκέπτης' },
+      pluralLabel: { EN: 'Guests', EL: 'Επισκέπτες' },
+      icon: 'person',
+    },
   },
 } as const;
 

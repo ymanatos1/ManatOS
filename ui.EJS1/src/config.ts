@@ -14,7 +14,8 @@ export interface Ejs1Config {
   /** Server-only identity delegation secret; never exposed to browsers. */
   readonly authDelegationSecret: string;
   readonly internalApiKey?: string;
-  readonly publicBaseUrl: string;
+  readonly allowAdminEmailVerification?: boolean;
+  readonly publicBaseUrl?: string;
   readonly documentationRepositoryRoot: string;
 }
 
@@ -58,6 +59,8 @@ function parseHttpOrigin(name: string, value: string): string {
 }
 
 export function readEjs1Config(environment: NodeJS.ProcessEnv): Ejs1Config {
+  const publicBaseUrl =
+    environment.UI_PUBLIC_BASE_URL?.trim() || environment.PUBLIC_BASE_URL?.trim();
   return Object.freeze({
     nodeEnv: parseEnvironment(
       required(environment, environment.NODE_ENV?.trim() ? 'NODE_ENV' : 'UI_ENVIRONMENT'),
@@ -65,16 +68,14 @@ export function readEjs1Config(environment: NodeJS.ProcessEnv): Ejs1Config {
     uiPort: parsePort(required(environment, 'UI_PORT')),
     apiBaseUrl: parseHttpOrigin('API_BASE_URL', required(environment, 'API_BASE_URL')),
     authDelegationSecret: required(environment, 'AUTH_DELEGATION_SECRET'),
+    allowAdminEmailVerification:
+      (environment['ALLOW_ADMIN_EMAIL_VERIFICATION'] ?? 'true') === 'true',
     ...(environment['INTERNAL_API_KEY']?.trim()
       ? { internalApiKey: environment['INTERNAL_API_KEY'].trim() }
       : {}),
-    publicBaseUrl: parseHttpOrigin(
-      'UI_PUBLIC_BASE_URL',
-      required(
-        environment,
-        environment.UI_PUBLIC_BASE_URL?.trim() ? 'UI_PUBLIC_BASE_URL' : 'PUBLIC_BASE_URL',
-      ),
-    ),
+    ...(publicBaseUrl
+      ? { publicBaseUrl: parseHttpOrigin('UI_PUBLIC_BASE_URL', publicBaseUrl) }
+      : {}),
     documentationRepositoryRoot: resolveDocumentationRepositoryRoot(
       required(environment, 'DOCUMENTATION_REPOSITORY_ROOT'),
       uiRoot,

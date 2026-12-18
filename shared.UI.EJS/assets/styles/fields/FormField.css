@@ -3,6 +3,21 @@
   min-width: 0;
   position: relative;
 }
+.manatos-form-field-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.manatos-form-field-heading .manatos-field-tools {
+  margin-left: auto;
+}
+.manatos-form-field-heading .manatos-form-field-label {
+  margin-bottom: 0;
+}
+.manatos-form-field.is-tools-label-end .manatos-typed-field > [data-entry-field-tools-slot] {
+  display: none;
+}
 .manatos-form-field-label {
   display: block;
   margin-bottom: 6px;
@@ -50,6 +65,13 @@
   font-size: calc(13px * var(--manatos-font-scale, 1));
   outline: 0;
   text-overflow: ellipsis;
+}
+/* Number controls are compact inside their existing Field slot. A typed owner may
+   request a wider input declaratively via --manatos-number-input-width. */
+.manatos-form-input.manatos-number-input {
+  flex: 0 1 auto;
+  width: min(100%, var(--manatos-number-input-width, 170px));
+  max-width: 100%;
 }
 .manatos-form-input:read-only {
   cursor: default;

@@ -51,6 +51,17 @@ export const commonSysBOFields: Record<string, SysBOFieldMetadata> = {
     createDefaultValue: true,
   },
 
+  platformId: {
+    key: 'platformId',
+    label: '@EN.common.label.Platform' /* Platform */,
+    type: 'enum',
+    enum: 'SysPlatform',
+    order: 905,
+    nullable: true,
+    generated: true,
+    readOnly: true,
+  },
+
   createdAt: {
     key: 'createdAt',
     label: '@EN.common.label.Created' /* Created */,
@@ -67,6 +78,17 @@ export const commonSysBOFields: Record<string, SysBOFieldMetadata> = {
     order: 911,
     generated: true,
     readOnly: true,
+  },
+
+  createdById: {
+    key: 'createdById',
+    label: '@EN.common.label.CreatedBy',
+    type: 'guid',
+    order: 912,
+    nullable: true,
+    generated: true,
+    readOnly: true,
+    sensitive: true,
   },
 
   updatedAt: {

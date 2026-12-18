@@ -13,9 +13,6 @@ const source = (relativePath: string) =>
 describe('V2 License rich-entry acceptance', () => {
   it('keeps License composition declarative while accepted generic V2 entry infrastructure owns state', () => {
     const renderer = source('../../src/routes/sysbo/entry/renderer.ts');
-    const rangeComponent = source(
-      '../../views/components/sysbo/entry/content/date-duration-range.ejs',
-    );
     const genericRepresentation = source(
       '../../views/components/sysbo/entry/fields/field-representation.ejs',
     );
@@ -23,29 +20,25 @@ describe('V2 License rich-entry acceptance', () => {
     const policyRuntime = source('../../public/js/sysbo/entry/entry-policy-runtime.js');
     const contentsTab = sysBOLicensesUIMetadata.record?.tabs?.find((tab) => tab.id === 'contents');
 
-    expect(sysBOLicensesMetadata.fieldDefinition.platformId?.createDefaultValue).toEqual({
+    expect(sysBOLicensesMetadata.fieldDefinition.licensedPlatformId?.createDefaultValue).toEqual({
       expression: "FirstCtx($enums.SysPlatform.values, 'value')",
     });
     expect(sysBOLicensesMetadata.fieldDefinition.validFrom?.createDefaultValue).toEqual({
       expression: 'CurrentDay()',
     });
     expect(sysBOLicensesMetadata.fieldDefinition.status?.createDefaultValue).toBe('Active');
-    expect(contentsTab?.content).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          kind: 'component',
-          component: expect.objectContaining({ key: 'date-duration-range' }),
-        }),
-      ]),
-    );
+    expect(contentsTab?.content?.slice(0, 4)).toEqual([
+      { kind: 'field', field: 'validFrom', span: 6 },
+      { kind: 'field', field: 'validityDuration', span: 6 },
+      { kind: 'field', field: 'validUntil', span: 6 },
+      { kind: 'break' },
+    ]);
     expect(sysBOLicensesMetadata.fieldDefinition.validUntil?.calculation?.expression).toBe(
       'validFrom == null || validityDuration == null ? null : CalendarAddDuration(validFrom, validityDuration)',
     );
     expect(sysBOLicensesMetadata.fieldDefinition.validityDuration?.calculation?.expression).toBe(
       'validFrom == null || validUntil == null ? null : CalendarDurationBetween(validFrom, validUntil)',
     );
-    expect(rangeComponent).not.toContain('CalendarAddDuration');
-    expect(rangeComponent).not.toContain('CalendarDurationBetween');
     expect(renderer).not.toContain("definition.key === 'sys-licenses'");
     expect(renderer).not.toContain("definition.key === 'sys-license'");
     expect(genericRepresentation).toContain("format: 'datetime-elapsed'");
@@ -74,7 +67,7 @@ describe('V2 License rich-entry acceptance', () => {
       'validFrom',
       'validUntil',
       'validityDuration',
-      'platformId',
+      'licensedPlatformId',
       'applicationId',
       'rules',
     ]);
@@ -92,8 +85,10 @@ describe('V2 License rich-entry acceptance', () => {
         relatedFields: ['validUntil'],
       });
       expect(
-        contents.content.find((item) => item.kind === 'field' && item.field === 'platformId'),
-      ).toEqual({ kind: 'field', field: 'platformId' });
+        contents.content.find(
+          (item) => item.kind === 'field' && item.field === 'licensedPlatformId',
+        ),
+      ).toEqual({ kind: 'field', field: 'licensedPlatformId' });
       expect(
         contents.content.find((item) => item.kind === 'field' && item.field === 'applicationId'),
       ).toMatchObject({

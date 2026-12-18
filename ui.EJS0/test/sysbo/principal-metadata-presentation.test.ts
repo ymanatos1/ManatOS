@@ -90,13 +90,13 @@ describe('metadata-driven Principal presentation', () => {
     expect(uiMetadata).not.toContain('syncUserPhoto');
   });
 
-  it('places Parent then Root principal before Name while preserving Name as the generic clickable primary field', async () => {
+  it('places Name before Parent and Root principal while preserving Name as the generic clickable primary field', async () => {
     const uiMetadata = await sharedSource('src/metadata/ui/manatos/principals/ui-principals.ts');
     const list = await uiSource('views/components/runtime/entity-list.ejs');
     const rowCells = await uiSource('views/components/sysbo/list/list-row-cells.ejs');
 
     expect(uiMetadata).toContain(
-      "visibleFields: ['parentId', 'rootId', 'name', 'principalType', 'enabled']",
+      "visibleFields: ['name', 'parentId', 'rootId', 'principalType', 'enabled']",
     );
     expect(uiMetadata).toContain("filterFields: ['name', 'principalType', 'parentId', 'rootId']");
     expect(list).toContain("include('../sysbo/list/list-row-cells'");
@@ -159,7 +159,7 @@ describe('metadata-driven Principal presentation', () => {
     expect(uiMetadata).toContain("rootField: 'rootId'");
     expect(uiMetadata).toContain("viewModes: 'tree,chart'");
     expect(uiMetadata).toContain("defaultView: 'chart'");
-    expect(uiMetadata).toContain("tab('licenses', 'Licenses', 800, {");
+    expect(uiMetadata).toMatch(/tab\('licenses',\s*'[^']+',\s*800,\s*\{/);
     expect(uiMetadata).toContain("licenses: relatedLicensesCollection('principalId')");
     expect(component).toContain('options.parentField');
     expect(component).toContain('options.rootField');

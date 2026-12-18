@@ -1,5 +1,7 @@
 import { EjsTransientMenus } from '../../runtime/transient-menu.js';
 import { listFilterClickRoutes } from './header/ListFilter.js';
+import { listAddClickRoutes } from './header/ListAdd.js';
+import { listSuperFilterClickRoutes } from './header/ListSuperFilters.js';
 import { listViewsClickRoutes } from './header/ListViews.js';
 import { listColumnHeaderClickRoutes } from './columns/ListColumnHeader.js';
 import {
@@ -11,17 +13,10 @@ import { listFilterFieldValueRoutes } from './header/ListFilterField.js';
 import {
   dispatchUiNativeComponentEvent,
   type UiEmbeddedInteractionEvent,
-  type UiListPageRuntime,
+  type Ctx2UiListRuntime,
 } from '@manatos/shared-ui';
 
-/**
- * EJS native List bindings. Each declarative route identifies its registered
- * semantic owner; ListPageHost owns the Surface, not individual List controls.
- * The framework dispatches to that owner and its parents. New List components
- * register another route without modifying host conditionals or CTX policy.
- */
-/** Native routing mechanics only. Concrete children declare selectors/actions next
- * to the TS renderer whose HTML owns the corresponding control. */
+/** Concrete List children declare routes; the binder owns only native listeners. */
 export interface ListNativeRoute {
   readonly selector: string;
   readonly kind: string;
@@ -30,9 +25,28 @@ export interface ListNativeRoute {
   readonly fieldAttribute?: string;
 }
 
+export interface MatchedListRoute {
+  readonly route: ListNativeRoute;
+  readonly target: HTMLElement;
+  readonly action: string | null;
+  readonly field: string | null;
+}
+
+export interface ListNativeBindingHandlers {
+  readonly belongs?: (node: Node) => boolean;
+  readonly onRoute: (event: Event, match: MatchedListRoute) => void;
+  /** Returning true consumes only this List's native event, not the canonical action result. */
+  readonly onClickBeforeRoute?: (event: MouseEvent) => boolean;
+  readonly onKeydownBeforeRoute?: (event: KeyboardEvent) => boolean;
+  readonly onDoubleClick?: (event: MouseEvent) => void;
+  readonly includePortals?: boolean;
+}
+
 const clickRoutes: readonly ListNativeRoute[] = [
+  ...listAddClickRoutes,
   ...listFilterClickRoutes,
   ...listViewsClickRoutes,
+  ...listSuperFilterClickRoutes,
   ...listColumnHeaderClickRoutes,
   ...listPaginationClickRoutes,
 ];
@@ -42,134 +56,176 @@ const valueRoutes: readonly ListNativeRoute[] = [
   ...listFilterFieldValueRoutes,
 ];
 
-/** Native DOM listeners are installed once; replacement markup retains them.
- * UIS ownership: native event wiring against the List control selectors, translating DOM events into Surface intents. */
-export function mountListNativeInteractions(
+/** One native route matcher for standalone and embedded Lists.
+ * Concrete owners keep their DOM selectors; callers own semantic state transitions.
+ */
+export function bindListNativeRoutes(
   host: HTMLElement,
-  runtime: UiListPageRuntime,
-  onRowSelected?: (id: string) => void,
+  handlers: ListNativeBindingHandlers,
 ): () => void {
-  const overlays = EjsTransientMenus.forDocument(host.ownerDocument);
-  const belongs = (node: Node): boolean => host.contains(node) || overlays.owns(host, node);
-  const onClick = (native: MouseEvent): void => {
-    if (!(native.target instanceof Element) || !belongs(native.target)) return;
-    const row = native.target.closest<HTMLElement>('[data-list-row-index]');
-    if (
-      row &&
-      belongs(row) &&
-      !native.target.closest('button, input, select, textarea') &&
-      runtime.level.state.list.selectionMode !== 'none'
-    ) {
-      const id = runtime.level.data.list[Number(row.dataset['listRowIndex'])]?.id;
-      if (native.target.closest('a')) native.preventDefault();
-      if (typeof id === 'string') runtime.selectRow(id);
+  const belongs = handlers.belongs ?? ((node: Node) => host.contains(node));
+  const dispatch = (event: Event, target: HTMLElement, route: ListNativeRoute): void => {
+    handlers.onRoute(event, {
+      route,
+      target,
+      action:
+        route.action ?? (route.actionAttribute ? target.getAttribute(route.actionAttribute) : null),
+      field: route.fieldAttribute ? target.getAttribute(route.fieldAttribute) : null,
+    });
+  };
+  const onClick = (event: MouseEvent): void => {
+    const source = event.target;
+    if (!(source instanceof Element) || !belongs(source)) return;
+    if (handlers.onClickBeforeRoute?.(event)) return;
+    for (const route of clickRoutes) {
+      const target = source.closest<HTMLElement>(route.selector);
+      if (!target || !belongs(target) || target.closest<HTMLButtonElement>('button:disabled'))
+        continue;
+      dispatch(event, target, route);
       return;
     }
-    for (const route of clickRoutes) {
-      const target = native.target.closest<HTMLElement>(route.selector);
-      if (!target || !belongs(target)) continue;
-      const action =
-        route.action ?? (route.actionAttribute && target.getAttribute(route.actionAttribute));
-      const field = route.fieldAttribute && target.getAttribute(route.fieldAttribute);
-      if (action) {
+  };
+  const onValue = (event: Event): void => {
+    if (event.type !== 'change') return;
+    const source = event.target;
+    if (!(source instanceof HTMLInputElement || source instanceof HTMLSelectElement)) return;
+    if (!belongs(source) || source.disabled) return;
+    for (const route of valueRoutes) {
+      if (!source.matches(route.selector)) continue;
+      dispatch(event, source, route);
+      return;
+    }
+  };
+  const onKeydown = (event: KeyboardEvent): void => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    const source = event.target;
+    if (!(source instanceof Element) || !belongs(source)) return;
+    if (handlers.onKeydownBeforeRoute?.(event)) return;
+    const header = source.closest<HTMLElement>('[data-list-sort-field]');
+    if (!header || !belongs(header) || !header.dataset['listSortField']) return;
+    // A non-button sortable heading has no native keyboard click activation.
+    if (source.closest('button, a, input, select, textarea')) return;
+    event.preventDefault();
+    dispatch(event, header, listColumnHeaderClickRoutes[0]!);
+  };
+  const onDoubleClick = (event: MouseEvent): void => {
+    if (event.target instanceof Node && belongs(event.target)) handlers.onDoubleClick?.(event);
+  };
+  const onExternalClick = (event: MouseEvent): void => {
+    if (event.target instanceof Node && !host.contains(event.target)) onClick(event);
+  };
+  const onExternalValue = (event: Event): void => {
+    if (event.target instanceof Node && !host.contains(event.target)) onValue(event);
+  };
+  host.addEventListener('click', onClick);
+  if (handlers.onDoubleClick) host.addEventListener('dblclick', onDoubleClick);
+  host.addEventListener('change', onValue);
+  host.addEventListener('keydown', onKeydown);
+  if (handlers.includePortals) {
+    host.ownerDocument.addEventListener('click', onExternalClick);
+    host.ownerDocument.addEventListener('change', onExternalValue);
+  }
+  let disposed = false;
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    host.removeEventListener('click', onClick);
+    if (handlers.onDoubleClick) host.removeEventListener('dblclick', onDoubleClick);
+    host.removeEventListener('change', onValue);
+    host.removeEventListener('keydown', onKeydown);
+    if (handlers.includePortals) {
+      host.ownerDocument.removeEventListener('click', onExternalClick);
+      host.ownerDocument.removeEventListener('change', onExternalValue);
+    }
+  };
+}
+
+/** Standalone List facade preserves existing runtime dispatch and selection semantics. */
+export function mountListNativeInteractions(
+  host: HTMLElement,
+  runtime: Pick<Ctx2UiListRuntime, 'level' | 'selectRow' | 'dispatchInteraction'>,
+  onRowSelected?: (id: string) => void,
+  stillOwned: () => boolean = () => true,
+): () => void {
+  const overlays = EjsTransientMenus.forDocument(host.ownerDocument);
+  const belongs = (node: Node): boolean =>
+    stillOwned() && (host.contains(node) || overlays.owns(host, node));
+  const rowId = (row: HTMLElement): string | undefined => {
+    const id = runtime.level.data.list[Number(row.dataset['listRowIndex'])]?.id;
+    return typeof id === 'string' ? id : undefined;
+  };
+  return bindListNativeRoutes(host, {
+    belongs,
+    includePortals: true,
+    onClickBeforeRoute(event): boolean {
+      const source = event.target;
+      if (!(source instanceof Element)) return false;
+      const row = source.closest<HTMLElement>('[data-list-row-index]');
+      if (
+        !row ||
+        !belongs(row) ||
+        source.closest('button, input, select, textarea') ||
+        runtime.level.state.list.selectionMode === 'none'
+      )
+        return false;
+      if (source.closest('a')) event.preventDefault();
+      const id = rowId(row);
+      if (id) runtime.selectRow(id);
+      return true;
+    },
+    onKeydownBeforeRoute(event): boolean {
+      const row =
+        event.target instanceof Element
+          ? event.target.closest<HTMLElement>('[data-list-row-index]')
+          : null;
+      if (
+        !row ||
+        !belongs(row) ||
+        event.target !== row ||
+        runtime.level.state.list.selectionMode === 'none'
+      )
+        return false;
+      const id = rowId(row);
+      if (id && runtime.selectRow(id) && stillOwned()) {
+        event.preventDefault();
+        if (runtime.level.state.list.selectionMode === 'single') onRowSelected?.(id);
+      }
+      return true;
+    },
+    onDoubleClick(event): void {
+      const source = event.target;
+      if (!(source instanceof Element) || runtime.level.state.list.selectionMode !== 'single')
+        return;
+      const row = source.closest<HTMLElement>('[data-list-row-index]');
+      if (!row || !belongs(row) || source.closest('button, input, select, textarea')) return;
+      if (source.closest('a')) event.preventDefault();
+      const id = rowId(row);
+      if (id && runtime.selectRow(id) && stillOwned()) onRowSelected?.(id);
+    },
+    onRoute(event, match): void {
+      const { route, field, action } = match;
+      if (event.type === 'change') {
+        const source = event.target;
+        if (!(source instanceof HTMLInputElement || source instanceof HTMLSelectElement)) return;
+        const facts: UiEmbeddedInteractionEvent = {
+          type: 'control-input',
+          control: source instanceof HTMLSelectElement ? 'select' : 'text',
+          value: source.value,
+          ...(field ? { field } : {}),
+        };
+        dispatchUiNativeComponentEvent(event, route.kind, facts, () =>
+          runtime.dispatchInteraction(route.kind, facts, field || undefined),
+        );
+      } else if (action) {
         const facts: UiEmbeddedInteractionEvent = {
           type: 'action',
           action,
           ...(field ? { field } : {}),
         };
-        dispatchUiNativeComponentEvent(native, route.kind, facts, () =>
+        dispatchUiNativeComponentEvent(event, route.kind, facts, () =>
           runtime.dispatchInteraction(route.kind, facts, field || undefined),
         );
       }
-      return;
-    }
-  };
-  const onValue = (native: Event): void => {
-    const target = native.target;
-    if (!(target instanceof HTMLInputElement || target instanceof HTMLSelectElement)) return;
-    if (native.type !== 'change') return;
-    if (!belongs(target)) return;
-    for (const route of valueRoutes) {
-      if (!target.matches(route.selector)) continue;
-      const field = route.fieldAttribute && target.getAttribute(route.fieldAttribute);
-      const facts: UiEmbeddedInteractionEvent = {
-        type: 'control-input',
-        control: target instanceof HTMLSelectElement ? 'select' : 'text',
-        value: target.value,
-        ...(field ? { field } : {}),
-      };
-      dispatchUiNativeComponentEvent(native, route.kind, facts, () =>
-        runtime.dispatchInteraction(route.kind, facts, field || undefined),
-      );
-      return;
-    }
-  };
-  const onKeydown = (native: KeyboardEvent): void => {
-    if (native.key !== 'Enter' && native.key !== ' ') return;
-    const row =
-      native.target instanceof Element
-        ? native.target.closest<HTMLElement>('[data-list-row-index]')
-        : null;
-    if (
-      row &&
-      belongs(row) &&
-      native.target === row &&
-      runtime.level.state.list.selectionMode !== 'none'
-    ) {
-      const id = runtime.level.data.list[Number(row.dataset['listRowIndex'])]?.id;
-      if (typeof id === 'string' && runtime.selectRow(id)) {
-        native.preventDefault();
-        onRowSelected?.(id);
-      }
-      return;
-    }
-    const target = native.target;
-    if (!(target instanceof Element)) return;
-    const header = target.closest<HTMLElement>('[data-list-sort-field]');
-    if (!header || !belongs(header)) return;
-    const field = header.dataset['listSortField'];
-    if (!field) return;
-    // Native keyboard activation of non-button headings must not scroll.
-    native.preventDefault();
-    const facts: UiEmbeddedInteractionEvent = { type: 'action', action: 'sort', field };
-    dispatchUiNativeComponentEvent(native, 'list-column-header', facts, () =>
-      runtime.dispatchInteraction('list-column-header', facts, field),
-    );
-  };
-  // Portaled menus are outside the List subtree: route their events to the same semantic owner.
-  const onExternalClick = (event: MouseEvent): void => {
-    if (!(event.target instanceof Node) || host.contains(event.target)) return;
-    onClick(event);
-  };
-  const onExternalValue = (event: Event): void => {
-    if (!(event.target instanceof Node) || host.contains(event.target)) return;
-    onValue(event);
-  };
-  const onDoubleClick = (event: MouseEvent): void => {
-    const target = event.target;
-    if (!(target instanceof Element) || runtime.level.state.list.selectionMode !== 'single') return;
-    const row = target.closest<HTMLElement>('[data-list-row-index]');
-    if (!row || !belongs(row) || target.closest('button, input, select, textarea')) return;
-    if (target.closest('a')) event.preventDefault();
-    const id = runtime.level.data.list[Number(row.dataset['listRowIndex'])]?.id;
-    if (typeof id === 'string' && runtime.selectRow(id)) onRowSelected?.(id);
-  };
-  host.addEventListener('click', onClick);
-  host.addEventListener('dblclick', onDoubleClick);
-  host.ownerDocument.addEventListener('click', onExternalClick);
-  host.ownerDocument.addEventListener('input', onExternalValue);
-  host.ownerDocument.addEventListener('change', onExternalValue);
-  host.addEventListener('input', onValue);
-  host.addEventListener('change', onValue);
-  host.addEventListener('keydown', onKeydown);
-  return () => {
-    host.removeEventListener('click', onClick);
-    host.removeEventListener('dblclick', onDoubleClick);
-    host.ownerDocument.removeEventListener('click', onExternalClick);
-    host.ownerDocument.removeEventListener('input', onExternalValue);
-    host.ownerDocument.removeEventListener('change', onExternalValue);
-    host.removeEventListener('input', onValue);
-    host.removeEventListener('change', onValue);
-    host.removeEventListener('keydown', onKeydown);
-  };
+    },
+  });
 }

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   MANATOS_COMPANY,
+  allManatOSObjectDeclarations,
   createEffectiveRuntimeContext,
   createRuntimeSemanticContext,
   resolvePlatform,
@@ -26,6 +27,38 @@ describe('effective runtime context', () => {
     expect(authenticated.entities).toBe(anonymous.entities);
     expect(authenticated.enums).toBe(anonymous.enums);
     expect(authenticated.user).toBe(user);
+  });
+
+  it('projects canonical ui metadata and platform extensions into runtime entities', () => {
+    const protoCrm = createRuntimeSemanticContext(
+      MANATOS_COMPANY,
+      resolvePlatform(MANATOS_COMPANY, 'protocrm'),
+    );
+    const panoptes = createRuntimeSemanticContext(
+      MANATOS_COMPANY,
+      resolvePlatform(MANATOS_COMPANY, 'panoptes'),
+    );
+
+    expect(protoCrm.entities.sysApplications?.['ui-metadata']).toBeTruthy();
+    expect(Object.hasOwn(protoCrm.entities.sysApplications!, 'uiMetadata')).toBe(false);
+
+    const protoPrincipalFields = protoCrm.entities.sysPrincipals?.metadata as {
+      fieldDefinition: Record<string, unknown>;
+    };
+    const panoptesPrincipalFields = panoptes.entities.sysPrincipals?.metadata as {
+      fieldDefinition: Record<string, unknown>;
+    };
+
+    expect(protoPrincipalFields.fieldDefinition.companyRole).toBeUndefined();
+    expect(panoptesPrincipalFields.fieldDefinition.companyRole).toBeTruthy();
+  });
+
+  it('builds one canonical declaration inventory with entity/value-object distinction', () => {
+    expect(allManatOSObjectDeclarations['sys-users']?.kind).toBe('entity');
+    expect(allManatOSObjectDeclarations['external-identities']?.kind).toBe('value-object');
+    expect(allManatOSObjectDeclarations['external-identities']?.uiMetadata?.key).toBe(
+      'external-identities',
+    );
   });
 
   it('projects different effective semantics for None, protoCRM and Panoptes', () => {

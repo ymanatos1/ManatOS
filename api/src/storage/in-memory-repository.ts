@@ -5,11 +5,13 @@ import {
   NotFoundError,
   type SysBOCreateInput,
   type SysBOEntity,
+  type SysBOFieldMetadata,
   type SysBOMetadata,
   type SysBOUpdateInput,
   type CompiledExpression,
-  evaluateCompiledExpression,
-} from '@manatos/shared';
+  evaluateCompiledExpressionScoped as evaluateCompiledExpression,
+  recordEvalEnvironment,
+} from '@manatos/shared/modern';
 
 import { auditService, type AuditActor } from '../audit/audit-service.js';
 
@@ -61,7 +63,7 @@ export interface ListResult<T> {
  *
  * Records are keyed by their generated GUID.
  *
- * Unique constraints are derived from hard-coded SysBO metadata,
+ * Unique constraints are derived from the injected canonical Entity metadata,
  * allowing the in-memory implementation to enforce the same
  * invariants that future SQL adapters should represent through
  * UNIQUE database constraints.
@@ -70,10 +72,31 @@ export type InMemoryRecordPreparer<T extends SysBOEntity> = (record: T) => Promi
 
 export class InMemoryRepository<T extends SysBOEntity> {
   constructor(
-    private readonly records: Map<string, T>,
+    private readonly source: Map<string, T> | (() => Map<string, T>),
 
     private readonly metadata: SysBOMetadata<T>,
   ) {}
+
+  /** A long-lived repository resolves the owning datastore view per operation. */
+  private get records(): Map<string, T> {
+    return typeof this.source === 'function' ? this.source() : this.source;
+  }
+
+  /** Memory-bounded predicate traversal; the caller authorizes each matching row
+   * before counting or retaining it for a related-collection page. */
+  *matchingRelatedRecords(matches: (record: T) => boolean): Iterable<T> {
+    for (const record of this.records.values()) if (matches(record)) yield record;
+  }
+
+  /** Exact predicate selection after the same record-level authorization used by List.
+   * Adapters can push this predicate into SQL without changing the public reader. */
+  async selectAuthorized(
+    matches: (record: T) => boolean,
+    authorizationFilter: InMemoryListAuthorizationFilter<T>,
+  ): Promise<T[]> {
+    const authorized = await authorizationFilter([...this.records.values()]);
+    return authorized.filter(matches);
+  }
 
   /**
    * Return a filtered, sorted and paginated collection.
@@ -81,6 +104,8 @@ export class InMemoryRepository<T extends SysBOEntity> {
   async list(
     query: ListQuery,
     authorizationFilter?: InMemoryListAuthorizationFilter<T>,
+    queryMetadata: SysBOMetadata<T> = this.metadata,
+    projectQueryRecord?: (record: T) => T,
   ): Promise<ListResult<T>> {
     let items = [...this.records.values()];
 
@@ -90,6 +115,16 @@ export class InMemoryRepository<T extends SysBOEntity> {
      */
     if (authorizationFilter) {
       items = await authorizationFilter(items);
+    }
+    // Compose effective stored fields only after record authorization, before
+    // client filtering/sorting/paging. Never alter the stored record itself.
+    const originals = projectQueryRecord ? new Map<T, T>() : undefined;
+    if (projectQueryRecord) {
+      items = items.map((item) => {
+        const projected = projectQueryRecord(item);
+        if (projected !== item) originals?.set(projected, item);
+        return projected;
+      });
     }
 
     /*
@@ -102,10 +137,16 @@ export class InMemoryRepository<T extends SysBOEntity> {
       const compiled = query.listExceptions;
       items = items.filter(
         (item) =>
-          evaluateCompiledExpression(compiled, item, item, {
-            source: 'other',
-            purpose: 'apply list exception predicate',
-          }) !== true,
+          evaluateCompiledExpression(
+            compiled,
+            item,
+            item,
+            {
+              source: 'other',
+              purpose: 'apply list exception predicate',
+            },
+            { environment: recordEvalEnvironment },
+          ) !== true,
       );
     }
 
@@ -129,7 +170,7 @@ export class InMemoryRepository<T extends SysBOEntity> {
     /* Sort the authorized result before pagination. Creation order is the default;
      * every explicit sort uses id ASC to break ties consistently. */
     const field =
-      query.sort && this.metadata.fieldDefinition[query.sort] ? query.sort : 'createdAt';
+      query.sort && queryMetadata.fieldDefinition[query.sort] ? query.sort : 'createdAt';
     const compare = (left: unknown, right: unknown): number =>
       String(left ?? '').localeCompare(String(right ?? ''), undefined, {
         numeric: true,
@@ -160,11 +201,7 @@ export class InMemoryRepository<T extends SysBOEntity> {
     const start = (page - 1) * query.pageSize;
 
     return {
-      items: items.slice(
-        start,
-
-        start + query.pageSize,
-      ),
+      items: items.slice(start, start + query.pageSize).map((item) => originals?.get(item) ?? item),
 
       total,
 
@@ -189,17 +226,7 @@ export class InMemoryRepository<T extends SysBOEntity> {
    * Matching is currently case-insensitive and whitespace-normalized.
    */
   async findByUnique(field: string, value: unknown): Promise<T | null> {
-    const target = normalize(String(value ?? ''));
-
-    for (const record of this.records.values()) {
-      const current = (record as unknown as Record<string, unknown>)[field];
-
-      if (normalize(String(current ?? '')) === target) {
-        return record;
-      }
-    }
-
-    return null;
+    return findUniqueValue(this.records.values(), field, value);
   }
 
   /**
@@ -208,6 +235,7 @@ export class InMemoryRepository<T extends SysBOEntity> {
    * The caller does not supply:
    *
    * - id
+   * - platformId
    * - createdAt
    * - createdBy
    * - updatedAt
@@ -219,6 +247,9 @@ export class InMemoryRepository<T extends SysBOEntity> {
     input: SysBOCreateInput<T>,
     actor: AuditActor,
     prepare?: InMemoryRecordPreparer<T>,
+    // Only the owning Save transaction may defer a calculated unique value
+    // until its authoritative physical result is materialized and checked.
+    deferredUniqueFields: readonly string[] = [],
   ): Promise<T> {
     /*
      * Creation input is intentionally not a complete T yet.
@@ -246,7 +277,11 @@ export class InMemoryRepository<T extends SysBOEntity> {
     // is committed into the backing collection.
     const record = prepare ? await prepare(candidate) : candidate;
 
-    await this.ensureUnique(record as unknown as Record<string, unknown>);
+    this.ensureUnique(
+      record as unknown as Record<string, unknown>,
+      undefined,
+      deferredUniqueFields,
+    );
     this.records.set(record.id, record);
 
     return record;
@@ -260,6 +295,7 @@ export class InMemoryRepository<T extends SysBOEntity> {
     changes: SysBOUpdateInput<T>,
     actor: AuditActor,
     prepare?: InMemoryRecordPreparer<T>,
+    deferredUniqueFields: readonly string[] = [],
   ): Promise<T> {
     const existing = this.records.get(id);
 
@@ -278,9 +314,11 @@ export class InMemoryRepository<T extends SysBOEntity> {
     } as Record<string, unknown>;
 
     delete safeChanges.id;
+    delete safeChanges.platformId;
 
     delete safeChanges.createdAt;
     delete safeChanges.createdBy;
+    delete safeChanges.createdById;
 
     delete safeChanges.updatedAt;
     delete safeChanges.updatedBy;
@@ -297,6 +335,8 @@ export class InMemoryRepository<T extends SysBOEntity> {
        */
       id: existing.id,
 
+      platformId: existing.platformId,
+
       createdAt: existing.createdAt,
 
       createdBy: existing.createdBy,
@@ -306,11 +346,7 @@ export class InMemoryRepository<T extends SysBOEntity> {
 
     const prepared = prepare ? await prepare(candidate) : candidate;
 
-    await this.ensureUnique(
-      prepared as unknown as Record<string, unknown>,
-
-      id,
-    );
+    this.ensureUnique(prepared as unknown as Record<string, unknown>, id, deferredUniqueFields);
 
     this.records.set(id, prepared);
 
@@ -354,48 +390,56 @@ export class InMemoryRepository<T extends SysBOEntity> {
    * The uniqueness algorithm only needs named field values, so
    * Record<string, unknown> describes its real requirement accurately.
    */
-  private async ensureUnique(
+  private ensureUnique(
     candidate: Record<string, unknown>,
-
     excludeId?: string,
-  ): Promise<void> {
-    const fields = Object.values(this.metadata.fieldDefinition);
-
-    for (const field of fields) {
-      /*
-       * Generated values such as Id do not need business-level
-       * duplicate checking here.
-       */
-      if (!field.unique || field.generated) {
-        continue;
-      }
-
-      const value = candidate[field.key];
-
-      /*
-       * Empty optional values do not participate in uniqueness checks.
-       */
-      if (value === undefined || value === null || value === '') {
-        continue;
-      }
-
-      const duplicate = await this.findByUnique(field.key, value);
-
-      /*
-       * During update the current record may naturally contain the same
-       * unique value, so exclude its own Id.
-       */
-      if (duplicate && duplicate.id !== excludeId) {
-        throw new ConflictError(
-          'DUPLICATE_BO_VALUE',
-
-          `${this.metadata.label}.${field.key} '${String(value)}' already exists.`,
-
-          `${field.label} '${String(value)}' is already in use. Please enter another value.`,
-        );
-      }
+    deferredUniqueFields: readonly string[] = [],
+  ): void {
+    for (const field of Object.values(this.metadata.fieldDefinition)) {
+      if (deferredUniqueFields.includes(field.key)) continue;
+      assertUniqueFieldValue(
+        this.metadata.label,
+        field,
+        candidate[field.key],
+        this.records.values(),
+        excludeId,
+      );
     }
   }
+}
+
+/** Shared lookup semantics for base storage and effective extension constraints. */
+export function findUniqueValue<T>(
+  records: Iterable<T>,
+  field: string,
+  value: unknown,
+  excludeId?: string,
+): T | null {
+  const target = normalize(String(value ?? ''));
+  for (const record of records) {
+    const row = record as Readonly<Record<string, unknown>>;
+    if (excludeId !== undefined && row.id === excludeId) continue;
+    if (normalize(String(row[field] ?? '')) === target) return record;
+  }
+  return null;
+}
+
+/** Enforce the same business uniqueness rule on any physical/effective row set. */
+export function assertUniqueFieldValue(
+  entityLabel: string,
+  field: SysBOFieldMetadata,
+  value: unknown,
+  records: Iterable<unknown>,
+  excludeId?: string,
+): void {
+  if (!field.unique || field.generated || value === undefined || value === null || value === '')
+    return;
+  if (findUniqueValue(records, field.key, value, excludeId))
+    throw new ConflictError(
+      'DUPLICATE_BO_VALUE',
+      `${entityLabel}.${field.key} '${String(value)}' already exists.`,
+      `${field.label} '${String(value)}' is already in use. Please enter another value.`,
+    );
 }
 
 /**

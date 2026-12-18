@@ -1,9 +1,11 @@
 import {
-  evaluateExpressionAsync,
+  evaluateExpressionAsyncScoped as evaluateExpressionAsync,
+  recordEvalEnvironment,
+  projectCalculatedRecord,
   type EntityResolver,
   type SysBOEntity,
   type SysBOMetadata,
-} from '@manatos/shared';
+} from '@manatos/shared/modern';
 
 import { apiContextRuntime } from '../context/api-context-runtime.js';
 
@@ -20,8 +22,14 @@ function calculationFields<T extends SysBOEntity>(
  * Materialize metadata-declared persisted calculations with one invariant
  * evaluator path. When called inside an API request, every calculation owns a
  * nested CALCULATION CTX level beneath the current (normally STORAGE) level.
- * Bootstrap/background owners use the same evaluator with an attached local
- * semantic scope and no synthetic API request.
+ * Bootstrap/background owners use the same explicit record environment.
+ * A CTX CALCULATION level, when present, carries provenance only: it does not
+ * grant the formula access to unrelated request branches.
+ *
+ * SETTLED MANATOS DECISION: originating FULL CTX pathname controls reactive
+ * A->B->C->A propagation (A must never recalculate). Persisted record
+ * initialization is NOT a change-event cascade: calculate dependencies ONCE
+ * in the shared materializer, never with arbitrary convergence retries.
  */
 export async function materializePersistedCalculations<T extends SysBOEntity>(
   metadata: SysBOMetadata<T>,
@@ -33,55 +41,51 @@ export async function materializePersistedCalculations<T extends SysBOEntity>(
     .map(([key, field]) => [key, field.calculation!] as const);
   if (!calculations.length) return record;
 
-  const candidate = { ...(record as unknown as Record<string, unknown>) };
-  const maxPasses = Math.max(4, calculations.length * 4);
-
-  for (let pass = 0; pass < maxPasses; pass += 1) {
-    let changed = false;
-
-    for (const [key, calculation] of calculations) {
+  const catalogue = apiContextRuntime.hasSelectedRuntime()
+    ? apiContextRuntime.defaultEvaluationRoot()
+    : {};
+  const result = await projectCalculatedRecord(
+    record as unknown as Readonly<Record<string, unknown>>,
+    calculations.map(([key, calculation]) => ({
+      key,
+      calculation: { expression: calculation.expression },
+    })),
+    async (expression, { field, record: candidate }) => {
       const fields = calculationFields(metadata, candidate);
       const caller = {
         source: 'calculated-field' as const,
-        sourcePath: `fieldDefinition.${key}.calculation`,
-        targetPath: key,
+        sourcePath: `fieldDefinition.${field.key}.calculation`,
+        targetPath: field.key,
         purpose: 'materialize persisted calculated field before persistence',
       };
 
-      const evaluate = (root: unknown, scope: unknown) =>
+      const evaluate = () =>
         evaluateExpressionAsync(
-          calculation.expression,
+          expression,
           {
             owner: 'api-storage',
-            root,
-            scope,
+            root: { ...catalogue, fields },
+            scope: fields,
             capabilities: ['pure', 'clock', 'ctx', 'entityResolver'],
             entityResolver,
           },
           caller,
+          { environment: recordEvalEnvironment },
         );
 
-      const value = apiContextRuntime.currentPath()
+      // Expired HTTP continuations must not silently run calculations as background.
+      return apiContextRuntime.hasRequestExecutionScope()
         ? await apiContextRuntime.runLevel(
             {
-              name: `CALCULATION · ${metadata.key}.${key}`,
+              name: `CALCULATION · ${metadata.key}.${field.key}`,
               data: { current: candidate, fields },
-              resources: { entityKey: metadata.key, fieldKey: key },
+              resources: { entityKey: metadata.key, fieldKey: field.key },
             },
-            async (level) => evaluate(apiContextRuntime.tree(), level.data?.fields ?? fields),
+            async () => evaluate(),
           )
-        : await evaluate({ fields }, fields);
-
-      if (!Object.is(candidate[key], value)) {
-        candidate[key] = value;
-        changed = true;
-      }
-    }
-
-    if (!changed) return candidate as unknown as T;
-  }
-
-  throw new Error(
-    `Persisted calculated fields for ${metadata.key} did not settle within ${maxPasses} evaluation passes.`,
+        : await evaluate();
+    },
+    { strict: true },
   );
+  return result as unknown as T;
 }

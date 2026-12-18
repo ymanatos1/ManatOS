@@ -67,10 +67,22 @@ export function tokenizeExpression(source: string): readonly ExpressionToken[] {
           const escapedCandidate = source[index + 1];
           if (escapedCandidate === undefined) fail('Unterminated string escape', index);
           const escaped = escapedCandidate as string;
+          // CTX metadata paths use JSON.stringify/JSON.parse for quoted keys.
+          // Recognize their Unicode escapes here too (including individual
+          // surrogate code units) so one valid key has the same identity in
+          // expressions and CTX. Invalid/unknown escape sequences retain the
+          // legacy tokenizer's drop-backslash behavior for compatibility.
+          if (escaped === 'u' && /^[0-9a-fA-F]{4}$/.test(source.slice(index + 2, index + 6))) {
+            value += String.fromCharCode(parseInt(source.slice(index + 2, index + 6), 16));
+            index += 6;
+            continue;
+          }
           const map: Record<string, string> = {
             n: '\n',
             r: '\r',
             t: '\t',
+            b: '\b',
+            f: '\f',
             '\\': '\\',
             "'": "'",
             '"': '"',

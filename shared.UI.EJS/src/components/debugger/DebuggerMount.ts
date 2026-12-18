@@ -1,6 +1,10 @@
-import type { ApplicationState, CtxCliCommandInput } from '@manatos/shared-ui';
+import type { CtxCliCommandInput } from '@manatos/shared-ui';
 
-import { createDebugger, type DebuggerController } from './Debugger.js';
+import {
+  createDebugger,
+  type DebuggerController,
+  type EjsDebuggerApplicationState,
+} from './Debugger.js';
 
 export interface DebuggerMountController {
   readonly visible: boolean;
@@ -16,7 +20,7 @@ export interface DebuggerMountController {
 }
 
 export interface DebuggerMountOptions {
-  readonly state: ApplicationState;
+  readonly state: EjsDebuggerApplicationState;
   readonly expressionCapabilityDelegate?: CtxCliCommandInput['expressionCapabilityDelegate'];
   readonly visibilityChanged?: (visible: boolean) => void;
   /** Effective runtime authorisation, independent from the persisted visible choice. */

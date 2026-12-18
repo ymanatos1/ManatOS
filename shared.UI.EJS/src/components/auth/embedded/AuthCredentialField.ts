@@ -1,9 +1,9 @@
+import type { PopupPresentationRuntime } from '../../surfaces/PopupPresentationContracts.js';
 import { createNativeElement } from '../../native-template.js';
 import {
   multilingual,
   type UiPopupFieldDefinition,
   type UiPopupCredentialsDefinition,
-  type UiPopupRuntime,
 } from '@manatos/shared-ui';
 
 /**
@@ -21,7 +21,7 @@ export class AuthCredentialField {
    * its value in CTX. Password visibility remains synchronized by the input's
    * own 'manatos-language-change' listener installed in mount().
    */
-  refreshLanguage(element: HTMLElement, runtime: UiPopupRuntime): void {
+  refreshLanguage(element: HTMLElement, runtime: PopupPresentationRuntime): void {
     for (const label of element.querySelectorAll<HTMLElement>('[data-popup-label]')) {
       const field = runtime.definition.fields.find(
         (entry) => entry.id === label.dataset['popupLabel'],
@@ -43,7 +43,7 @@ export class AuthCredentialField {
     id: string,
     definition: UiPopupFieldDefinition,
     tabId: string,
-    popup: UiPopupRuntime,
+    popup: PopupPresentationRuntime,
     item: UiPopupCredentialsDefinition,
     inputs: Map<string, HTMLInputElement>,
     project: (id: string, input: HTMLInputElement) => void,
@@ -76,7 +76,10 @@ export class AuthCredentialField {
     if (id === 'identity') input.classList.add('identity-input');
     if (id === 'password' && item.mode === 'signin') input.classList.add('password-input');
     const previous = inputs.get(id);
-    if (previous) {
+    input.value = definition.initialValue ?? '';
+    input.readOnly = definition.readOnly === true;
+    input.disabled = definition.disabled === true;
+    if (previous && !definition.readOnly) {
       input.value = previous.value;
       if (definition.sensitive && previous.type === 'text') input.type = 'text';
     }
@@ -96,6 +99,7 @@ export class AuthCredentialField {
       const icon = toggle?.querySelector<HTMLElement>('i');
       if (!toggle || !icon)
         throw new Error('AuthCredentialPasswordVisibility template is incomplete.');
+      toggle.disabled = definition.disabled === true;
       visibilityField.insertBefore(input, toggle);
       const syncVisibility = (): void => {
         const shown = input.type === 'text';

@@ -1,4 +1,5 @@
-import { extname, resolve } from 'node:path';
+import { extname, resolve, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import express, { type Express } from 'express';
 
@@ -42,6 +43,11 @@ function looksLikeFileRequest(pathname: string): boolean {
   return extname(last) !== '';
 }
 
+const richTextAssets = resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  '../../../shared.UI/dist/browser/rich-text',
+);
+
 export function createNg1HostApp(config: Ng1HostConfig): Express {
   const app = express();
 
@@ -57,6 +63,8 @@ export function createNg1HostApp(config: Ng1HostConfig): Express {
   app.use('/_manatos/auth', authRouter);
   // All /bo entity pages require an authenticated host session, as in EJS0.
   app.use('/bo', authRouter.requireProtectedPage);
+  app.use('/account', authRouter.requireProtectedPage);
+  app.use('/_manatos/rich-text', express.static(richTextAssets));
   app.use('/configuration', authRouter.requireProtectedPage);
   app.use('/system-settings', authRouter.requireProtectedPage);
 

@@ -1,7 +1,7 @@
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { type SysBOPictureValue } from '@manatos/shared';
+import { type SysBOPictureValue } from '@manatos/shared/modern';
 import { operationContext } from '@manatos/shared/node';
 
 const extensions: Record<SysBOPictureValue['contentType'], string> = {

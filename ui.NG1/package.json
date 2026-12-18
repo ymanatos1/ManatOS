@@ -4,10 +4,12 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "vitest run",
-    "dev": "concurrently -k -n resources,angular \"tsx src/host/server.ts\" \"ng serve --port 3002 --proxy-config proxy.conf.json\"",
+    "test": "vitest run && npm run test:ctx2-ng1:node && npm run test:entry-layout-compiled",
+    "dev": "concurrently -k -n resources,angular \"tsx src/host/server.ts\" \"ng serve --host 0.0.0.0 --port 3002 --proxy-config proxy.conf.json\"",
     "build": "ng build && tsc -p tsconfig.host.json",
-    "start": "node dist-host/host/server.js"
+    "start": "node dist-host/host/server.js",
+    "test:entry-layout-compiled": "ng run ui.NG1:entry-layout-aot && node --test test/entry-layout-aot-browser.test.mjs",
+    "test:ctx2-ng1:node": "npm --prefix ../shared run build && npm --prefix ../shared.UI run build && tsc --strict --skipLibCheck --target ES2022 --module NodeNext --moduleResolution NodeNext --rootDir src --outDir dist-ctx2 src/app/ng-native-page-owner.ts && node --test test/ctx2-ng1-page-owner.contract.mjs test/ctx2-ng1-live-boundary.contract.mjs test/ctx2-ng1-auth-flow-wiring.contract.mjs"
   },
   "devDependencies": {
     "vitest": "^3.2.4",

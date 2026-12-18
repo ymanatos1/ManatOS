@@ -3,18 +3,15 @@
 <!-- PicturesField owns collection thumbnails, removal, order and Add action. -->
 <div class="manatos-pictures-field" data-entry-control role="group">
   <div data-pictures-items class="manatos-pictures-items"></div>
-  <button
-    type="button"
-    data-picture-choose
-    class="manatos-pictures-add"
-    title="Add pictures"
-    aria-label="Add pictures"
-  >
+  <button type="button" data-picture-choose class="manatos-pictures-add">
     <i class="bi bi-plus-lg" aria-hidden="true"></i>
     <span class="manatos-picture-launch-feedback" data-picture-loading hidden role="status"
       ><span class="spinner-border spinner-border-sm" aria-hidden="true"></span
     ></span>
   </button>
+  <small class="manatos-pictures-help">
+    <span data-pictures-count></span> <span data-pictures-help></span>
+  </small>
   <span data-picture-error role="alert" hidden></span>
   <input
     type="file"

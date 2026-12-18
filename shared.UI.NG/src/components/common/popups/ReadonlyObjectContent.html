@@ -1,0 +1,14 @@
+<!-- Readonly object owns only its value presentation; PopupBase owns CTX and actions. -->
+<div class="manatos-readonly-object" data-popup-layout-id="readonly-object-body">
+  @for (row of rows(); track row.field) {
+  <div class="manatos-readonly-object-label">{{row.label}}:</div>
+  <div class="manatos-readonly-object-value">
+    @if (row.tone) {
+    <span [class]="'manatos-field-badge manatos-field-badge--' + row.tone">
+      @if (row.icon) { <i [class]="'bi bi-' + row.icon" aria-hidden="true"></i> } {{row.text}}
+    </span>
+    } @else { @if (row.icon) { <i [class]="'bi bi-' + row.icon" aria-hidden="true"></i> }
+    {{row.text}} }
+  </div>
+  }
+</div>

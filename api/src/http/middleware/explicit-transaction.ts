@@ -1,6 +1,6 @@
 import type { RequestHandler } from 'express';
 
-import { AuthenticationError } from '@manatos/shared';
+import { AuthenticationError } from '@manatos/shared/modern';
 
 import {
   logTransactionOperationCompleted,

@@ -1,0 +1,154 @@
+/* Canonical UIS status presentation for List Cells and read-only Entry values.
+   The Field/metadata owns meaning and tone; native consumers own their markup. */
+.manatos-field-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  min-height: 22px;
+  padding: 2px 8px;
+  border: 1px solid #d2dce7;
+  border-radius: 999px;
+  background: #f6f8fa;
+  color: #596879;
+  font-size: calc(11px * var(--manatos-font-scale, 1));
+  font-weight: 600;
+  line-height: 1.35;
+  vertical-align: middle;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.manatos-field-badge > .bi {
+  flex: none;
+  color: inherit;
+  font-size: 1.05em;
+}
+.manatos-field-badge--success {
+  background: #ecfaf1;
+  border-color: #bae5ca;
+  color: #18864b;
+}
+.manatos-field-badge--secondary {
+  background: #f6f8fa;
+  border-color: #d2dce7;
+  color: #596879;
+}
+.manatos-field-badge--warning {
+  background: #fff8e9;
+  border-color: #f5e0af;
+  color: #876016;
+}
+.manatos-field-badge--danger {
+  background: #fff1f1;
+  border-color: #f0c5c5;
+  color: #af3c3c;
+}
+.manatos-field-badge--info {
+  background: #eef8ff;
+  border-color: #bcdff4;
+  color: #176c92;
+}
+.manatos-field-badge--primary {
+  background: #eef3ff;
+  border-color: #cad7f5;
+  color: #3158ad;
+}
+/* Non-status Field badges retain their original distinct treatments. */
+.manatos-field-badge--email {
+  border-radius: 5px;
+  text-decoration: none;
+  background: #eef5ff;
+  color: #265c9a;
+}
+.manatos-field-badge--version {
+  border-radius: 5px;
+  background: #f6f6fa;
+}
+
+/* Shared, read-only anchored rich tooltip. It is not a Popup or a Menu. */
+.manatos-rich-tooltip {
+  position: fixed;
+  z-index: 6000;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(440px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 10px 12px;
+  color: #273444;
+  background: #fff;
+  border: 1px solid #d2dce7;
+  border-radius: 7px;
+  box-shadow: 0 4px 16px #22324926;
+  font-size: calc(12px * var(--manatos-font-scale, 1));
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.manatos-rich-tooltip-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+.manatos-rich-tooltip-section {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid #e3e8ee;
+}
+.manatos-rich-tooltip p,
+.manatos-rich-tooltip ul {
+  margin: 4px 0 0;
+}
+.manatos-rich-tooltip ul {
+  padding-inline-start: 18px;
+}
+.manatos-rich-tooltip-note {
+  color: #596879;
+  font-size: 0.92em;
+  font-style: italic;
+}
+
+/* Generic alternative presentation selector, placed in the owning panel header. */
+.manatos-multi-view-expandable {
+  display: block;
+  min-width: 0;
+}
+.manatos-entry-related-tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+.manatos-entry-related-header:has(> .manatos-multi-view-selector:not([hidden])) {
+  flex-wrap: wrap;
+}
+.manatos-multi-view-selector {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin-inline-start: auto;
+  min-width: 0;
+  font-size: 0.875em;
+}
+.manatos-entry-related-header > .manatos-multi-view-selector {
+  flex: 1 1 auto;
+  justify-content: center;
+  margin-inline-start: 0;
+}
+.manatos-multi-view-selector[hidden] {
+  display: none;
+}
+.manatos-multi-view-selector > label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+.manatos-multi-view-selector > label > input {
+  margin: 0;
+}

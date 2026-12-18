@@ -1,6 +1,6 @@
 import { Router } from 'express';
 
-import { SysBOUserRole, ValidationAppError } from '@manatos/shared';
+import { SysBOUserRole, ValidationAppError } from '@manatos/shared/modern';
 
 import { requireAdmin, requireAuthenticated, requireRole } from '../../auth/auth-middleware.js';
 import { authenticatedAuditActor } from '../../audit/audit-service.js';

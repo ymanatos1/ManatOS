@@ -1,3 +1,4 @@
+import { resolveMetadataText } from '@manatos/shared/modern';
 import {
   AfterViewInit,
   Component,
@@ -23,6 +24,11 @@ type Rect = { x: number; y: number; width: number; height: number };
   templateUrl: './PictureEditor.html',
 })
 export class PictureEditor implements AfterViewInit, OnDestroy {
+  /** Resolve native presentation text without changing UIS state. */
+  protected uiText(key: string, language: 'EN' | 'EL'): string {
+    return resolveMetadataText(`@UIS.${key}`, language);
+  }
+
   readonly file = input.required<File>();
   readonly policy = input.required<PictureEditorPolicy>();
   readonly language = input<'EN' | 'EL'>('EN');
@@ -72,13 +78,7 @@ export class PictureEditor implements AfterViewInit, OnDestroy {
     this.image = null;
   }
   protected toolLabel(tool: Tool): string {
-    return this.language() === 'EL'
-      ? tool === 'move'
-        ? 'Μετακίνηση'
-        : 'Περιοχή περικοπής'
-      : tool === 'move'
-        ? 'Move'
-        : 'Crop area';
+    return this.uiText(tool === 'move' ? 'PictureMove' : 'PictureCropArea', this.language());
   }
   protected chooseTool(next: Tool): void {
     this.tool.set(next);
@@ -139,11 +139,7 @@ export class PictureEditor implements AfterViewInit, OnDestroy {
       this.paint();
     } catch {
       if (generation === this.generation)
-        this.error.set(
-          this.language() === 'EL'
-            ? 'Η φωτογραφία δεν μπορεί να ανοιχτεί.'
-            : 'Unable to open picture.',
-        );
+        this.error.set(resolveMetadataText('@UIS.PictureUnableOpenPicture', this.language()));
     }
   }
   /** Keep the decoded image covering the entire preview during move and zoom. */

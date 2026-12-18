@@ -63,7 +63,8 @@ export * from './components/documentation/DocumentationPopupManager.js';
 
 export * from './components/surfaces/EjsUiSurfaceManager.js';
 
-export * from './components/list/ListPageHost.js';
+export * from './components/list/ListPresentationHost.js';
+export * from './components/list/Ctx2ListPageHost.js';
 export * from './components/list/List.js';
 export * from './components/list/header/ListHeader.js';
 export * from './components/list/header/ListFilter.js';
@@ -73,6 +74,7 @@ export * from './components/list/header/ListAdd.js';
 export * from './components/list/columns/ListColumnsRow.js';
 export * from './components/list/columns/ListColumnHeader.js';
 export * from './components/list/ListRow.js';
+export * from './components/list/MultiViewExpandableList.js';
 export * from './components/list/ListCell.js';
 export * from './components/list/pagination/ListPagination.js';
 export * from './components/entry/EntryPageHost.js';
@@ -82,3 +84,5 @@ export * from './components/common/change-report/ChangeReportPopup.js';
 
 export * from './components/administration/ConfigurationPageHost.js';
 export * from './components/administration/StoragePageHost.js';
+
+export { EjsTransientMenus } from './runtime/transient-menu.js';

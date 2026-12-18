@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { ContextTreeRuntime, type ManatOSRuntimeRootContext } from '@manatos/shared';
 import { UiPopupRuntime } from '../../src/popups/popup-runtime.js';
+import {
+  observePopupExpressionErrors,
+  type UiPopupExpressionWarning,
+} from '../../src/popups/legacy-popup-reactivity.js';
 import type { UiPopupDefinition } from '../../src/popups/popup-definition.js';
 
 const tree = () =>
@@ -269,5 +273,40 @@ describe('shared popup-wide action ownership', () => {
       expect((tab as unknown as Record<string, unknown>)['actions']).toBeDefined();
     }
     popup.dispose();
+  });
+});
+
+describe('Unresolved popup expression diagnostics', () => {
+  it('fails closed, exposes component/variable/expression and does not observe unrelated CTX', () => {
+    const context = tree();
+    const invalid: UiPopupDefinition = {
+      ...definition,
+      id: 'test.invalid-popup',
+      rules: [{ id: 'bad', expression: 'undeclaredValue === true' }],
+    };
+    const popup = new UiPopupRuntime(context, invalid);
+    const warnings: UiPopupExpressionWarning[] = [];
+    const stopWarnings = observePopupExpressionErrors(context, popup.levelPath, (warning) => {
+      warnings.push(warning);
+    });
+    try {
+      expect(warnings.length).toBe(1);
+      expect(warnings[0]?.owner).toBe('test.invalid-popup');
+      expect(warnings[0]?.key).toBe('rule.bad');
+      expect(warnings[0]?.message).toContain('undeclaredValue');
+      expect(popup.level.state.rules.bad).toBe(false);
+      const message = popup.level.state.expressionErrors['rule.bad'];
+      expect(message).toContain('undeclaredValue');
+      expect(message).toContain('undeclaredValue === true');
+      expect(message).toContain('rule.bad');
+      const revision = context.revision;
+      context.set('ctx.ui.level.state.busy', true);
+      expect(context.revision).toBe(revision + 1);
+      expect(popup.level.state.rules.bad).toBe(false);
+      expect(warnings.length).toBe(1); // No unrelated-mutation re-warning.
+    } finally {
+      stopWarnings();
+      popup.dispose();
+    }
   });
 });

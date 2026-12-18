@@ -1,4 +1,4 @@
-import { MANATOS_COMPANY, resolvePlatform } from '@manatos/shared';
+import { MANATOS_COMPANY, resolvePlatform } from '@manatos/shared/modern';
 
 import type { CtxSearchMode, CtxSearchSyntax } from '../debugger/ctx-inspection.js';
 

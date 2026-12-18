@@ -9,12 +9,11 @@
     class="manatos-list-btn"
     data-list-refresh
     [disabled]="context.level()?.state?.list?.loading"
-    [attr.title]="context.language() === 'EL' ? 'Ανανέωση' : 'Refresh'"
-    [attr.aria-label]="context.language() === 'EL' ? 'Ανανέωση λίστας' : 'Refresh list'"
+    [attr.title]="uiText('ListRefresh', context.language())"
+    [attr.aria-label]="uiText('ListRefreshList', context.language())"
     (click)="refresh()"
   >
     <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>
-    {{ context.language() === 'EL' ? 'Ανανέωση' : 'Refresh' }}
   </button>
   <button
     type="button"
@@ -24,8 +23,7 @@
     [attr.aria-expanded]="context.level()?.state?.list?.filtersVisible ?? false"
     (click)="toggle()"
   >
-    <i class="bi bi-funnel" aria-hidden="true"></i> {{ context.language() === 'EL' ? 'Φίλτρα' :
-    'Filters' }}
+    <i class="bi bi-funnel" aria-hidden="true"></i> {{ uiText('ListFilters', context.language()) }}
   </button>
   @if (context.level()?.state?.list?.filtersVisible) {
   <div #filterPanel class="manatos-list-filters" data-list-filter-panel>

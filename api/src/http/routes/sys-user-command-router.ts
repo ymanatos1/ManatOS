@@ -1,12 +1,13 @@
 import { Router } from 'express';
 
-import { AppError, NotFoundError, type SysBOUser } from '@manatos/shared';
+import { AppError, NotFoundError } from '@manatos/shared/modern';
 import { operationContext } from '@manatos/shared/node';
 
 import { authenticatedAuditActor } from '../../audit/audit-service.js';
 import { requireAdmin } from '../../auth/auth-middleware.js';
 import { config } from '../../config.js';
 import type { SysBOUserService } from '../../services/sysbo/user-service.js';
+import { publicUser } from '../../services/sysbo/public-record.js';
 
 import { sendCommand } from '../response.js';
 
@@ -95,16 +96,4 @@ export function createSysBOUserCommandRouter(users: SysBOUserService): Router {
   );
 
   return router;
-}
-
-/**
- * API-safe SysBOUser representation.
- */
-function publicUser(user: SysBOUser) {
-  const { passwordHash, ...safe } = user;
-
-  return {
-    ...safe,
-    hasPassword: Boolean(passwordHash),
-  };
 }

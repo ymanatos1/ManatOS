@@ -279,8 +279,8 @@ export function buildMetadataDebuggingModel(
      * fields. Read-only authoritative calculations and editable assisted
      * calculations therefore share one debugging path. Keep
      * these visible as FIELD CALCULATIONS so DEBUG reflects the same canonical
-     * metadata that drives the metadata-form/evaluator runtime, without knowing any specific component or
-     * entity such as License/date-duration-range.
+     * metadata that drives the metadata-form/evaluator runtime, without
+     * knowledge of specific entities or components.
      */
     for (const [fieldKey, fieldMetadata] of Object.entries(metadata.fieldDefinition ?? {})) {
       const calculationExpression = expressionOf(fieldMetadata.calculation);

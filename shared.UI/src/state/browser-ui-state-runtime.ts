@@ -1,3 +1,4 @@
+import { uiBrowserUuid } from '../browser/browser-uuid.js';
 import { UI_PREFERENCES_STORAGE_KEY } from '../preferences/ui-preferences.js';
 import { UI_CLI_HISTORY_STORAGE_KEY } from './ui-cli-history.js';
 import { UiStatePersistence, type UiStateStorage } from './ui-state-persistence.js';
@@ -8,7 +9,7 @@ const UI_TAB_COORDINATION_CHANNEL = 'manatos.ui.tab-coordination.v1';
 export function createBrowserUiStateRuntime(): UiStateRuntime {
   const localStorage = browserStorage('localStorage');
   const sessionStorage = browserStorage('sessionStorage');
-  const persistence = new UiStatePersistence(localStorage, sessionStorage, createBrowserTabId);
+  const persistence = new UiStatePersistence(localStorage, sessionStorage, uiBrowserUuid);
   const runtime = new UiStateRuntime(persistence);
 
   installBrowserPreferenceSync(runtime, localStorage);
@@ -37,7 +38,7 @@ function installBrowserTabCollisionDetection(runtime: UiStateRuntime): void {
   } catch {
     return;
   }
-  const probeId = createBrowserTabId();
+  const probeId = uiBrowserUuid();
   let collisionResolved = false;
 
   channel.addEventListener('message', (event: MessageEvent<unknown>) => {
@@ -70,18 +71,6 @@ function installBrowserTabCollisionDetection(runtime: UiStateRuntime): void {
 
   channel.postMessage({ type: 'probe', tabId: runtime.tabId, probeId });
   runtime.addDisposer(() => channel.close());
-}
-
-function createBrowserTabId(): string {
-  try {
-    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-      return crypto.randomUUID();
-    }
-  } catch {
-    // Fall through to the timestamp/random fallback.
-  }
-
-  return `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 }
 
 function browserStorage(name: 'localStorage' | 'sessionStorage'): UiStateStorage {

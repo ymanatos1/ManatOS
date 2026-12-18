@@ -1,5 +1,9 @@
 <!-- ExternalProviders template: the ordered available external sign-in methods and their individual provider children. -->
-<div class="auth-provider-list" [attr.data-popup-layout-id]="tabId() + '-provider-list'">
+<div
+  #providerList
+  class="auth-provider-list"
+  [attr.data-popup-layout-id]="tabId() + '-provider-list'"
+>
   @if (status().status === 'loading' || status().status === 'idle') {
   <p class="auth-provider-placeholder" [attr.data-popup-layout-id]="tabId() + '-provider-loading'">
     {{ multilingual().resolve('@CM.ExternalProvidersLoading') }}
@@ -19,7 +23,7 @@
     [class.is-unavailable]="!presentation(provider).available"
     [attr.data-popup-layout-id]="tabId() + '-provider-' + provider.provider"
     [title]="presentation(provider).title"
-    [disabled]="!presentation(provider).available"
+    [disabled]="!presentation(provider).available || (enabledProvider() !== null && enabledProvider() !== provider.provider)"
     (click)="providerRequested.emit(provider.provider)"
   >
     <i [class]="'bi ' + provider.icon + ' auth-provider-icon'" aria-hidden="true"></i>

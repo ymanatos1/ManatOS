@@ -16,11 +16,12 @@ import {
   viewChildren,
 } from '@angular/core';
 
-import { appendContextPathMember, type MetadataLanguage } from '@manatos/shared';
-import type { ContextTreeRuntime, ManatOSRuntimeRootContext } from '@manatos/shared';
+import type { MetadataLanguage, ManatOSRuntimeRootContext } from '@manatos/shared/modern';
 
 import {
-  UiPopupRuntime,
+  Ctx2UiPopupRuntime,
+  type Ctx2UiRoot,
+  type Ctx2UiSurfaceRuntime,
   popupViews,
   type UiLanguageDefinition,
   type UiPageTemplateContext,
@@ -34,6 +35,11 @@ import {
 } from '@manatos/shared-ui';
 
 import { PopupContext } from '../../surfaces/PopupContext';
+import {
+  nativePopupPresentationValue,
+  disposeRetiredNgNativeSemanticPopup,
+  type NgNativeSemanticPopupOwner,
+} from '../../../runtime/surfaces/ng-native-semantic-popup-owner';
 
 import { PopupBodyOutlet } from './PopupBodyOutlet';
 
@@ -43,8 +49,8 @@ import { PopupBodyOutlet } from './PopupBodyOutlet';
  * Subclasses provide only their shared.UI popup definition.
  * The common Popup.html renders all definitions.
  *
- * One opening creates exactly one UiPopupRuntime and one
- * PopupContext. All components receive that same handle.
+ * One opening creates exactly one Ctx2UiPopupRuntime and one PopupContext.
+ * All components share that physical owner.
  *
  * CTX ownership, rule evaluation, action authorization and
  * tab transitions remain in shared.UI.
@@ -63,7 +69,13 @@ export abstract class PopupBase implements OnDestroy {
 
   protected abstract definition: UiPopupDefinition;
 
-  readonly contextTree = input.required<ContextTreeRuntime<ManatOSRuntimeRootContext>>();
+  readonly nativeRoot = input<Ctx2UiRoot | null>(null);
+  readonly nativeParent = input<Ctx2UiSurfaceRuntime | null>(null);
+  /** The manager exclusively registers the actual child and its session lease. */
+  readonly nativeOwnerBinder = input<
+    ((runtime: Ctx2UiPopupRuntime, onRetired: () => void) => NgNativeSemanticPopupOwner) | null
+  >(null);
+  readonly nativeCloseChildren = input<((surface: Ctx2UiSurfaceRuntime) => void) | null>(null);
 
   /** Owning UI surface; null means the current deepest surface. */
   readonly parentLevelPath = input<string | null>(null);
@@ -143,7 +155,11 @@ export abstract class PopupBase implements OnDestroy {
 
   /** Static-template context projected from the existing CTX root. */
   protected readonly staticContentContext = computed<UiPageTemplateContext>(() => {
-    const company = this.contextTree().root().company;
+    const native = this.nativeRoot();
+    if (!native) throw new Error('Native Popup presentation has no CTX2 root');
+    const company = nativePopupPresentationValue(
+      native.context.getNode('ctx.company')!,
+    ) as ManatOSRuntimeRootContext['company'];
     const language = this.currentLanguage()?.id ?? 'en';
 
     return {
@@ -172,6 +188,7 @@ export abstract class PopupBase implements OnDestroy {
   private unsubscribeAction: (() => void) | null = null;
 
   private openSequence = 0;
+  private nativeOwner: NgNativeSemanticPopupOwner | null = null;
 
   open(
     invocation: UiSurfaceOpenOptions = {},
@@ -181,50 +198,68 @@ export abstract class PopupBase implements OnDestroy {
     if (existing) return existing;
     this.fontScalePercent.set(this.initialFontScalePercent());
 
-    // Build the CTX owner before acquiring browser modal resources.
-    //
-    // A failed construction must leave focus and body scroll untouched.
-    const runtime = new UiPopupRuntime(
-      this.contextTree(),
-      this.definition,
-      this.parentLevelPath(),
-      invocation,
-    );
+    // The registered physical CTX2 parent is the sole Popup authority.
+    const root = this.nativeRoot();
+    const parent = this.nativeParent();
+    const binder = this.nativeOwnerBinder();
+    if (!root || !parent || !binder)
+      throw new Error('Native Popup requires a registered physical CTX2 owner');
+    const generation = root.sessionGeneration;
+    const runtime = new Ctx2UiPopupRuntime(root, this.definition, { parent, invocation });
     let lease: UiModalLease | null = null;
     let unsubscribe: (() => void) | null = null;
     let unsubscribeSurfaceEvent: (() => void) | null = null;
+    let owner: NgNativeSemanticPopupOwner | null = null;
+    let popup: PopupContext | null = null;
     try {
+      owner = binder(runtime, () => {
+        // The binder fires ONLY in a post-notification microtask, not inside
+        // CTX2's pre-detach `deleting` callback. The physical ID guard is
+        // deliberately independent of authorization generation: a successful
+        // sign-in changes that generation before FlowRunner closes its popup.
+        const closeChildren = this.nativeCloseChildren();
+        try {
+          if (closeChildren)
+            disposeRetiredNgNativeSemanticPopup(root, parent, runtime, closeChildren);
+        } finally {
+          if (popup) this.retireNativeOwner(popup);
+        }
+      });
       lease = uiModalHost.acquire(
         document,
         () => this.dialog()?.nativeElement ?? null,
         () => this.debuggerForeground(),
       );
-      const popup = new PopupContext(runtime);
+      // Capture the fully constructed instance for callbacks; the outer nullable
+      // reference is only for lifecycle rollback and retirement.
+      const activePopup = new PopupContext(runtime, () => owner?.isCurrent() === true);
+      popup = activePopup;
 
-      unsubscribeSurfaceEvent = onSurfaceEvent ? popup.onSurfaceEvent(onSurfaceEvent) : null;
+      unsubscribeSurfaceEvent = onSurfaceEvent ? activePopup.onSurfaceEvent(onSurfaceEvent) : null;
       this.unsubscribeSurfaceEvent = unsubscribeSurfaceEvent;
 
       // Concrete popups interpret feature actions; this host only implements
       // the standard dismissal policy and shared lifecycle.
-      unsubscribe = popup.onAction((request) => {
+      unsubscribe = activePopup.onAction((request) => {
         if (request.actionId === 'cancel') {
           this.close(false, 'button', request.actionId);
           return;
         }
-        const action = (this.definition.actions ?? popup.activeTab().actions).find(
+        const action = (this.definition.actions ?? activePopup.activeTab().actions).find(
           (item) => item.id === request.actionId,
         );
         const mapped =
-          popup.level().control.flow?.events[request.actionId] ??
-          popup.level().control.invocation.events[request.actionId];
+          activePopup.level().control.flow?.events[request.actionId] ??
+          activePopup.level().control.invocation.events[request.actionId];
         if (action?.dismissIfUnmapped && !mapped) {
           this.close(false, 'button', request.actionId);
           return;
         }
-        this.onPopupAction(popup, request.actionId);
+        this.onPopupAction(activePopup, request.actionId);
       });
 
       this.modalLease = lease;
+      this.nativeOwner = owner;
       this.unsubscribeAction = unsubscribe;
       this.popupContext.set(popup);
 
@@ -244,6 +279,7 @@ export abstract class PopupBase implements OnDestroy {
         this.popupContext.set(null);
         this.unsubscribeAction = null;
         this.modalLease = null;
+        this.nativeOwner = null;
       }
       try {
         unsubscribe?.();
@@ -251,7 +287,16 @@ export abstract class PopupBase implements OnDestroy {
         /* Preserve the original opening failure. */
       }
       try {
-        runtime.dispose();
+        // Never delete a stale physical owner after an authorization change,
+        // even if an opening callback reentered CTX2 before throwing.
+        const mayDispose =
+          root.isReady &&
+          root.sessionGeneration === generation &&
+          root.context.getNode(runtime.levelPath) === runtime.surface.level &&
+          parent.level.getChild('level') === runtime.surface.level;
+        owner?.stop();
+        if (popup) popup.retire();
+        if (mayDispose) runtime.dispose();
       } catch {
         /* Preserve the original opening failure. */
       }
@@ -273,6 +318,7 @@ export abstract class PopupBase implements OnDestroy {
 
   /** Read native credential controls only at the Flow's submission boundary. */
   readSignInCredentials(): { identity: string; password: string } | null {
+    if (!this.popupContext()?.isCurrent) return null;
     return (
       this.contentHosts()
         .find((host) => host.tab().id === 'signin')
@@ -287,6 +333,7 @@ export abstract class PopupBase implements OnDestroy {
     password: string;
     confirmation: string;
   } | null {
+    if (!this.popupContext()?.isCurrent) return null;
     return (
       this.contentHosts()
         .find((host) => host.tab().id === 'email')
@@ -296,6 +343,7 @@ export abstract class PopupBase implements OnDestroy {
   }
 
   readResetPasswordCredentials(): { password: string; confirmation: string } | null {
+    if (!this.popupContext()?.isCurrent) return null;
     return (
       this.contentHosts()
         .find((host) => host.tab().id === 'reset')
@@ -309,6 +357,7 @@ export abstract class PopupBase implements OnDestroy {
     password: string;
     confirmation: string;
   } | null {
+    if (!this.popupContext()?.isCurrent) return null;
     return (
       this.contentHosts()
         .find((host) => host.tab().id === 'change')
@@ -340,7 +389,55 @@ export abstract class PopupBase implements OnDestroy {
   }
 
   protected isCurrentOpening(popup: PopupContext, opening: number): boolean {
-    return this.openSequence === opening && this.popupContext() === popup;
+    return this.openSequence === opening && this.popupContext() === popup && popup.isCurrent;
+  }
+
+  /** Retire Angular resources after the physical owner or session is gone.
+   * In particular, NEVER write to CTX from a `deleting` notification. */
+  private retireNativeOwner(popup: PopupContext): void {
+    if (this.popupContext() !== popup) return;
+    ++this.openSequence;
+    const owner = this.nativeOwner;
+    const unsubscribe = this.unsubscribeAction;
+    const unsubscribeSurfaceEvent = this.unsubscribeSurfaceEvent;
+    const lease = this.modalLease;
+    this.popupContext.set(null);
+    this.nativeOwner = null;
+    this.unsubscribeAction = null;
+    this.unsubscribeSurfaceEvent = null;
+    this.modalLease = null;
+    for (const content of this.contentHosts()) {
+      try {
+        content.resetCredentials();
+      } catch {
+        /* Continue retirement. */
+      }
+    }
+    try {
+      owner?.stop();
+    } catch {
+      /* Continue retirement. */
+    }
+    try {
+      unsubscribe?.();
+    } catch {
+      /* Continue retirement. */
+    }
+    try {
+      popup.retire();
+    } catch {
+      /* Continue retirement. */
+    }
+    try {
+      unsubscribeSurfaceEvent?.();
+    } catch {
+      /* Continue retirement. */
+    }
+    try {
+      lease?.release();
+    } finally {
+      this.closed.emit();
+    }
   }
 
   close(
@@ -350,13 +447,18 @@ export abstract class PopupBase implements OnDestroy {
   ): void {
     const popup = this.popupContext();
     if (!popup) return;
+    if (!popup.isCurrent) {
+      this.retireNativeOwner(popup);
+      return;
+    }
     if (popup.busy() && !force) return;
 
-    // Preserve the parent until its child surface has closed.
-    const childPath = appendContextPathMember(popup.levelPath, 'level');
-    if (this.contextTree().get(childPath) !== undefined) {
-      throw new Error(`Close the child surface before closing ${popup.levelPath}.`);
-    }
+    // Retire only the exact registered physical descendants; never path-scan.
+    const native = popup.nativeRuntime;
+    if (!native) throw new Error('Native Popup has no physical owner');
+    this.nativeCloseChildren()?.(native.surface);
+    if (native.surface.hasChild())
+      throw new Error(`Close the physical child before closing ${popup.levelPath}.`);
 
     popup.setClosingResult(reason, actionId);
 
@@ -378,12 +480,15 @@ export abstract class PopupBase implements OnDestroy {
     const unsubscribe = this.unsubscribeAction;
     const unsubscribeSurfaceEvent = this.unsubscribeSurfaceEvent;
     const lease = this.modalLease;
+    const nativeOwner = this.nativeOwner;
     this.unsubscribeAction = null;
     this.unsubscribeSurfaceEvent = null;
     this.modalLease = null;
+    this.nativeOwner = null;
     cleanup(() => unsubscribe?.());
     // Release the exact closing lease, even if closed.emit() synchronously reopens.
     cleanup(() => popup.dispose());
+    cleanup(() => nativeOwner?.stop());
     cleanup(() => unsubscribeSurfaceEvent?.());
     cleanup(() => lease?.release());
     cleanup(() => this.closed.emit());
@@ -413,13 +518,15 @@ export abstract class PopupBase implements OnDestroy {
   }
 
   protected requestFlowDebugger(path: string): void {
-    if (!this.debuggerAllowed() || this.contextTree().get(path) === undefined) return;
+    if (!this.debuggerAllowed()) return;
+    const root = this.nativeRoot();
+    if (!root || !this.popupContext()?.isCurrent || !root.context.getNode(path)) return;
     this.flowDebuggerRequested.emit(path);
   }
 
   protected requestDebugger(): void {
     const popup = this.popupContext();
-    if (!popup || !this.debuggerAllowed()) return;
+    if (!popup?.isCurrent || !this.debuggerAllowed()) return;
 
     this.debuggerRequested.emit(popup.levelPath);
   }
@@ -443,7 +550,7 @@ export abstract class PopupBase implements OnDestroy {
   /** External-provider intent is published before the existing NG1 handler. */
   protected requestExternalProvider(provider: string): void {
     const popup = this.popupContext();
-    if (!popup || popup.busy()) return;
+    if (!popup?.isCurrent || popup.busy()) return;
     popup.requestSurfaceAction('externalProvider', provider);
     if (!popup.level().control.flow?.events.externalProvider) {
       this.externalProviderRequested.emit(provider);
@@ -492,7 +599,7 @@ export abstract class PopupBase implements OnDestroy {
     afterNextRender(
       () => {
         const popup = this.popupContext();
-        if (!popup) return;
+        if (!popup?.isCurrent) return;
 
         const content = this.contentHosts().find((item) => item.tab().id === popup.activeTab().id);
 
@@ -513,7 +620,7 @@ export abstract class PopupBase implements OnDestroy {
 
   @HostListener('document:keydown', ['$event'])
   protected onDocumentKeydown(event: KeyboardEvent): void {
-    if (!this.popupContext() || !this.modalLease?.isTopmost()) return;
+    if (!this.popupContext()?.isCurrent || !this.modalLease?.isTopmost()) return;
 
     if (event.key === 'Escape') {
       if (this.popupContext()?.busy()) return;

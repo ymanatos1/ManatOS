@@ -57,6 +57,12 @@ export interface TransactionsSupportOptions {
   onFinalized?: (result: TransactionFinalizationResult) => void | Promise<void>;
   /** Maintenance callback for an automatically expired transaction. */
   onExpired?: (result: TransactionFinalizationResult) => void | Promise<void>;
+  /** Run expiry compensation under the adapter's normal mutation coordination. */
+  coordinateExpiry?: (
+    transactionId: string,
+    ownerId: string,
+    operation: () => Promise<void>,
+  ) => Promise<void>;
 }
 
 const DEFAULT_ACTIVE_TIMEOUT_MS = 15 * 60 * 1000;
@@ -76,12 +82,14 @@ export class TransactionsSupport {
   private readonly terminalRetentionMs: number;
   private readonly onFinalized?: TransactionsSupportOptions['onFinalized'];
   private readonly onExpired?: TransactionsSupportOptions['onExpired'];
+  private readonly coordinateExpiry?: TransactionsSupportOptions['coordinateExpiry'];
 
   constructor(options: TransactionsSupportOptions = {}) {
     this.activeTimeoutMs = options.activeTimeoutMs ?? DEFAULT_ACTIVE_TIMEOUT_MS;
     this.terminalRetentionMs = options.terminalRetentionMs ?? DEFAULT_TERMINAL_RETENTION_MS;
     this.onFinalized = options.onFinalized;
     this.onExpired = options.onExpired;
+    this.coordinateExpiry = options.coordinateExpiry;
   }
 
   begin(ownerId: string): string {
@@ -224,28 +232,50 @@ export class TransactionsSupport {
   ): Promise<TransactionFinalizationResult> {
     const failures: TransactionActionFailure[] = [];
     try {
-      const actions =
-        phase === 'commit' ? context.commitActions : [...context.rollbackActions].reverse();
-      for (const action of actions) await this.executeAction(context, phase, action, failures);
-      const result: TransactionFinalizationResult = {
-        transactionId: context.id,
-        phase,
-        trigger,
-        failures,
-        history: [...context.history],
-      };
-      this.rememberTerminal(context, result);
       try {
-        await this.onFinalized?.(result);
-      } catch {
-        // Diagnostics are best-effort and must never affect transaction outcome.
+        const actions =
+          phase === 'commit' ? context.commitActions : [...context.rollbackActions].reverse();
+        for (const action of actions) await this.executeAction(context, phase, action, failures);
+      } catch (error) {
+        // Unexpected internal finalization failures must also produce a terminal
+        // result and trigger fail-closed datastore recovery (not release silently).
+        const message = error instanceof Error ? error.message : String(error);
+        failures.push({ description: 'Transaction finalization', message });
+        context.history.push({
+          timestamp: new Date().toISOString(),
+          phase,
+          description: 'Transaction finalization',
+          status: 'failed',
+          message,
+        });
       }
-      return result;
+      return await this.completeTerminal(context, phase, trigger, failures);
     } finally {
-      // Terminal cleanup is unconditional even when an unexpected implementation
-      // error escapes the finalizer itself.
+      clearTimeout(context.expiryTimer);
       this.contexts.delete(context.id);
     }
+  }
+
+  private async completeTerminal(
+    context: TransactionContext,
+    phase: 'commit' | 'rollback',
+    trigger: 'explicit' | 'expiry',
+    failures: TransactionActionFailure[],
+  ): Promise<TransactionFinalizationResult> {
+    const result: TransactionFinalizationResult = {
+      transactionId: context.id,
+      phase,
+      trigger,
+      failures,
+      history: [...context.history],
+    };
+    this.rememberTerminal(context, result);
+    try {
+      await this.onFinalized?.(result);
+    } catch {
+      // A diagnostic sink does not change an already recorded terminal outcome.
+    }
+    return result;
   }
 
   private ownedActive(transactionId: string, ownerId: string): TransactionContext {
@@ -274,26 +304,55 @@ export class TransactionsSupport {
   }
 
   private async expire(transactionId: string): Promise<void> {
-    const context = this.contexts.get(transactionId);
-    if (!context) return;
-    if (context.activeOperations > 0) {
-      // Normally no expiry timer exists while leased. If a timer callback was
-      // already queued when the lease was acquired, defer expiry until idle.
-      return;
+    const finish = async (): Promise<void> => {
+      // Recheck after acquiring the adapter mutation boundary. A request may
+      // have leased or finalized the transaction while expiry was queued.
+      const context = this.contexts.get(transactionId);
+      if (!context || context.activeOperations > 0 || context.finalization) return;
+      context.history.push({
+        timestamp: new Date().toISOString(),
+        phase: 'expiry',
+        description: 'Abandoned transaction expired; rollback started',
+        status: 'completed',
+      });
+      try {
+        const result = await this.finalize(transactionId, context.ownerId, 'rollback', 'expiry');
+        await this.onExpired?.(result);
+      } catch (error) {
+        await this.failExpiredTransaction(transactionId, error);
+      }
+    };
+    try {
+      if (this.coordinateExpiry) {
+        const context = this.contexts.get(transactionId);
+        if (context) await this.coordinateExpiry(transactionId, context.ownerId, finish);
+      } else await finish();
+    } catch (error) {
+      // Never run uncertain compensation outside the serialization boundary.
+      await this.failExpiredTransaction(transactionId, error);
     }
+  }
+
+  private async failExpiredTransaction(transactionId: string, error: unknown): Promise<void> {
+    const context = this.contexts.get(transactionId);
+    if (!context) return; // Already finalized; only a diagnostic callback failed.
+    clearTimeout(context.expiryTimer);
+    const message = error instanceof Error ? error.message : String(error);
     context.history.push({
       timestamp: new Date().toISOString(),
       phase: 'expiry',
-      description: 'Abandoned transaction expired; rollback started',
-      status: 'completed',
+      description: 'Expiry coordination',
+      status: 'failed',
+      message,
     });
+    const result = await this.completeTerminal(context, 'rollback', 'expiry', [
+      { description: 'Expiry coordination', message },
+    ]);
+    this.contexts.delete(transactionId);
     try {
-      const result = await this.finalize(transactionId, context.ownerId, 'rollback', 'expiry');
       await this.onExpired?.(result);
     } catch {
-      // finalize() guarantees active-context destruction in finally. The normal
-      // rollback action path records individual compensation failures in result.
-      this.contexts.delete(transactionId);
+      // Recovery failure is already recorded in the terminal result.
     }
   }
 

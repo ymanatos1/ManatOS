@@ -1,6 +1,7 @@
+import { resolveMetadataText } from '@manatos/shared/modern';
 import { Component, input } from '@angular/core';
 
-import type { ApplicationState } from '@manatos/shared-ui';
+import type { NgApplicationOwner } from '../../runtime/ng-debugger-context';
 
 @Component({
   selector: 'manatos-footer',
@@ -9,7 +10,12 @@ import type { ApplicationState } from '@manatos/shared-ui';
   styleUrl: './Footer.css',
 })
 export class Footer {
-  readonly state = input.required<ApplicationState>();
+  /** Resolve native presentation text without changing UIS state. */
+  protected uiText(key: string, language: 'EN' | 'EL'): string {
+    return resolveMetadataText(`@UIS.${key}`, language);
+  }
+
+  readonly state = input.required<NgApplicationOwner>();
   readonly interactive = input(true);
   readonly language = input<'EN' | 'EL'>('EN');
 

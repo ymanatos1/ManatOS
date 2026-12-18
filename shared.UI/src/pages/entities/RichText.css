@@ -1,0 +1,56 @@
+/* EJS0 rich-text geometry, reused by both native Field presenters. */
+.metadata-rich-text-field {
+  min-width: 0;
+  width: 100%;
+}
+.metadata-rich-text-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin-bottom: 0.5rem;
+}
+.metadata-rich-text-status {
+  margin-left: auto;
+  font-size: 0.8rem;
+  color: var(--bs-secondary-color, #667085);
+}
+.metadata-rich-text-visual,
+.metadata-rich-text-preview,
+.metadata-rich-text-source {
+  min-height: var(--manatos-rich-text-min-height, 100px);
+  max-height: var(--manatos-rich-text-max-height, 800px);
+  height: var(--manatos-rich-text-height, 160px);
+  width: 100%;
+}
+.metadata-rich-text-visual,
+.metadata-rich-text-preview {
+  padding: 1rem;
+  overflow: auto;
+  border: 1px solid var(--bs-border-color, #ccd9e6);
+  border-radius: var(--bs-border-radius, 4px);
+  background: var(--bs-body-bg, #fff);
+}
+.metadata-rich-text-visual.is-readonly-fallback {
+  white-space: pre-wrap;
+  font-family: var(--bs-font-monospace, monospace);
+}
+.metadata-rich-text-preview > :last-child {
+  margin-bottom: 0;
+}
+.metadata-rich-text-source {
+  resize: vertical;
+  font-family: var(--bs-font-monospace, monospace);
+}
+.metadata-rich-text-source.is-fixed-height {
+  resize: none;
+}
+
+/* EJS0's non-mutating format/help note stays inside the RichText component. */
+.metadata-rich-text-help {
+  display: block;
+  margin-top: 0.35rem;
+  color: #64748b;
+  font-size: 0.875em;
+  line-height: 1.45;
+}

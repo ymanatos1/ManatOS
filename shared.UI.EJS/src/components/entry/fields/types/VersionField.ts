@@ -1,8 +1,13 @@
 import { EntryFieldComponent } from '../EntryFieldComponent.js';
-import { uiVersionParts, type UiEntryFieldPresentation } from '@manatos/shared-ui';
+import {
+  uiVersionParts,
+  uiVersionFromParts,
+  isCanonicalVersion,
+  type UiEntryFieldPresentation,
+  type UiEmbeddedInteractionEvent,
+} from '@manatos/shared-ui';
 
-/** One independently mounted version control; HTML resides in VersionField.html.
- * UIS ownership: this Version Field selects its own HTML and refreshes version segments from the prepared version value; the field registry only mounts and refreshes it. Do not move this markup to FormField. */
+/** Native EJS Version Field: three inputs, one canonical value and one edit event. */
 export class VersionField extends EntryFieldComponent {
   static readonly type = 'version' as const;
   readonly templateName = 'VersionField';
@@ -12,13 +17,34 @@ export class VersionField extends EntryFieldComponent {
   }
 
   override update(field: UiEntryFieldPresentation): void {
-    const root = this.root;
     const parts = uiVersionParts(field.value);
-    const major = root.querySelector<HTMLInputElement>('[data-version-part="major"]');
-    if (major) major.value = parts.major;
-    const minor = root.querySelector<HTMLInputElement>('[data-version-part="minor"]');
-    if (minor) minor.value = parts.minor;
-    const patch = root.querySelector<HTMLInputElement>('[data-version-part="patch"]');
-    if (patch) patch.value = parts.patch;
+    const storedText = this.root.querySelector<HTMLElement>('[data-version-stored-value]');
+    if (storedText) {
+      const value = field.value;
+      const text = value != null && value !== '' && !isCanonicalVersion(value) ? String(value) : '';
+      storedText.textContent = text;
+      storedText.hidden = !text;
+    }
+    for (const name of ['major', 'minor', 'patch'] as const) {
+      const input = this.root.querySelector<HTMLInputElement>(`[data-version-part="${name}"]`);
+      if (!input) continue;
+      input.readOnly = field.readOnly;
+      this.reconcileInput(input, parts[name], field);
+    }
+  }
+
+  protected override nativeInteraction(native: Event): UiEmbeddedInteractionEvent | null {
+    const target = native.target;
+    if (!(target instanceof HTMLInputElement) || !target.hasAttribute('data-version-part'))
+      return super.nativeInteraction(native);
+    if (native.type !== 'input' || target.readOnly || target.disabled) return null;
+    const part = (name: string): string =>
+      this.root.querySelector<HTMLInputElement>(`[data-version-part="${name}"]`)?.value ?? '';
+    const value = uiVersionFromParts({
+      major: part('major'),
+      minor: part('minor'),
+      patch: part('patch'),
+    });
+    return value === undefined ? null : { type: 'control-input', control: 'text', value };
   }
 }

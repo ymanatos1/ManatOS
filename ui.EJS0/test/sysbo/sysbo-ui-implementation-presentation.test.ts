@@ -71,7 +71,9 @@ describe('#16 metadata-driven SysBO UI closure', () => {
 
     expect(metadata).toContain("key: 'sys-ext-auth-providers'");
     expect(metadata).toContain("key: 'contextual-help'");
-    expect(metadata).toContain("component: { key: 'provider-credentials', readOnly: false }");
+    expect(metadata).toMatch(
+      /component:\s*\{\s*key:\s*'provider-credentials',\s*readOnly:\s*false,/,
+    );
     expect(metadata).toContain('disableWhenAllEnumValuesExistForField');
     expect(metadata).toContain('One configuration record per provider.');
     expect(registry).toContain("'contextual-help': '../../../presentation/contextual-help'");
@@ -93,7 +95,9 @@ describe('#16 metadata-driven SysBO UI closure', () => {
     expect(contracts).toContain('relatedCollections');
     expect(contracts).toContain('entryActions');
     expect(applicationMetadata).toContain("href: '/bo/sys-applications/{id}/play'");
-    expect(licenseMetadata).toContain("key: 'date-duration-range'");
+    expect(licenseMetadata).toContain("{ kind: 'field', field: 'validityDuration', span: 6 }");
+    expect(licenseMetadata).toContain("{ kind: 'break' }");
+    expect(licenseMetadata).not.toContain("key: 'date-duration-range'");
   });
 
   it('uses global runtime paging configuration while metadata selects query fields', async () => {

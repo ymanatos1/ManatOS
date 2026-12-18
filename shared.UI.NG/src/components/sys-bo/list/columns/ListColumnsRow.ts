@@ -1,4 +1,4 @@
-import { Component, inject, input } from '@angular/core';
+import { Component, inject, input, output } from '@angular/core';
 import { ListContext } from '../ListContext';
 import type { UiListColumn } from '@manatos/shared-ui';
 import { ListColumnHeader } from './ListColumnHeader';
@@ -17,4 +17,9 @@ import { ListColumnHeader } from './ListColumnHeader';
 export class ListColumnsRow {
   protected readonly context = inject(ListContext, { optional: true });
   readonly embeddedColumns = input<readonly UiListColumn[] | null>(null);
+  readonly embeddedLoading = input(false);
+  readonly embeddedSortField = input<string | null>(null);
+  readonly embeddedSortDirection = input<string | null>(null);
+  readonly sortAvailable = input(true);
+  readonly sortRequested = output<string>();
 }

@@ -1,6 +1,20 @@
-import type { SysPlatform } from '../types.js';
+import type { NavigationContribution, SysPlatform } from '../types.js';
+import { SURVEILLANCE_OBJECTS } from '../../metadata/subsystems/platforms/panoptes/surveillance-objects.js';
 
 export const PANOPTES_PLATFORM_ID = 'panoptes';
+
+// The subsystem catalogue owns Entity order; navigation only assigns its placement.
+const surveillanceNavigation: NavigationContribution[] = SURVEILLANCE_OBJECTS.map(
+  ({ metadata, navigation }, index) => ({
+    ...navigation,
+    parentId: 'administration',
+    entityKey: metadata.key,
+    order: 330 + index,
+    visible: {
+      expression: '$user?.permissions.platforms.panoptes?.capabilities.platformAccess ?? false',
+    },
+  }),
+);
 
 export const PANOPTES_PLATFORM: SysPlatform = {
   id: PANOPTES_PLATFORM_ID,
@@ -105,42 +119,7 @@ export const PANOPTES_PLATFORM: SysPlatform = {
         expression: '$user?.permissions.platforms.panoptes?.capabilities.platformAccess ?? false',
       },
     },
-    {
-      id: 'guards',
-      parentId: 'administration',
-      entityKey: 'sys-guards',
-      text: '@PL.Panoptes.Guards' /* Guards */,
-      icon: 'bi-person-badge-fill',
-      tooltip: '@PL.Panoptes.ManageGuards' /* Manage guards */,
-      order: 330,
-      visible: {
-        expression: '$user?.permissions.platforms.panoptes?.capabilities.platformAccess ?? false',
-      },
-    },
-    {
-      id: 'projects',
-      parentId: 'administration',
-      entityKey: 'sys-projects',
-      text: '@PL.Panoptes.Projects' /* Projects */,
-      icon: 'bi-briefcase-fill',
-      tooltip: '@PL.Panoptes.ManageProjects' /* Manage surveillance projects */,
-      order: 331,
-      visible: {
-        expression: '$user?.permissions.platforms.panoptes?.capabilities.platformAccess ?? false',
-      },
-    },
-    {
-      id: 'posts',
-      parentId: 'administration',
-      entityKey: 'sys-posts',
-      text: '@PL.Panoptes.Posts' /* Posts */,
-      icon: 'bi-geo-alt-fill',
-      tooltip: '@PL.Panoptes.ManagePosts' /* Manage surveillance posts */,
-      order: 332,
-      visible: {
-        expression: '$user?.permissions.platforms.panoptes?.capabilities.platformAccess ?? false',
-      },
-    },
+    ...surveillanceNavigation,
   ],
 
   platformNavigation: { navigationId: 'platform' },
@@ -154,8 +133,6 @@ export const PANOPTES_PLATFORM: SysPlatform = {
   workspaceNavigation: [
     { navigationId: 'post-staffing-planner' },
     { navigationId: 'guard-tracker' },
-    { navigationId: 'guards' },
-    { navigationId: 'projects' },
-    { navigationId: 'posts' },
+    ...surveillanceNavigation.map(({ id }) => ({ navigationId: id })),
   ],
 };

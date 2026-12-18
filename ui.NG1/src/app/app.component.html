@@ -10,14 +10,18 @@
 
 <!-- Only the central surfaces host knows how to instantiate individual popups. -->
 <manatos-surfaces-host
-  [contextTree]="state.context"
+  [nativeRoot]="state.nativeRoot"
+  [style.display]="workspaceVerificationPending() && !outageReSignInReady() ? 'none' : null"
+  [attr.inert]="workspaceVerificationPending() && !outageReSignInReady() ? '' : null"
+  [class.session-outage-reauthentication]="outageReSignInReady()"
+  [outageRecoveryLanguage]="outageReSignInReady() ? currentLanguage() : null"
   [busyRuntime]="busy"
   [debuggerAllowed]="debuggerAllowed()"
   [externalProvidersLoader]="loadExternalProviders"
   [initialFontScalePercent]="fontScalePercent()"
   (fontScaleChanged)="setFontScalePercent($event)"
   [languages]="state.languages"
-  [currentLanguage]="currentLanguage()"
+  [currentLanguage]="workspacePresentationLanguage()"
   [entityCapabilitiesFor]="entityPopupPermissions"
   (languageSelected)="selectLanguage($event)"
   (debuggerRequested)="revealPopupContext($event)"
@@ -64,30 +68,41 @@
 <manatos-shell
   [language]="currentLanguage().id === 'el' ? 'EL' : 'EN'"
   [workspaceNavigationCollapsed]="workspaceNavigationCollapsed()"
-  [workspaceNavigationAvailable]="signedIn() && !systemOutage()"
+  [workspaceNavigationAvailable]="workspaceNavigationAvailable()"
   (workspaceNavigationCollapsedChange)="setWorkspaceNavigationCollapsed($event)"
 >
   <manatos-header
     [language]="currentLanguage().id === 'el' ? 'EL' : 'EN'"
     [versionLabel]="state.versionLabel"
-    [statusLabel]="'Angular UI · API ' + apiHeaderStatus()"
+    [statusLabel]="
+      bootstrap().serverAlive && bootstrap().ready === false
+        ? multilingual().BootstrapUnavailable
+        : 'NG UI · API ' + apiHeaderStatus()
+    "
     [apiStatus]="apiHeaderStatus()"
     [apiFailureCount]="bootstrap().consecutiveFailures"
-    [signedIn]="signedIn()"
+    [signedIn]="signedIn() || sessionStatus() === 'interrupted'"
+    [accountSessionStatus]="accountSessionStatus()"
     [accountName]="accountIdentity()?.name ?? multilingual().Account"
     [accountRole]="accountIdentity()?.role ?? ''"
-    [accountPhotoUrl]="signedIn() ? '/_manatos/auth/photo?v=' + photoVersion() : null"
+    [accountPhotoUrl]="signedIn() ? accountPhotoUrl() : null"
     [accountOpen]="openMenu() === 'account'"
     (loginRequested)="openSignIn()"
     (registerRequested)="openRegister()"
     (accountRequested)="toggleMenu('account')"
     (changePasswordRequested)="openChangePassword()"
+    (accountDetailsRequested)="navigateAccount()"
     (signOutRequested)="signOut()"
   >
     <manatos-platform-selector
       [language]="currentLanguage().id === 'el' ? 'EL' : 'EN'"
       [current]="currentPlatform()"
       [platforms]="platforms()"
+      [allowNone]="allowNonePlatformSelection()"
+      [disabled]="
+        platformSelectionLocked() ||
+        (sessionStatus() !== 'authenticated' && sessionStatus() !== 'anonymous')
+      "
       [navigation]="platformNavigation()"
       [open]="openMenu() === 'platform'"
       (openRequested)="toggleMenu('platform')"
@@ -116,6 +131,7 @@
   />
 
   <manatos-workspace-navigation
+    [visible]="workspaceNavigationAvailable() && !workspaceNavigationCollapsed()"
     [language]="currentLanguage().id === 'el' ? 'EL' : 'EN'"
     [items]="workspaceNavigation()"
     [pathname]="pagePath()"
@@ -132,10 +148,14 @@
               {{ multilingual().ManatOsSystemUnavailable }}
             </h1>
             <p>
-              {{ multilingual().ManatOsUnresponsive }}
+              {{ multilingual()[bootstrapOutageCaption()] }}
             </p>
             <p class="system-unavailable-detail">
-              {{ multilingual().Ng1PollingStopped }}
+              {{
+                workspaceSuspended()
+                  ? multilingual().OutageWorkspaceRetained
+                  : multilingual().OutageAccessSuspended
+              }}
             </p>
             <div class="system-unavailable-retry">
               <button type="button" [disabled]="systemRetrying()" (click)="retrySystemOutage()">
@@ -146,121 +166,130 @@
           </div>
         </div>
       </section>
-    } @else {
-      <manatos-page
-        [presentation]="pagePresentation()"
-        [language]="currentLanguage().id === 'el' ? 'EL' : 'EN'"
-      >
-        @if (entryPageRoute()) {
-          @if (entryViewHost(); as entry) {
-            <manatos-entry-ui-view-selector
-              page-title-actions
-              [views]="entry.uiViews()"
-              [busy]="entry.uiViewBusy()"
-              [error]="entry.uiViewError()"
-              [selected]="entry.uiViewKey()"
-              [language]="currentLanguage().id === 'el' ? 'EL' : 'EN'"
-              (selectedChange)="entry.selectUIView($event)"
-            />
-          }
-        }
-        @if (listPageEntityKey() || entryPageRoute()) {
-          <manatos-surface-title-tools
-            page-title-actions
-            hostKind="page"
-            [showFontScale]="false"
-            [debuggerAllowed]="debuggerAllowed()"
-            [flowStepPath]="pageFlowStepPath()"
-            (debuggerRequested)="revealPageContext()"
-            (flowDebuggerRequested)="revealPageFlowStep($event)"
-          />
-        }
-        @if (documentationPageActive()) {
-          <manatos-surface-action
-            page-title-actions
-            [label]="multilingual().resolve('@CM.OpenNewDocumentationPopup')"
-            icon="bi-box-arrow-up-right"
-            (requested)="openDocumentationPopup()"
-          />
-        }
-
-        <div page-content>
-          <ng-template #entryPageTemplate let-route>
-            <manatos-entry-page-host
-              [parentLevelPath]="entryParentLevelPath()"
-              [inspectorAllowed]="debuggerAllowed()"
-              [contextTree]="state.context"
-              [entityKey]="route.entityKey"
-              [recordId]="route.recordId"
-              (dismissed)="closeEntryPage()"
-              (titleViewHostReady)="registerEntryViewHost($event)"
-              (titleViewHostDestroyed)="unregisterEntryViewHost($event)"
-              (captionChanged)="rememberEntryCaption(route, $event)"
-              (changeReportRequested)="openEntryChangeReport($event)"
-              [permissions]="state.entityCapabilitiesFor(route.entityKey)"
-              [language]="currentLanguage().id === 'el' ? 'EL' : 'EN'"
-            />
-          </ng-template>
-          @if (displayedListEntityKey(); as entityKey) {
-            @for (ownedEntity of [entityKey]; track ownedEntity) {
-              <div [hidden]="!!entryPageRoute()">
-                <manatos-list-page-host
-                  [contextTree]="state.context"
-                  [entityKey]="ownedEntity"
-                  [language]="currentLanguage().id === 'el' ? 'EL' : 'EN'"
-                />
-              </div>
-              @if (entryPageRoute(); as route) {
-                <ng-container
-                  [ngTemplateOutlet]="entryPageTemplate"
-                  [ngTemplateOutletContext]="{ $implicit: route }"
-                />
-              }
-            }
-          } @else if (entryPageRoute(); as route) {
-            <ng-container
-              [ngTemplateOutlet]="entryPageTemplate"
-              [ngTemplateOutletContext]="{ $implicit: route }"
-            />
-          } @else if (systemSettingsPageActive()) {
-            <manatos-storage-page-host
-              [contextTree]="state.context"
-              [language]="currentLanguage().id === 'el' ? 'EL' : 'EN'"
-              [readOnly]="configurationReadOnly()"
-              [languages]="state.languages"
-              [currentLanguage]="currentLanguage()"
-              [debuggerAllowed]="debuggerAllowed()"
-              [debuggerForeground]="popupDebuggerForeground()"
-              [debuggerDocked]="!debuggerDetached()"
-              [debuggerDockWidth]="developerToolsWidth()"
-              [initialFontScalePercent]="fontScalePercent()"
-              (debuggerRequested)="revealPopupContext($event)"
-              (flowDebuggerRequested)="revealPopupFlowStep($event)"
-              (fontScaleChanged)="setFontScalePercent($event)"
-              (languageSelected)="selectLanguage($event)"
-            />
-          } @else if (configurationPageActive()) {
-            <manatos-configuration-page-host
-              [language]="currentLanguage().id === 'el' ? 'EL' : 'EN'"
-              [readOnly]="configurationReadOnly()"
-            />
-          } @else {
-            <manatos-page-host
-              [page]="currentPage()"
-              [context]="pageContext()"
-              [language]="currentLanguage().id"
-              (documentationLocationChanged)="state.rememberDocumentationPage($event)"
-            />
-          }
-        </div>
-      </manatos-page>
     }
+    <manatos-page
+      [style.display]="workspaceVerificationPending() ? 'none' : null"
+      [attr.inert]="workspaceVerificationPending() ? '' : null"
+      [presentation]="pagePresentation()"
+      [language]="workspacePresentationLanguage().id === 'el' ? 'EL' : 'EN'"
+    >
+      @if (entryUIViewTitle(); as title) {
+        <manatos-entry-ui-view-selector
+          page-title-actions
+          [views]="title.views"
+          [busy]="title.busy"
+          [error]="entryUIViewError()"
+          [selected]="title.key"
+          [language]="workspacePresentationLanguage().id === 'el' ? 'EL' : 'EN'"
+          (selectedChange)="requestEntryUIView($event)"
+        />
+      }
+      @if (listPageEntityKey() || entryPageRoute()) {
+        <manatos-surface-title-tools
+          page-title-actions
+          hostKind="page"
+          [showFontScale]="false"
+          [debuggerAllowed]="debuggerAllowed()"
+          [flowStepPath]="pageFlowStepPath()"
+          (debuggerRequested)="revealPageContext()"
+          (flowDebuggerRequested)="revealPageFlowStep($event)"
+        />
+      }
+      @if (documentationPageActive()) {
+        <manatos-surface-action
+          page-title-actions
+          [label]="multilingual().resolve('@CM.OpenNewDocumentationPopup')"
+          icon="bi-box-arrow-up-right"
+          (requested)="openDocumentationPopup()"
+        />
+      }
+
+      <div page-content>
+        <ng-template #entryPageTemplate let-route>
+          <manatos-entry-page-host
+            [parentLevelPath]="entryParentLevelPath()"
+            [inspectorAllowed]="debuggerAllowed()"
+            [nativeRoot]="state.nativeRoot"
+            [nativeRuntime]="nativeEntryRuntime()"
+            [nativeParent]="nativeEntryParent()"
+            [entityKey]="route.entityKey"
+            [recordId]="route.recordId"
+            [showEntryActions]="route.path !== '/account'"
+            (dismissed)="closeEntryPage($event === 'saved')"
+            (saved)="
+              openSavedEntryPage(route.entityKey, $event.record, $event.notice, $event.close)
+            "
+            [titleUIViewRequest]="entryUIViewRequest()"
+            (titleUIViewError)="setEntryUIViewError(route.path, $event)"
+            (captionChanged)="rememberEntryCaption(route, $event)"
+            (changeReportRequested)="openEntryChangeReport($event)"
+            [permissions]="state.entityCapabilitiesFor(route.entityKey)"
+            [language]="workspacePresentationLanguage().id === 'el' ? 'EL' : 'EN'"
+          />
+        </ng-template>
+        @if (displayedListEntityKey(); as entityKey) {
+          @for (ownedEntity of [entityKey]; track ownedEntity) {
+            <div [hidden]="!!entryPageRoute()">
+              <manatos-list-page-host
+                [nativeRoot]="state.nativeRoot"
+                [nativeRuntime]="nativeListRuntime()"
+                [entityKey]="ownedEntity"
+                [canCreate]="canCreateEntry(ownedEntity)"
+                (createRequested)="createEntryFromList(ownedEntity)"
+                [language]="displayedListLanguage()"
+              />
+            </div>
+            @if (entryPageRoute(); as route) {
+              <ng-container
+                [ngTemplateOutlet]="entryPageTemplate"
+                [ngTemplateOutletContext]="{ $implicit: route }"
+              />
+            }
+          }
+        } @else if (entryPageRoute(); as route) {
+          <ng-container
+            [ngTemplateOutlet]="entryPageTemplate"
+            [ngTemplateOutletContext]="{ $implicit: route }"
+          />
+        } @else if (systemSettingsPageActive()) {
+          <manatos-storage-page-host
+            [nativeRoot]="state.nativeRoot"
+            [language]="workspacePresentationLanguage().id === 'el' ? 'EL' : 'EN'"
+            [readOnly]="configurationReadOnly()"
+            [languages]="state.languages"
+            [currentLanguage]="workspacePresentationLanguage()"
+            [debuggerAllowed]="debuggerAllowed()"
+            [debuggerForeground]="popupDebuggerForeground()"
+            [debuggerDocked]="!debuggerDetached()"
+            [debuggerDockWidth]="developerToolsWidth()"
+            [initialFontScalePercent]="fontScalePercent()"
+            (debuggerRequested)="revealPopupContext($event)"
+            (flowDebuggerRequested)="revealPopupFlowStep($event)"
+            (fontScaleChanged)="setFontScalePercent($event)"
+            (languageSelected)="selectLanguage($event)"
+          />
+        } @else if (configurationPageActive()) {
+          <manatos-configuration-page-host
+            [language]="workspacePresentationLanguage().id === 'el' ? 'EL' : 'EN'"
+            [readOnly]="configurationReadOnly()"
+          />
+        } @else {
+          <manatos-page-host
+            [page]="currentPage()"
+            [context]="pageContext()"
+            [language]="workspacePresentationLanguage().id"
+            (documentationLocationChanged)="state.rememberDocumentationPage($event)"
+          />
+        }
+      </div>
+    </manatos-page>
   </manatos-workspace>
 
   <manatos-debugger
-    [context]="state.context"
+    [context]="debuggerContext"
     [state]="state"
     [expressionCapabilityDelegate]="expressionCapabilityDelegate"
+    [allowed]="debuggerAllowed()"
     [visible]="debuggerVisible() && debuggerAllowed()"
     [activeView]="debuggerActiveView()"
     [developerToolsWidth]="developerToolsWidth()"

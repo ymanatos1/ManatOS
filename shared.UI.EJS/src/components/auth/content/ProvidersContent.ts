@@ -1,9 +1,6 @@
+import type { PopupPresentationRuntime } from '../../surfaces/PopupPresentationContracts.js';
 import { createNativeElement } from '../../native-template.js';
-import {
-  type UiPopupProvidersDefinition,
-  type UiPopupRuntime,
-  type UiPopupTabDefinition,
-} from '@manatos/shared-ui';
+import { type UiPopupProvidersDefinition, type UiPopupTabDefinition } from '@manatos/shared-ui';
 import { ExternalProviders } from '../embedded/ExternalProviders.js';
 
 /**
@@ -18,15 +15,16 @@ export class ProvidersContent {
     this.providers = new ExternalProviders(language);
   }
   append(item: UiPopupProvidersDefinition, parent: HTMLElement, tab: UiPopupTabDefinition): void {
-    parent.append(
-      createNativeElement('AuthProviders', {
-        Purpose: item.purpose,
-        Tab: tab.id,
-        Id: item.id,
-      }),
-    );
+    const element = createNativeElement('AuthProviders', {
+      Purpose: item.purpose,
+      Tab: tab.id,
+      Id: item.id,
+    });
+    if (item.enabledProvider !== undefined)
+      element.dataset.ejsEnabledProvider = item.enabledProvider;
+    parent.append(element);
   }
-  refresh(element: HTMLElement, runtime: UiPopupRuntime): void {
+  refresh(element: HTMLElement, runtime: PopupPresentationRuntime): void {
     this.providers.update(element, runtime);
   }
 }

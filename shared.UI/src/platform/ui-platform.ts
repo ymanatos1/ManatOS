@@ -1,5 +1,5 @@
 import { MANATOS_COMPANY, resolvePlatform } from '@manatos/shared/domain/company-platform';
-import { resolveMetadataText, type MetadataLanguage } from '@manatos/shared';
+import { resolveMetadataText, type MetadataLanguage } from '@manatos/shared/modern';
 
 export interface UiPlatformIdentity {
   id: string;

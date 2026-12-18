@@ -1,5 +1,5 @@
+import type { PopupPresentationRuntime } from './PopupPresentationContracts.js';
 import {
-  UiPopupRuntime,
   type UiPopupText,
   type UiPopupTabDefinition,
   type UiSurfaceCloseReason,
@@ -17,7 +17,7 @@ export class PopupActions {
 
   render(
     dialog: HTMLElement,
-    runtime: UiPopupRuntime,
+    runtime: PopupPresentationRuntime,
     close: (reason?: UiSurfaceCloseReason, actionId?: string | null) => void,
     tab: UiPopupTabDefinition = runtime.activeTab,
   ): void {
@@ -82,7 +82,7 @@ export class PopupActions {
 
   update(
     dialog: HTMLElement,
-    runtime: UiPopupRuntime,
+    runtime: PopupPresentationRuntime,
     tab: UiPopupTabDefinition = runtime.activeTab,
   ): void {
     for (const button of dialog.querySelectorAll<HTMLButtonElement>('[data-ejs-popup-action]')) {

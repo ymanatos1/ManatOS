@@ -20,7 +20,7 @@
     "dev:ui.EJS1": "npm run dev --workspace ui.EJS1",
     "dev:ui.NG1": "npm run dev --workspace ui.NG1",
     "build": "npm run build --workspace shared && npm run build --workspace shared.UI && npm run build --workspace shared.UI.NG && npm run build --workspace shared.UI.EJS && npm run build --workspace api && npm run build --workspace ui.EJS0 && npm run build --workspace ui.NG1 && npm run build --workspace ui.EJS1",
-    "test": "npm run test --workspace shared && npm run test --workspace shared.UI && npm run test --workspace shared.UI.NG && npm run test --workspace shared.UI.EJS && npm run test --workspace api && npm run test --workspace ui.EJS0 && npm run test --workspace ui.NG1 && npm run test --workspace ui.EJS1",
+    "test": "npm run test --workspace shared && npm run test --workspace shared.UI && npm run test --workspace shared.UI.NG && npm run test --workspace shared.UI.EJS && npm run test --workspace api && npm run test --workspace ui.EJS0 && npm run test --workspace ui.NG1 && npm run test --workspace ui.EJS1 && npm run test:architecture",
     "verify": "node scripts/verify.mjs",
     "verify-run": "node scripts/verify-run.mjs",
     "format-verify-run": "npm run format && npm run verify-run",
@@ -37,8 +37,9 @@
     "dev:family:uis": "node scripts/dev.mjs --family uis",
     "verify:family:uis": "node scripts/verify.mjs --family uis",
     "verify-run:family:uis": "node scripts/verify-run.mjs --family uis",
-    "format:family:uis": "prettier --write shared shared.UI shared.UI.NG shared.UI.EJS ui.EJS0 ui.NG1 ui.EJS1",
-    "format-verify-run:family:uis": "npm run format:family:uis && npm run verify-run:family:uis"
+    "format:family:uis": "prettier --write shared shared.UI shared.UI.NG shared.UI.EJS ui.EJS0 ui.NG1 ui.EJS1 test/architecture scripts/verify.mjs package.json",
+    "format-verify-run:family:uis": "npm run format:family:uis && npm run verify-run:family:uis",
+    "test:architecture": "node --test test/architecture/ctx2-api-traffic-snapshot.contract.mjs test/architecture/ctx2-cross-package-evaluator.contract.mjs test/architecture/ctx2-phase4b1-native-owner-boundary.contract.mjs test/architecture/ctx2-round3-modern-owner-boundary.contract.mjs test/architecture/ctx2-round4-modern-graph.contract.mjs test/architecture/ctx2-step15g0-live-callers.contract.mjs test/architecture/ctx2-step15g2b1-ejs-browser-reads.contract.mjs test/architecture/dirty-close-host-contract.contract.mjs test/architecture/workspace-dependency-direction.contract.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.34.0",

@@ -6,7 +6,7 @@ import type {
   UiSurfaceOpenOptions,
 } from '@manatos/shared-ui';
 import { createMessagePopupDefinition, type UiPopupText } from '@manatos/shared-ui';
-import type { MultilingualLiteral } from '@manatos/shared';
+import type { MultilingualLiteral } from '@manatos/shared/modern';
 import { PopupBase } from './PopupBase';
 import { PopupContext } from '../../surfaces/PopupContext';
 

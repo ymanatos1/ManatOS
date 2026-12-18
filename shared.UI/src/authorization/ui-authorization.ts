@@ -1,13 +1,16 @@
 import {
   createRuntimeUserContext,
-  type ManatOSUserContext,
+  createRuntimeUserPermissions,
+  type ManatOSRuntimeUserContext,
   type RuntimeUserIdentity,
-} from '@manatos/shared';
+} from '@manatos/shared/modern';
 
 import type { ManatosApiClient } from '../api/api-client.js';
 
 export interface UiAuthorizationContextProjection {
   platformId: string;
+  /** UI-host feature switches, not API permission grants. */
+  clientFeatures?: Readonly<Record<string, boolean>>;
   user: RuntimeUserIdentity;
   platformCapabilities: Readonly<Record<string, unknown>>;
   entities: Readonly<Record<string, Readonly<Record<string, boolean>>>>;
@@ -27,41 +30,37 @@ export class UiAuthorizationClient {
 
 export function runtimeUserFromAuthorization(
   projection: UiAuthorizationContextProjection,
-): ManatOSUserContext {
+): ManatOSRuntimeUserContext {
   return createRuntimeUserContext(
     projection.user,
-    projection.platformId,
-    projection.platformCapabilities,
+    createRuntimeUserPermissions(
+      projection.user.role,
+      { [projection.platformId]: projection.platformCapabilities },
+      projection.entities,
+    ),
   );
 }
 
-/**
- * An authenticated user may select no platform.
- *
- * Preserve identity and role without retaining capability grants
- * from the previously selected platform.
- */
+/** Identity is retained while authoritative platform grants are pending. */
 export function runtimeUserWithoutPlatform(
   identity: RuntimeUserIdentity,
   pendingPlatformId: string | null = null,
-): ManatOSUserContext {
-  const user = createRuntimeUserContext(identity, pendingPlatformId ?? '', {});
+): ManatOSRuntimeUserContext {
+  return createRuntimeUserContext(
+    identity,
+    createRuntimeUserPermissions(
+      identity.role,
+      pendingPlatformId ? { [pendingPlatformId]: { platformAccess: false } } : {},
+    ),
+  );
+}
 
-  return Object.freeze({
-    ...user,
-    permissions: Object.freeze({
-      userRole: identity.role,
-      // A selected platform must have an explicit deny projection while its
-      // API capabilities are pending. This also keeps CTX expressions valid.
-      platforms: Object.freeze(
-        pendingPlatformId
-          ? {
-              [pendingPlatformId]: Object.freeze({
-                capabilities: Object.freeze({ platformAccess: false }),
-              }),
-            }
-          : {},
-      ),
-    }),
-  });
+/** Absolute host expiration in milliseconds, representable by the native Date projection. */
+export function isUiSessionExpiration(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isSafeInteger(value) &&
+    value > 0 &&
+    value <= 8_640_000_000_000_000
+  );
 }

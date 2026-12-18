@@ -4,7 +4,7 @@ import {
   multilingual,
   type UiNavigationItem,
 } from '@manatos/shared-ui';
-import type { MetadataLanguage } from '@manatos/shared';
+import type { MetadataLanguage } from '@manatos/shared/modern';
 import { escapeHtml, safeIconClass } from '../../rendering/html.js';
 
 export interface WorkspaceNavigationOptions {

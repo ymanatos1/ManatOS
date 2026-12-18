@@ -15,13 +15,11 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { type MetadataLanguage } from '@manatos/shared';
+import { type MetadataLanguage } from '@manatos/shared/modern';
 import type {
-  ContextTreeRuntime,
   ExpressionCapabilityDelegate,
   ExpressionDiagnosticSink,
-  ManatOSRuntimeRootContext,
-} from '@manatos/shared';
+} from '@manatos/shared/modern';
 import { FontScale } from '../preferences/FontScale';
 import {
   executeCtxCliCommand,
@@ -31,6 +29,7 @@ import {
   UI_CLI_HISTORY_LIMIT,
   UI_CLI_TOOLBAR,
   type UiCliHistoryRuntime,
+  type CtxCliCommandInput,
 } from '@manatos/shared-ui';
 export interface CliTranscriptEntry {
   readonly id: number;
@@ -66,7 +65,7 @@ export class Cli implements OnInit, OnChanges, OnDestroy {
 
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly destroyRef = inject(DestroyRef);
-  readonly context = input.required<ContextTreeRuntime<ManatOSRuntimeRootContext>>();
+  readonly context = input.required<CtxCliCommandInput['context']>();
   readonly startPath = input('ctx');
   readonly expressionCapabilityDelegate = input<ExpressionCapabilityDelegate | null>(null);
   readonly expressionDiagnosticSink = input<ExpressionDiagnosticSink | null>(null);
@@ -82,6 +81,8 @@ export class Cli implements OnInit, OnChanges, OnDestroy {
 
   readonly initialSession = input<CliSessionSnapshot | null>(null);
   private executing = false;
+  /** Invalidates async command completions when the owning CTX changes. */
+  private contextEpoch = 0;
   constructor() {
     effect(() => {
       this.command();
@@ -154,7 +155,17 @@ export class Cli implements OnInit, OnChanges, OnDestroy {
     });
   }
   ngOnChanges(changes: SimpleChanges): void {
-    if (changes['startPath'] && !changes['startPath'].firstChange) this.retargetToStartPath();
+    if (changes['context'] && !changes['context'].firstChange) {
+      // The old owner may still have an awaited CLI command. Its completion
+      // must not be published into this context, even after A->B->A switches.
+      ++this.contextEpoch;
+      this.executing = false;
+      this.transcript.set([]);
+      this.setCommand('');
+      this.retargetToStartPath();
+    } else if (changes['startPath'] && !changes['startPath'].firstChange) {
+      this.retargetToStartPath();
+    }
     if (changes['historyRuntime'] && !changes['historyRuntime'].firstChange) this.bindHistory();
   }
   ngOnDestroy(): void {
@@ -195,6 +206,8 @@ export class Cli implements OnInit, OnChanges, OnDestroy {
   protected async run(): Promise<void> {
     const source = this.command().trim();
     if (!source || this.executing) return;
+    const owner = this.context();
+    const contextEpoch = this.contextEpoch;
     this.executing = true;
     this.append('command', `${this.displayPath} > ${source}`);
     this.pushHistory(source);
@@ -203,22 +216,32 @@ export class Cli implements OnInit, OnChanges, OnDestroy {
     try {
       const expressionDiagnosticSink = this.expressionDiagnosticSink();
       const result = await executeCtxCliCommand({
-        context: this.context(),
+        context: owner,
         currentPath: this.currentPath(),
         source,
         expressionCapabilityDelegate: this.expressionCapabilityDelegate(),
         ...(expressionDiagnosticSink ? { expressionDiagnosticSink } : {}),
       });
-      if (this.destroyRef.destroyed) return;
+      if (
+        this.destroyRef.destroyed ||
+        contextEpoch !== this.contextEpoch ||
+        owner !== this.context()
+      )
+        return;
       this.currentPath.set(result.currentPath);
       this.currentPathChanged.emit(result.currentPath);
       if (result.clearTranscript) this.transcript.set([]);
       if (result.output !== undefined && result.output !== '') this.append('result', result.output);
     } catch (error) {
-      if (!this.destroyRef.destroyed)
+      if (
+        !this.destroyRef.destroyed &&
+        contextEpoch === this.contextEpoch &&
+        owner === this.context()
+      )
         this.append('error', error instanceof Error ? error.message : String(error));
     } finally {
-      this.executing = false;
+      // An old command must not unlock a newer command on another owner.
+      if (contextEpoch === this.contextEpoch) this.executing = false;
     }
   }
   protected insertHistory(command: string): void {

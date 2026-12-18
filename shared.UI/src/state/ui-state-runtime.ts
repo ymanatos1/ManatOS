@@ -1,3 +1,4 @@
+import { uiBrowserUuid } from '../browser/browser-uuid.js';
 import {
   effectiveUiPreferences,
   type UiBrowserPreferences,
@@ -294,25 +295,15 @@ export class UiStateRuntime {
 
 export function createTransientUiStateRuntime(): UiStateRuntime {
   const storage = createMemoryStorage();
-  return new UiStateRuntime(
-    new UiStatePersistence(storage, createMemoryStorage(), createRuntimeTabId),
-  );
+  return new UiStateRuntime(new UiStatePersistence(storage, createMemoryStorage(), uiBrowserUuid));
 }
 
 export function createMemoryUiStateRuntime(
   localStorage: UiStateStorage = createMemoryStorage(),
   sessionStorage: UiStateStorage = createMemoryStorage(),
-  createTabId: () => string = createRuntimeTabId,
+  createTabId: () => string = uiBrowserUuid,
 ): UiStateRuntime {
   return new UiStateRuntime(new UiStatePersistence(localStorage, sessionStorage, createTabId));
-}
-
-function createRuntimeTabId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID();
-  }
-
-  return `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 }
 
 function createMemoryStorage(): UiStateStorage {

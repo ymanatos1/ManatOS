@@ -1,7 +1,10 @@
-import { tokenizeContextPath } from '@manatos/shared';
+import { tokenizeContextPath } from '@manatos/shared/modern';
 import type { CtxTreeSource } from '../ctx-inspection.js';
 
-const NODE_PROPERTIES = Symbol.for('manatos.ctx.node-properties');
+import {
+  isNativeUiLayoutKind,
+  readUiSemanticLayoutNodeProperties,
+} from '../../runtime/layout/node.js';
 
 /** Shared DOM resolution for debugger highlighting and post-render diagnostics. */
 export function resolveUiSurfaceSelector(
@@ -24,12 +27,44 @@ export function resolveUiSurfaceSelector(
   );
   if (roots.length !== 1) return { status: 'NO_ROOT', matches: [] };
   const root = roots[0]!;
+  // Entry Page headers belong to the surrounding Page chrome, which is a
+  // sibling of the Entry content host. This is the ONLY permitted lookup
+  // outside the exact physical #level root; it must still be correlated to
+  // the same connected Page. Popup/other-surface selectors never escape.
+  const pageTitleScope = '.page-main > .page-title';
+  const isPageTitleSelector = selector.split(',').every((part) => {
+    const trimmed = part.trim();
+    return trimmed === pageTitleScope || trimmed.startsWith(`${pageTitleScope} `);
+  });
+  const pageMain = isPageTitleSelector ? root.closest<HTMLElement>('.page-main') : null;
+  const visibleTitles = pageMain
+    ? Array.from(pageMain.querySelectorAll<HTMLElement>(':scope > .page-title')).filter(
+        (candidate) =>
+          candidate.isConnected &&
+          candidate.getClientRects().length > 0 &&
+          !candidate.closest('[hidden]'),
+      )
+    : [];
+  const title = visibleTitles.length === 1 ? visibleTitles[0]! : null;
+  const pageContent = isPageTitleSelector ? root.closest<HTMLElement>('.page-content') : null;
+  // Angular wraps .page-content in manatos-page-content; EJS puts it directly
+  // under .page-main. Accept exactly these two authored Page structures.
+  const contentParent = pageContent?.parentElement ?? null;
+  const directPageContent =
+    contentParent === pageMain ||
+    (contentParent?.tagName?.toLowerCase() === 'manatos-page-content' &&
+      contentParent.parentElement === pageMain);
+  if (isPageTitleSelector && (!pageMain || !title || !directPageContent)) {
+    return { status: 'NO_ROOT', matches: [] };
+  }
   let candidates: HTMLElement[];
   try {
-    candidates = [
-      ...(root.matches(selector) ? [root] : []),
-      ...root.querySelectorAll<HTMLElement>(selector),
-    ];
+    candidates = isPageTitleSelector
+      ? Array.from(pageMain!.querySelectorAll<HTMLElement>(selector))
+      : [
+          ...(root.matches(selector) ? [root] : []),
+          ...root.querySelectorAll<HTMLElement>(selector),
+        ];
   } catch {
     return { status: 'INVALID_SELECTOR', matches: [] };
   }
@@ -65,11 +100,13 @@ export function resolveUiSurfaceSelector(
   const matches = [...new Set(candidates)].filter(
     (element) =>
       element.getClientRects().length > 0 &&
-      !element.closest('[data-popup-tab][hidden]') &&
-      (element.closest('[data-ui-level-path]') === root ||
-        element.closest<HTMLElement>('[data-ui-overlay-owner-path]')?.dataset[
-          'uiOverlayOwnerPath'
-        ] === ownerPath),
+      !element.closest('[hidden]') &&
+      (isPageTitleSelector
+        ? element.closest('.page-title') === title && element.closest('.page-main') === pageMain
+        : element.closest('[data-ui-level-path]') === root ||
+          element.closest<HTMLElement>('[data-ui-overlay-owner-path]')?.dataset[
+            'uiOverlayOwnerPath'
+          ] === ownerPath),
   );
   return matches.length ? { status: 'FOUND', matches } : { status: 'HIDDEN', matches: [] };
 }
@@ -291,35 +328,51 @@ export class UiSurfaceLayoutHighlight {
     const ownerPath = path.slice(0, index);
     const node = source.get(path);
 
-    if (!node || typeof node !== 'object') return [];
+    if ((!node || typeof node !== 'object') && !source.ctx2?.getNode(path)) return [];
 
-    const metadata = (node as Record<symbol, unknown>)[NODE_PROPERTIES] as
-      { domSelector?: string; traverseChildren?: boolean } | undefined;
+    // Native CTX2 publishes the semantic descriptor as the physical layout
+    // node's own value; legacy CTX puts it under the non-enumerable Symbol.
+    // The debugger reads the SAME metadata contract in both renderers.
+    const nativeNode = source.ctx2?.getNode(path) ?? null;
+    const metadata = source.ctx2
+      ? nativeNode && isNativeUiLayoutKind(nativeNode.getKind())
+        ? readUiSemanticLayoutNodeProperties(node, true)
+        : null
+      : readUiSemanticLayoutNodeProperties(node);
 
-    if (!metadata?.domSelector) return [];
-
-    const selectors = new Set<string>([metadata.domSelector]);
-
-    // Only an explicitly traversable embedded component contributes
-    // descendant areas to its parent highlight.
-    //
-    // Traverse the authored #layout hierarchy, NOT the DOM tree.
-    if (metadata.traverseChildren === true) {
-      const visit = (parent: Record<string, unknown>): void => {
-        for (const child of Object.values(parent)) {
-          if (!child || typeof child !== 'object' || Array.isArray(child)) continue;
-
-          const descendant = child as Record<string | symbol, unknown>;
-          const properties = descendant[NODE_PROPERTIES] as { domSelector?: string } | undefined;
-
+    // All #layout nodes are semantic DOM owners, including containers without
+    // their own physical wrapper. A container's rectangle must include the
+    // visible rectangles owned by ALL its descendants, not only those marked
+    // traverseChildren. Their node identities and descriptors remain untouched.
+    const selectors = new Set<string>();
+    if (metadata?.domSelector) selectors.add(metadata.domSelector);
+    if (path.endsWith('.layout')) {
+      // The layout ROOT is the actual owning Host. Popup roots in particular
+      // do not render an element with data-popup-layout-id="layout".
+      selectors.add('[data-ui-level-path]');
+    }
+    if (nativeNode && source.ctx2) {
+      const visitNative = (parent: typeof nativeNode): void => {
+        for (const child of parent.getChildren()) {
+          if (!isNativeUiLayoutKind(child.getKind())) continue;
+          const properties = readUiSemanticLayoutNodeProperties(child.getValue(), true);
           if (properties?.domSelector) selectors.add(properties.domSelector);
-
-          visit(descendant as Record<string, unknown>);
+          visitNative(child);
         }
       };
-
-      visit(node as Record<string, unknown>);
+      visitNative(nativeNode);
+    } else if (!source.ctx2 && node && typeof node === 'object') {
+      const visitLegacy = (parent: Record<string, unknown>): void => {
+        for (const child of Object.values(parent)) {
+          if (!child || typeof child !== 'object' || Array.isArray(child)) continue;
+          const properties = readUiSemanticLayoutNodeProperties(child);
+          if (properties?.domSelector) selectors.add(properties.domSelector);
+          visitLegacy(child as Record<string, unknown>);
+        }
+      };
+      visitLegacy(node as Record<string, unknown>);
     }
+    if (!selectors.size) return [];
 
     const members = tokenizeContextPath(path.slice(index + 1));
     if (members[0] === 'layout' && members[1] === 'tabs') {

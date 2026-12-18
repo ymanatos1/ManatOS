@@ -1,7 +1,9 @@
+import { hasIndependentIdentityAuthority } from '../../auth/authorization-rule.js';
 import argon2 from 'argon2';
 
 import {
   AuthenticationError,
+  ForbiddenAppError,
   NotFoundError,
   SysBOUserRole,
   ValidationAppError,
@@ -9,12 +11,24 @@ import {
   validatePassword,
   type EmailVerificationSource,
   type SysBOUser,
-} from '@manatos/shared';
+  type UiAuthenticationMethod,
+} from '@manatos/shared/modern';
 import { operationContext } from '@manatos/shared/node';
 
-import type { InMemoryDataStore } from '../../storage/in-memory-data-store.js';
+import {
+  sameUserSessionAuthority,
+  type InMemoryDataStore,
+} from '../../storage/in-memory-data-store.js';
+import { accessTokenStore, type SessionClientInfo } from '../../auth/access-token-store.js';
+import { AuthorizationService } from '../../auth/authorization-service.js';
+import {
+  activePlatformCreateDefaults,
+  activePlatformEntryFields,
+} from '../../auth/platform-policy.js';
 
 import { GenericSysBOService } from './generic-service.js';
+import { projectInverseReferences } from './runtime-record-projection.js';
+import { publicUser } from './public-record.js';
 import {
   SYSTEM_AUDIT_ACTOR,
   registrationAuditActor,
@@ -36,15 +50,16 @@ import {
 export interface CreateSysBOUserInput {
   name: string;
   email: string;
-  telephoneNumber?: string;
+  telephoneNumber?: string | null;
 
   password?: string;
 
   role?: SysBOUserRole;
+  principalId?: string | null;
 
-  firstName?: string;
-  lastName?: string;
-  description?: string;
+  firstName?: string | null;
+  lastName?: string | null;
+  description?: string | null;
 
   emailVerified?: boolean;
   emailVerificationSource?: EmailVerificationSource;
@@ -61,36 +76,93 @@ export interface CreateSysBOUserInput {
 export class SysBOUserService extends GenericSysBOService<SysBOUser> {
   constructor(store: InMemoryDataStore) {
     super(store, store.sysUsers, sysBOUsersMetadata);
+    store.onUserAuthorizationChanged = (userId) => {
+      accessTokenStore.revokeAllForUser(userId);
+    };
   }
 
-  protected override async projectRuntimeFields(user: SysBOUser): Promise<SysBOUser> {
-    const linked = (
-      await this.store.sysPrincipals.list({
-        page: 1,
-        pageSize: 2,
-        direction: 'asc',
-        filters: { userId: user.id },
-      })
-    ).items;
-    if (linked.length > 1) {
-      throw new ValidationAppError(
-        `User '${user.id}' is linked to multiple Principals.`,
-        'The User-to-Principal relationship violates one-to-one cardinality.',
-      );
-    }
-    return { ...user, principalId: linked[0]?.id ?? null };
+  /** All sign-in methods must issue a token against the same committed authority.
+   * Reject stale authentication information obtained before a change or during an unfinished write. */
+  issueSession(
+    user: SysBOUser,
+    lifetimeMinutes: number,
+    clientInfo: SessionClientInfo,
+    method: UiAuthenticationMethod | null,
+  ) {
+    const committed = this.store.committedUser(user.id);
+    if (
+      !committed?.enabled ||
+      !committed.emailVerified ||
+      !sameUserSessionAuthority(committed, user) ||
+      (method === 'password' && committed.passwordHash !== user.passwordHash)
+    )
+      throw new AuthenticationError();
+    const permissions = new AuthorizationService(this.store).sessionPermissions({
+      userId: committed.id,
+      userName: committed.name,
+      role: committed.role,
+      platformId: committed.platformId,
+    });
+    const projection = publicUser(committed);
+    const token = accessTokenStore.create(
+      { ...committed, permissions },
+      lifetimeMinutes,
+      clientInfo,
+      method,
+    );
+    return { ...token, user: { ...projection, permissions: token.permissions } };
+  }
+
+  getCommittedUser(id: string, resolveInverse = true): SysBOUser | null {
+    const user = this.store.committedUser(id);
+    if (!user || !resolveInverse) return user;
+    // Account uses canonical User Fields and the committed relationship snapshot.
+    return projectInverseReferences(
+      this.store,
+      sysBOUsersMetadata.key,
+      sysBOUsersMetadata.fieldDefinition,
+      user as unknown as Readonly<Record<string, unknown>>,
+      (key) => this.store.committedAuthorizationRows(key),
+    ) as unknown as SysBOUser;
   }
 
   protected override async applyNonPersistentUpdates(
     userId: string,
     changes: Readonly<Record<string, unknown>>,
     actor: AuditActor,
+    mode: 'create' | 'edit',
   ): Promise<void> {
     if (!Object.prototype.hasOwnProperty.call(changes, 'principalId')) return;
     const desired =
       changes.principalId == null || changes.principalId === ''
         ? null
         : String(changes.principalId);
+    if (mode === 'create' && desired === null) return;
+    if (actor.source === 'user') {
+      // Ordinary CRUD and Record Saving must honor the same contextual create lock.
+      if (mode === 'create' && desired) {
+        const record = await this.store.sysUsers.getById(userId);
+        if (
+          record &&
+          activePlatformEntryFields(this.store, this.metadata.key)?.('principalId', mode, {
+            ...record,
+            principalId: desired,
+          })?.editable === false
+        )
+          throw new ForbiddenAppError(
+            "Field 'principalId' is locked by the authorized Entry policy.",
+          );
+      }
+      const acting = actor.userId ? this.store.committedUser(actor.userId) : null;
+      if (
+        !hasIndependentIdentityAuthority(acting?.role) &&
+        !(desired && this.store.permitsPlatformIdentityAssignment(actor.userId, desired, userId))
+      )
+        throw new ValidationAppError(
+          'Only an Administrator or authorized platform operator can modify the User-to-Principal relationship.',
+          'Choose an eligible Person Principal.',
+        );
+    }
     const linked = (
       await this.store.sysPrincipals.list({
         page: 1,
@@ -144,7 +216,11 @@ export class SysBOUserService extends GenericSysBOService<SysBOUser> {
    * Argon2id hash.
    */
   //async createUser(input: CreateSysBOUserInput): Promise<SysBOUser> {
-  async createUser(input: CreateSysBOUserInput, actor: AuditActor): Promise<SysBOUser> {
+  async createUser(
+    input: CreateSysBOUserInput,
+    actor: AuditActor,
+    preparedValues = false,
+  ): Promise<SysBOUser> {
     return operationContext.run(
       'Prepare SysBOUser account',
 
@@ -169,7 +245,9 @@ export class SysBOUserService extends GenericSysBOService<SysBOUser> {
 
             email: input.email.trim().toLowerCase(),
 
-            ...(input.telephoneNumber ? { telephoneNumber: input.telephoneNumber } : {}),
+            ...(input.telephoneNumber !== undefined
+              ? { telephoneNumber: input.telephoneNumber }
+              : {}),
 
             emailVerified: input.emailVerified ?? false,
 
@@ -186,21 +264,30 @@ export class SysBOUserService extends GenericSysBOService<SysBOUser> {
             passwordHash,
             passwordChangedAt,
 
-            role: input.role ?? SysBOUserRole.Guest,
+            role:
+              input.role ??
+              (activePlatformCreateDefaults(this.store, this.metadata.key, {}).role as
+                SysBOUserRole | undefined) ??
+              SysBOUserRole.Guest,
 
-            ...(input.firstName
+            // Public registration must never acquire a business identity.
+            ...(actor.source !== 'self-registration' && input.principalId !== undefined
+              ? { principalId: input.principalId }
+              : {}),
+
+            ...(input.firstName !== undefined
               ? {
                   firstName: input.firstName,
                 }
               : {}),
 
-            ...(input.lastName
+            ...(input.lastName !== undefined
               ? {
                   lastName: input.lastName,
                 }
               : {}),
 
-            ...(input.description
+            ...(input.description !== undefined
               ? {
                   description: input.description,
                 }
@@ -209,6 +296,7 @@ export class SysBOUserService extends GenericSysBOService<SysBOUser> {
             enabled: input.enabled ?? true,
           },
           actor,
+          preparedValues,
         );
       },
     );
@@ -234,7 +322,7 @@ export class SysBOUserService extends GenericSysBOService<SysBOUser> {
    * The caller can never choose User/Admin here.
    */
   async registerGuest(
-    input: Omit<CreateSysBOUserInput, 'role' | 'emailVerified'>,
+    input: Omit<CreateSysBOUserInput, 'role' | 'emailVerified' | 'principalId'>,
   ): Promise<SysBOUser> {
     return this.createUser(
       {
@@ -257,13 +345,7 @@ export class SysBOUserService extends GenericSysBOService<SysBOUser> {
    * - unique email address.
    */
   async lookupByIdentity(identity: string): Promise<SysBOUser | null> {
-    const byName = await this.repository.findByUnique('name', identity);
-
-    if (byName) {
-      return byName;
-    }
-
-    return this.repository.findByUnique('email', identity.trim().toLowerCase());
+    return this.store.committedUserByIdentity(identity);
   }
 
   /**
@@ -300,11 +382,17 @@ export class SysBOUserService extends GenericSysBOService<SysBOUser> {
 
         const passwordMatches = await argon2.verify(user.passwordHash, password);
 
-        if (!passwordMatches) {
+        const committed = this.store.committedUser(user.id);
+        if (
+          !passwordMatches ||
+          !committed ||
+          !sameUserSessionAuthority(committed, user) ||
+          committed.passwordHash !== user.passwordHash
+        ) {
           throw new AuthenticationError();
         }
 
-        return user;
+        return committed;
       },
     );
   }
@@ -315,20 +403,45 @@ export class SysBOUserService extends GenericSysBOService<SysBOUser> {
    * This also allows an externally registered account to acquire
    * local email/user-name + password authentication later.
    */
-  async setPassword(id: string, password: string, actor: AuditActor): Promise<SysBOUser> {
+  async setPassword(
+    id: string,
+    password: string,
+    actor: AuditActor,
+    expected?: { passwordHash: SysBOUser['passwordHash']; recoveryEmail?: string },
+  ): Promise<SysBOUser> {
     const passwordHash = await this.hashPassword(password);
 
-    return this.update(
-      id,
-
-      {
-        passwordHash,
-
-        passwordChangedAt: new Date().toISOString(),
-      },
-
-      actor,
-    );
+    return this.store.executeTransaction(async () => {
+      // Recheck the authorized credential revision after hashing, inside the
+      // write transaction. Recovery additionally proves the delivery address.
+      const changedAt = new Date().toISOString();
+      let verification: Partial<SysBOUser> = {};
+      if (expected !== undefined) {
+        const current = await this.repository.getById(id);
+        if (
+          !current?.enabled ||
+          current.passwordHash !== expected.passwordHash ||
+          (expected.recoveryEmail !== undefined && current.email !== expected.recoveryEmail)
+        )
+          throw new AuthenticationError();
+        if (expected.recoveryEmail !== undefined && !current.emailVerified) {
+          verification = {
+            emailVerified: true,
+            emailVerifiedAt: changedAt,
+            emailVerificationSource: 'internal',
+          };
+        }
+      }
+      return this.update(
+        id,
+        {
+          passwordHash,
+          passwordChangedAt: changedAt,
+          ...verification,
+        },
+        actor,
+      );
+    });
   }
 
   /**
@@ -346,9 +459,9 @@ export class SysBOUserService extends GenericSysBOService<SysBOUser> {
     newPassword: string,
     actor: AuditActor,
   ): Promise<SysBOUser> {
-    const user = await this.get(userId);
+    const user = this.getCommittedUser(userId, false);
 
-    if (!user) {
+    if (!user?.enabled) {
       throw new AuthenticationError();
     }
 
@@ -364,7 +477,7 @@ export class SysBOUserService extends GenericSysBOService<SysBOUser> {
       }
     }
 
-    return this.setPassword(userId, newPassword, actor);
+    return this.setPassword(userId, newPassword, actor, { passwordHash: user.passwordHash });
   }
 
   /**
@@ -374,32 +487,35 @@ export class SysBOUserService extends GenericSysBOService<SysBOUser> {
     id: string,
     actor: AuditActor,
     source: EmailVerificationSource = 'internal',
+    expectedEmail?: string,
   ): Promise<SysBOUser> {
-    const user = await this.get(id);
+    const verify = async (): Promise<SysBOUser> => {
+      const user = await this.get(id);
 
-    if (!user) {
-      throw new NotFoundError('SysBOUser', id);
-    }
+      if (expectedEmail !== undefined && (!user?.enabled || user.email !== expectedEmail))
+        throw new AuthenticationError();
+      if (!user) {
+        throw new NotFoundError('SysBOUser', id);
+      }
 
-    /*
-     * Verification provenance records how the CURRENT ManatOS email first
-     * became trusted. Linking/authenticating another provider later must not
-     * rewrite that history.
-     */
-    if (user.emailVerified) {
-      return user;
-    }
+      /*
+       * Verification provenance records how the CURRENT ManatOS email first
+       * became trusted. Linking/authenticating another provider later must not
+       * rewrite that history.
+       */
+      if (user.emailVerified) return user;
 
-    return this.update(
-      id,
-
-      {
-        emailVerified: true,
-        emailVerifiedAt: new Date().toISOString(),
-        emailVerificationSource: source,
-      },
-      actor,
-    );
+      return this.update(
+        id,
+        {
+          emailVerified: true,
+          emailVerifiedAt: new Date().toISOString(),
+          emailVerificationSource: source,
+        },
+        actor,
+      );
+    };
+    return expectedEmail === undefined ? verify() : this.store.executeTransaction(verify);
   }
 
   /**

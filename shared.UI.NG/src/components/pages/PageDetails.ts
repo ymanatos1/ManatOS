@@ -1,6 +1,6 @@
 import { multilingual } from '@manatos/shared-ui';
 import { Component, input, output, computed } from '@angular/core';
-import { type MetadataLanguage } from '@manatos/shared';
+import { type MetadataLanguage } from '@manatos/shared/modern';
 
 @Component({
   selector: 'manatos-page-details',

@@ -1,6 +1,6 @@
 @if (wizard().adapter()?.targetWorkflow?.schemaPreparation) {
 <div class="storage-operation-panel mt-3" data-popup-layout-id="storage-schema-operations">
-  <h3 class="h6">{{ wizard().t('ManatOS schema', 'Σχήμα ManatOS') }}</h3>
+  <h3 class="h6">{{ wizard().t('@SETTINGS.StorageManatosSchema') }}</h3>
   <div class="d-flex flex-wrap gap-2 mb-2">
     <button
       type="button"
@@ -8,7 +8,7 @@
       [disabled]="wizard().readOnly() || wizard().busy() || !wizard().canOperate('schema/inspect')"
       (click)="wizard().operation('schema/inspect')"
     >
-      {{ wizard().t('Inspect schema', 'Έλεγχος σχήματος') }}
+      {{ wizard().t('@SETTINGS.StorageInspectSchema') }}
     </button>
     <button
       type="button"
@@ -16,10 +16,10 @@
       [disabled]="wizard().readOnly() || wizard().busy() || !wizard().canOperate('schema/prepare')"
       (click)="wizard().operation('schema/prepare')"
     >
-      {{ wizard().t('Apply required changes', 'Εφαρμογή αλλαγών') }}
+      {{ wizard().t('@SETTINGS.StorageApplyRequiredChanges') }}
     </button>
   </div>
-  <span class="small text-secondary">{{ wizard().translate(wizard().schemaState()) }}</span>
+  <span class="small text-secondary">{{ wizard().translateStatus(wizard().schemaState()) }}</span>
   @if (wizard().schemaChanges().length) {
   <ul class="small">
     @for (change of wizard().schemaChanges(); track change) {

@@ -7,6 +7,7 @@ import { createApp } from '../../src/app.js';
 import { SYSTEM_AUDIT_ACTOR } from '../../src/audit/audit-service.js';
 
 import { config } from '../../src/config.js';
+import type { ManatOSUserPermissionsContext } from '@manatos/shared/modern';
 
 import {
   createTestApi,
@@ -50,7 +51,7 @@ interface LoginData {
   sessionId: string;
   expiresInSeconds: number;
   expiresAt: string;
-  user: PublicSysBOUser;
+  user: PublicSysBOUser & { permissions: ManatOSUserPermissionsContext };
 }
 
 /**
@@ -386,9 +387,30 @@ describe('API integration - authentication and sessions', () => {
 
     expect(stillValidB.status).toBe(200);
 
-    const currentUser = queryData<PublicSysBOUser>(stillValidB.body);
+    const currentUser = queryData<PublicSysBOUser & { permissions: ManatOSUserPermissionsContext }>(
+      stillValidB.body,
+    );
 
     expect(currentUser.id).toBe(userId);
+    expect(currentUser).not.toHaveProperty('passwordHash');
+    expect(currentUser).toHaveProperty('hasPassword', true);
+    expect(currentUser).toHaveProperty('localPasswordStatus', 'Configured');
+    expect(currentUser.permissions).toEqual(secondLoginData.user.permissions);
+    expect(Object.keys(currentUser.permissions.platforms)).toEqual(['common']);
+    expect(currentUser.permissions.platforms.common.entities['sys-users']?.read).toBe(true);
+    const verification = await request(context.app)
+      .get('/api/v1/auth/me?view=session')
+      .set('Authorization', bearer(tokenB));
+    expect(verification.status).toBe(200);
+    expect(queryData(verification.body)).toEqual({
+      id: currentUser.id,
+      name: currentUser.name,
+      role: currentUser.role,
+    });
+    const revokedVerification = await request(context.app)
+      .get('/api/v1/auth/me?view=session')
+      .set('Authorization', bearer(tokenA));
+    expect(revokedVerification.status).toBe(401);
 
     /**
      * Revoke all remaining sessions for this user through B.
@@ -592,6 +614,8 @@ describe('API integration - authentication and sessions', () => {
     expect(sessionData.user.id).toBe(userId);
 
     expect(sessionData.user.hasPassword).toBe(false);
+    expect(sessionData.user.permissions.userRole).toBe('Guest');
+    expect(Object.keys(sessionData.user.permissions.platforms)).toEqual(['common']);
 
     /**
      * The resulting token must behave exactly like an ordinary
@@ -603,9 +627,12 @@ describe('API integration - authentication and sessions', () => {
 
     expect(me.status).toBe(200);
 
-    const currentUser = queryData<PublicSysBOUser>(me.body);
+    const currentUser = queryData<PublicSysBOUser & { permissions: ManatOSUserPermissionsContext }>(
+      me.body,
+    );
 
     expect(currentUser.id).toBe(userId);
+    expect(currentUser.permissions).toEqual(sessionData.user.permissions);
   });
 
   it('refuses trusted API-session creation until the user email is verified', async () => {

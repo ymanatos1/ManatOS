@@ -12,11 +12,14 @@ globalThis.manatosConfig = Object.freeze({
   /*
    * ManatOS API origin used directly by the browser.
    *
-   * Development: http://localhost:3000
+   * Development: HTTP port 3000 on the hostname serving NG1
    * Production:  https://api.manatos.info
    *
    * Because NG1 calls the API directly, this origin must be permitted by the
    * API CORS policy for the browser origin from which NG1 is being served.
+   * For LAN access, add the exact NG1 origin (e.g. http://192.168.1.179:3002)
+   * to the API deployment's CORS_ALLOWED_ORIGINS. Keep existing allowed origins.
+   * Production deployments must supply their own explicit HTTPS API origin.
    */
-  apiBaseUrl: 'http://localhost:3000',
+  apiBaseUrl: `http://${globalThis.location.hostname}:3000`,
 });

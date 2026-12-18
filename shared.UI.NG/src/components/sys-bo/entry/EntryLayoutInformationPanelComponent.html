@@ -1,0 +1,17 @@
+<section
+  class="manatos-entry-information-panel"
+  role="status"
+  [hidden]="!panel()"
+  [attr.data-entry-layout-id]="item().layoutId"
+  [attr.data-entry-component-key]="item().component.key"
+  [attr.data-entry-panel-tone]="panel()?.tone"
+  [style.--manatos-entry-span]="item().span"
+>
+  @if (panel(); as info) {
+  <div class="manatos-entry-information-heading">
+    @if (info.icon) { <i [class]="'bi bi-' + info.icon" aria-hidden="true"></i> }
+    <strong>{{ info.title }}</strong>
+  </div>
+  <div class="manatos-entry-information-text">{{ info.text }}</div>
+  }
+</section>

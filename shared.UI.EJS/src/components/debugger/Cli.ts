@@ -1,4 +1,4 @@
-import type { MetadataLanguage } from '@manatos/shared';
+import type { MetadataLanguage } from '@manatos/shared/modern';
 import {
   multilingual,
   executeCtxCliCommand,
@@ -10,7 +10,6 @@ import {
   MIN_UI_FONT_SCALE_PERCENT,
   MAX_UI_FONT_SCALE_PERCENT,
   UI_FONT_SCALE_STEP_PERCENT,
-  type ApplicationState,
   type UiCliHistoryRuntime,
   type CtxCliCommandInput,
   type UiPersistedCliSession,
@@ -35,7 +34,7 @@ export interface CliController {
 }
 
 export interface CliOptions {
-  readonly context: ApplicationState['context'];
+  readonly context: CtxCliCommandInput['context'];
   readonly startPath: string;
   readonly expressionCapabilityDelegate?: CtxCliCommandInput['expressionCapabilityDelegate'];
   readonly expressionDiagnosticSink?: CtxCliCommandInput['expressionDiagnosticSink'];

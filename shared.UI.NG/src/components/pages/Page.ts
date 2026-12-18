@@ -1,5 +1,5 @@
 import { Component, computed, input, model } from '@angular/core';
-import { resolveMetadataText, type MetadataLanguage } from '@manatos/shared';
+import { resolveMetadataText, type MetadataLanguage } from '@manatos/shared/modern';
 
 import type { UiPagePresentation } from '@manatos/shared-ui';
 

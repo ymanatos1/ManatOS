@@ -6,7 +6,7 @@
     [value]="context.level()?.data?.filters?.[filter().field] ?? ''"
     (change)="change($event)"
   >
-    <option value="">{{ context.language() === 'EL' ? 'Όλα' : 'All' }}</option>
+    <option value="">{{ uiText('ListAll', context.language()) }}</option>
     @for (option of filter().options; track option.value) {
     <option [value]="option.value">{{ option.label }}</option>
     }

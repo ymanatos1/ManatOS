@@ -32,8 +32,10 @@ export * from './policies/reactive-runtime-policy.js';
 export * from './policies/entry-aggregate-policy.js';
 
 export * from './context/context-tree-runtime.js';
+export * from './context/ctx-eval-environment.js';
 export * from './context/root-context.js';
 
+export * from './metadata/subsystems/object-catalogue.js';
 export * from './metadata/subsystems/enum-registry.js';
 export * from './metadata/subsystems/registry.js';
 export * from './metadata/subsystems/types.js';
@@ -45,3 +47,8 @@ export * from './multilingual/index.js';
 export * from './multilingual/metadata/index.js';
 
 export * from './metadata/sysbo-api-path.js';
+
+export {
+  localizeLegacyStorageMetadata,
+  localizeKnownStorageStatus,
+} from './multilingual/metadata/settings-legacy.js';

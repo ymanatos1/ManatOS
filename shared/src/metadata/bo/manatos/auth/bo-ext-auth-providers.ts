@@ -1,4 +1,8 @@
-import type { SysBOExtAuthProvider } from '../../../../domain/entities.js';
+import {
+  PROVIDER_CREDENTIAL_SAVING_OPERATION,
+  SysBOUserRole,
+  type SysBOExtAuthProvider,
+} from '../../../../domain/entities.js';
 import type { SysBOMetadata } from '../../types.js';
 import { commonSysBOFields } from '../../common.js';
 
@@ -18,6 +22,9 @@ export const sysBOExtAuthProvidersMetadata: SysBOMetadata<SysBOExtAuthProvider> 
     // `provider` is the semantic entry type even though its field is not named
     // `type`. Its canonical enum option supplies both the display label and icon.
     type: { field: 'provider' },
+  },
+  recordSavingOperations: {
+    [PROVIDER_CREDENTIAL_SAVING_OPERATION]: { roles: [SysBOUserRole.Admin] },
   },
   // Canonical fields
   fieldDefinition: {
@@ -46,6 +53,7 @@ export const sysBOExtAuthProvidersMetadata: SysBOMetadata<SysBOExtAuthProvider> 
       label: '@EN.manatos.auth.extAuthProviders.label.ClientID' /* Client ID */,
       type: 'string',
       order: 30,
+      applicationManaged: true,
 
       maxLength: 500,
     },

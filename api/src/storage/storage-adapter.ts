@@ -1,4 +1,4 @@
-import type { SysBOPictureValue } from '@manatos/shared';
+import type { SysBOPictureValue } from '@manatos/shared/modern';
 
 import type { TransactionFinalizationResult } from './transactions-support.js';
 

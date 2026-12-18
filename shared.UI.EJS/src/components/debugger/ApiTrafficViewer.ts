@@ -5,9 +5,10 @@ import {
   findApiTrafficEntry,
   projectApiTrafficEntries,
   projectApiTrafficRoutes,
+  reconcileApiTrafficView,
   toggleApiTrafficPause,
   type ApiTrafficSnapshot,
-  type ApplicationState,
+  type Ctx2ApplicationState,
 } from '@manatos/shared-ui';
 
 import {
@@ -30,7 +31,7 @@ export interface ApiTrafficViewerController {
 
 export function createApiTrafficViewer(
   document: Document,
-  state?: ApplicationState,
+  state?: Ctx2ApplicationState,
 ): ApiTrafficViewerController {
   const element = document.createElement('section');
   element.className = 'api-traffic-panel debug-panel';
@@ -38,6 +39,7 @@ export function createApiTrafficViewer(
   element.dataset.multilingualAriaLabel = 'ApiTrafficViewer';
 
   let revision = apiTrafficHistory.revision;
+  let scopeGeneration = apiTrafficHistory.snapshot().scopeGeneration;
   let selectedId: number | null = null;
   let pausedSnapshot: ApiTrafficSnapshot | null = null;
   let errorsOnly = state?.debuggerState.apiTraffic.errorsOnly ?? false;
@@ -209,6 +211,14 @@ export function createApiTrafficViewer(
 
   const unsubscribeHistory = apiTrafficHistory.subscribe((nextRevision) => {
     revision = nextRevision;
+    const next = reconcileApiTrafficView(
+      apiTrafficHistory,
+      { pausedSnapshot, selectedId },
+      scopeGeneration,
+    );
+    scopeGeneration = apiTrafficHistory.snapshot().scopeGeneration;
+    pausedSnapshot = next.pausedSnapshot;
+    selectedId = next.selectedId;
     if (!pausedSnapshot) render();
   });
   const unsubscribeState = state?.subscribe((change) => {

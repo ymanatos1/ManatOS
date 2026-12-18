@@ -31,7 +31,7 @@ describe('platform-aware licenses', () => {
       {
         name: 'Acme protoCRM 1',
         principalId: principal.id,
-        platformId: PROTOCRM_PLATFORM_ID,
+        licensedPlatformId: PROTOCRM_PLATFORM_ID,
         status: SysBOLicenseStatus.Active,
         quantity: 1,
         enabled: true,
@@ -43,7 +43,7 @@ describe('platform-aware licenses', () => {
       {
         name: 'Acme protoCRM 2',
         principalId: principal.id,
-        platformId: PROTOCRM_PLATFORM_ID,
+        licensedPlatformId: PROTOCRM_PLATFORM_ID,
         status: SysBOLicenseStatus.Active,
         quantity: 5,
         enabled: true,
@@ -61,7 +61,8 @@ describe('platform-aware licenses', () => {
       id: 'license-1',
       name: 'Entitlement',
       principalId: 'principal-1',
-      platformId: PROTOCRM_PLATFORM_ID,
+      licensedPlatformId: PROTOCRM_PLATFORM_ID,
+      platformId: null,
       status: SysBOLicenseStatus.Active,
       quantity: 1,
       enabled: true,

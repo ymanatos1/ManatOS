@@ -249,7 +249,7 @@ describe('company/platform navigation composition', () => {
     const platform = resolvePlatform(MANATOS_COMPANY);
     const playground = platform.navigation.find((item) => item.id === 'app-playground');
     expect(playground?.visible).toEqual({
-      expression: '$user?.permissions.platforms.protocrm.capabilities.platformAccess ?? false',
+      expression: '$user?.permissions.platforms.protocrm?.capabilities.platformAccess ?? false',
     });
   });
 
@@ -271,82 +271,44 @@ describe('company/platform navigation composition', () => {
       entityKey: 'sys-applications',
     });
     expect(platformById.get('app-playground')).toMatchObject({
-      requiresEntityRead: 'sys-applications',
+      requiresEntityKeys: ['sys-applications'],
     });
+    expect(platformById.get('app-playground')?.requiresEntityRead).toBeUndefined();
   });
 
-  it('keeps User/Guest Apps Playground execution-gated while allowing Superuser execution', () => {
-    for (const role of [SysBOUserRole.Guest, SysBOUserRole.User]) {
-      const unlicensed = navigationFor(
-        role,
-        true,
-        MANATOS_COMPANY,
-        resolvePlatform(MANATOS_COMPANY),
-        navigationAccess(role, false),
-      );
-      expect(unlicensed.vertical.some((item) => item.id === 'app-playground')).toBe(false);
-      expect(unlicensed.horizontal.some((item) => item.id === 'app-playground')).toBe(false);
-      expect(
-        unlicensed.vertical
-          .find((item) => item.id === 'administration')
-          ?.children?.some((item) => item.id === 'applications'),
-      ).toBe(false);
+  it('gates Apps Playground by platform access, not administrative Application reads', () => {
+    const cases = [
+      [SysBOUserRole.Guest, false, false],
+      [SysBOUserRole.User, false, false],
+      [SysBOUserRole.User, false, true],
+      [SysBOUserRole.User, true, false],
+      [SysBOUserRole.User, true, true],
+      [SysBOUserRole.Superuser, false, true],
+      [SysBOUserRole.Superuser, true, false],
+      [SysBOUserRole.Superuser, true, true],
+      [SysBOUserRole.Admin, false, true],
+      [SysBOUserRole.Admin, true, false],
+      [SysBOUserRole.Admin, true, true],
+    ] as const;
 
-      const platformOnly = navigationFor(
+    for (const [role, platformAccess, applicationRead] of cases) {
+      const navigation = navigationFor(
         role,
         true,
         MANATOS_COMPANY,
         resolvePlatform(MANATOS_COMPANY),
-        navigationAccess(role, true),
+        navigationAccess(role, platformAccess, applicationRead),
       );
-      expect(platformOnly.vertical.some((item) => item.id === 'app-playground')).toBe(false);
-      expect(platformOnly.horizontal.some((item) => item.id === 'app-playground')).toBe(false);
+      expect(navigation.vertical.some((item) => item.id === 'app-playground')).toBe(platformAccess);
+      expect(navigation.horizontal.some((item) => item.id === 'app-playground')).toBe(
+        platformAccess,
+      );
       expect(
-        platformOnly.vertical
+        navigation.vertical
           .find((item) => item.id === 'administration')
           ?.children?.some((item) => item.id === 'applications'),
-      ).toBe(false);
-
-      const fullyAuthorized = navigationFor(
-        role,
-        true,
-        MANATOS_COMPANY,
-        resolvePlatform(MANATOS_COMPANY),
-        navigationAccess(role, true, true),
-      );
-      expect(fullyAuthorized.vertical.some((item) => item.id === 'app-playground')).toBe(true);
-      expect(fullyAuthorized.horizontal.some((item) => item.id === 'app-playground')).toBe(true);
-      expect(
-        fullyAuthorized.vertical
-          .find((item) => item.id === 'administration')
-          ?.children?.some((item) => item.id === 'applications'),
-      ).toBe(true);
+      ).toBe(applicationRead);
     }
-
-    const superuser = navigationFor(
-      SysBOUserRole.Superuser,
-      true,
-      MANATOS_COMPANY,
-      resolvePlatform(MANATOS_COMPANY),
-      navigationAccess(SysBOUserRole.Superuser, true),
-    );
-    expect(superuser.vertical.some((item) => item.id === 'app-playground')).toBe(true);
-    expect(superuser.horizontal.some((item) => item.id === 'app-playground')).toBe(true);
-    expect(
-      superuser.vertical
-        .find((item) => item.id === 'administration')
-        ?.children?.some((item) => item.id === 'applications'),
-    ).toBe(true);
-
-    const admin = navigationFor(
-      SysBOUserRole.Admin,
-      true,
-      MANATOS_COMPANY,
-      resolvePlatform(MANATOS_COMPANY),
-      navigationAccess(SysBOUserRole.Admin, true),
-    );
-    expect(admin.vertical.some((item) => item.id === 'app-playground')).toBe(true);
-    expect(admin.horizontal.some((item) => item.id === 'app-playground')).toBe(true);
   });
 
   it('gives Guest access to the Users area without exposing unrelated administration entities', () => {

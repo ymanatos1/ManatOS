@@ -1,91 +1,374 @@
-import { uiEntryProjectRecord } from '../../components/entry/EntryMetadata.js';
+import { fetchUiHostTransport, uiRetryAfterSeconds } from '../host-transport.js';
+import { AuthApiFailure } from '../auth/workflows.js';
 import {
-  allSysBOMetadata,
+  UiTransportFailure,
+  type UiTransportExchange,
+  type UiTransportFailureKind,
+} from '../../api/transport-failure.js';
+import { referenceSelectionRules } from '../../components/entry/reference-selection-rules.js';
+import { isDeepStrictEqual } from 'node:util';
+import { uiPlatformImageUrl } from '../../browser/ui-platform-request.js';
+import {
+  sanitizeApiTrafficBody,
+  captureApiTrafficDiagnostics,
+  sanitizedTrafficPath,
+  UI_SURFACE_UPSTREAM_TRACE,
+} from '../../debugger/api-traffic-history.js';
+import {
+  UI_ENTRY_SAVE_REFRESH_REQUIRED,
+  type UiEntryDeleteImpact,
+} from '../../runtime/surface/resource-port.js';
+import { uiEntryProjectRecord } from '../../components/entry/EntryMetadata.js';
+import type { UiRuntimeCatalogue } from '../../runtime/ctx2-ui-root.js';
+import {
+  uiReferencePlatformExceptions,
+  uiReferencePlatformMatches,
+} from '../../components/list/ListSuperFilters.js';
+import { entryPolicyReferenceProjectionField } from '../../policies/platform-entry-policy.js';
+import {
+  COMMON_PLATFORM_SELECTION,
+  DEFAULT_API_DIAGNOSTICS_MODE,
+  MANATOS_API_DIAGNOSTICS_HEADER,
+  MANATOS_API_DIAGNOSTICS_ENVELOPE_HEADER,
+  apiDiagnosticsModeHeaderValue,
+  isApiDiagnosticsResponseEnvelope,
+  DIAGNOSTIC_LIMITS,
+  DiagnosticBudget,
+  diagnosticJsonBytes,
+  type ApiRequestDiagnostics,
+  allManatOSEntityDeclarations,
+  createRuntimeSemanticContext,
+  resolvePlatform,
+  type SysBOMetadata,
+  type SysBOUIMetadata,
+  type SysBOEnumItemMetadata,
   apiPathFor,
+  RECORD_SAVING_PATH,
+  RECORD_SAVING_REVISION,
+  RECORD_SAVING_REPLAY_CHANGED,
+  RECORD_SAVING_NOTICE,
+  parseRecordSavingPayload,
+  recordSavingRecoveryRequest,
+  readRecordSavingDeletionConfirmation,
+  type RecordSavingDeletionConfirmation,
+  RECORD_SAVING_CHILD_OPERATIONS,
+  assertRecordSavingOperations,
+  type RecordSavingOperations,
+  type RecordSavingPayload,
   entryNameSource,
   entryPhotoField,
   entryTypeSource,
   relationshipForField,
-  enumItemsForField,
-  evaluateExpression,
+  MANATOS_COMPANY,
+  evaluateExpressionScoped as evaluateExpression,
+  recordEvalEnvironment,
   type ManatOSEntryValueSourceMetadata,
-} from '@manatos/shared';
-/** Sanitized upstream request facts; never includes headers, tokens or response bodies. */
+} from '@manatos/shared/modern';
+/** Read effective BO metadata from the canonical platform composition for this request. */
+function resourceEntityMetadata(
+  entityKey: string,
+  platformId?: string,
+  runtime?: UiRuntimeCatalogue | null,
+): SysBOMetadata<Record<string, unknown>> | null {
+  if (!Object.hasOwn(allManatOSEntityDeclarations, entityKey)) return null;
+  const metadata = (
+    runtime === undefined ? resourceRuntimeCatalogue(platformId) : runtime
+  )?.entityMetadata(entityKey);
+  return (metadata as SysBOMetadata<Record<string, unknown>> | null | undefined) ?? null;
+}
+
+/** Request-selected semantic input for headless Entry calculation; never a second live catalogue. */
+function resourceRuntimeCatalogue(platformId?: string): UiRuntimeCatalogue | null {
+  const platform =
+    platformId === COMMON_PLATFORM_SELECTION
+      ? null
+      : platformId
+        ? MANATOS_COMPANY.platforms.find(
+            (candidate) => candidate.enabled && candidate.id === platformId,
+          )
+        : resolvePlatform(MANATOS_COMPANY);
+  if (platform === undefined) return null;
+  const semantic = createRuntimeSemanticContext(MANATOS_COMPANY, platform);
+  const entities = new Map(Object.values(semantic.entities).map((item) => [item.key, item]));
+  const enums = new Map(Object.values(semantic.enums).map((item) => [item.key, item]));
+  const entity = (key: string) => entities.get(key);
+  return {
+    // Legacy callers may omit selection; modern resource requests send it explicitly.
+    currentPlatformId: platformId === undefined ? undefined : (platform?.id ?? null),
+    entityMetadata: (key) => {
+      const item = entity(key);
+      if (!item?.metadata) return null;
+      return {
+        ...(item.metadata as Record<string, unknown>),
+        key: item.key,
+        name: item.name,
+        subsystem: item.subsystem,
+      } as SysBOMetadata<Record<string, unknown>>;
+    },
+    entityUIMetadata: (key) => {
+      const item = entity(key);
+      return item?.['ui-metadata']
+        ? ({ ...(item['ui-metadata'] as Record<string, unknown>), key } as SysBOUIMetadata)
+        : null;
+    },
+    enumItems: (key) => {
+      const definition = enums.get(key);
+      return definition ? (Object.values(definition.values) as SysBOEnumItemMetadata[]) : null;
+    },
+  };
+}
+
+/** Sanitized facts for one actual upstream exchange. */
 export interface UiSurfaceUpstreamExchange {
   readonly method: string;
   readonly path: string;
   readonly status: number;
-  readonly durationMs: number;
-  readonly statusText?: string;
+  durationMs: number;
+  statusText?: string;
+  transportFailureKind?: UiTransportFailureKind;
   readonly requestHeaders?: Readonly<Record<string, string>>;
   readonly responseHeaders?: Readonly<Record<string, string>>;
+  readonly requestBody?: unknown;
+  /** Filled when the existing resource consumer reads the JSON body. */
+  responseBody?: unknown;
+  diagnostics?: ApiRequestDiagnostics;
 }
-export type UiSurfaceUpstreamObserver = (exchange: UiSurfaceUpstreamExchange) => void;
+export type UiSurfaceUpstreamObserver = ((exchange: UiSurfaceUpstreamExchange) => void) & {
+  diagnosticsAllowed?: boolean;
+};
 
-/** Scope the upstream trace to one authenticated UI resource response. */
+type JsonResourceResponse = Pick<Response, 'ok' | 'status' | 'json'>;
+
+/** Scope the existing upstream trace to one authenticated resource response. */
 export function createUiSurfaceResponseTrace(
-  setHeader: (name: string, value: string) => void,
+  locals: Record<string, unknown>,
 ): UiSurfaceUpstreamObserver {
   const exchanges: UiSurfaceUpstreamExchange[] = [];
+  locals[UI_SURFACE_UPSTREAM_TRACE] = exchanges;
   return (exchange) => {
-    if (exchanges.length >= 24) return;
-    exchanges.push(exchange);
-    setHeader('x-manatos-surface-upstream', JSON.stringify(exchanges));
+    if (exchanges.length < 24) exchanges.push(exchange);
   };
+}
+
+/** Select only the authorized members represented by the sanitized candidate.
+ * Do not disclose raw upstream data that the host deliberately did not return
+ * (e.g. entire reference candidates or a record after permission revocation). */
+function authorizedTraceShape(shape: unknown, authorized: unknown): unknown {
+  if (!shape || typeof shape !== 'object') return authorized;
+  if (Array.isArray(shape)) {
+    if (!Array.isArray(authorized) || authorized.length !== shape.length) return undefined;
+    return shape.map((item, index) => authorizedTraceShape(item, authorized[index]));
+  }
+  if (!authorized || typeof authorized !== 'object' || Array.isArray(authorized)) return undefined;
+  const record = authorized as Record<string, unknown>;
+  // Retain a contextual sensitivity declaration when comparing a narrower shape.
+  // Otherwise a value masked in the authorized body could reappear in the trace.
+  if (record.sensitive === true && !Object.hasOwn(shape, 'sensitive')) return undefined;
+  return Object.fromEntries(
+    Object.entries(shape)
+      .filter(([key]) => Object.hasOwn(record, key))
+      .map(([key, value]) => [key, authorizedTraceShape(value, record[key])]),
+  );
+}
+
+/** Keep payloads out of HTTP headers. Return only bounded diagnostics alongside
+ * the existing resource envelope, without changing its business data. */
+export function uiSurfaceResponseEnvelope<T extends object>(
+  locals: Record<string, unknown>,
+  envelope: T,
+): T & { [UI_SURFACE_UPSTREAM_TRACE]?: UiSurfaceUpstreamExchange[] } {
+  const captured = locals[UI_SURFACE_UPSTREAM_TRACE] as UiSurfaceUpstreamExchange[] | undefined;
+  if (!captured?.length) return envelope;
+  try {
+    const bodyBudget = new DiagnosticBudget(DIAGNOSTIC_LIMITS.requestBytes);
+    const diagnosticBudget = new DiagnosticBudget(DIAGNOSTIC_LIMITS.requestBytes);
+    const boundedBody = (body: unknown): unknown => {
+      if (body === undefined) return undefined;
+      if (bodyBudget.capture(body, 1)) return body;
+      const marker = '[Body omitted: trace limit exceeded]';
+      return bodyBudget.capture(marker, 1) ? marker : undefined;
+    };
+    const exchanges = captured.map((exchange) => {
+      const { requestBody, responseBody, diagnostics, ...facts } = exchange;
+      const authorizedBody =
+        responseBody !== undefined &&
+        isDeepStrictEqual(
+          responseBody,
+          sanitizeApiTrafficBody(authorizedTraceShape(responseBody, envelope)),
+        )
+          ? responseBody
+          : undefined;
+      // Bound the complete diagnostic projection, including names and array overhead.
+      // A diagnostic failure cannot consume the existing business-body budget.
+      let boundedDiagnostics: ApiRequestDiagnostics | undefined;
+      if (diagnostics && diagnosticBudget.remaining > 0) {
+        try {
+          const projected = captureApiTrafficDiagnostics(
+            diagnostics,
+            Math.max(0, diagnosticBudget.remaining - 1),
+          );
+          if (projected && diagnosticBudget.take(diagnosticJsonBytes(projected) + 1))
+            boundedDiagnostics = projected;
+        } catch {
+          // Optional diagnostics must not remove previously captured body data.
+        }
+      }
+      // Preserve every exchange's status/path even if the body budget is spent.
+      return {
+        ...facts,
+        ...(boundedDiagnostics ? { diagnostics: boundedDiagnostics } : {}),
+        ...(requestBody === undefined ? {} : { requestBody: boundedBody(requestBody) }),
+        ...(authorizedBody === undefined ? {} : { responseBody: boundedBody(authorizedBody) }),
+      };
+    });
+    return { ...envelope, [UI_SURFACE_UPSTREAM_TRACE]: exchanges };
+  } catch {
+    // Diagnostics are optional and must never alter the resource outcome.
+    return envelope;
+  }
 }
 
 async function tracedResourceFetch(
   url: string,
-  init: RequestInit,
+  request: RequestInit & { jsonBody?: unknown },
   observe?: UiSurfaceUpstreamObserver,
-): Promise<Response> {
+  platformId?: string,
+): Promise<JsonResourceResponse> {
+  const { jsonBody, ...init } = request;
   const started = Date.now();
   let status = 0;
   let statusText = '';
+  let requestId: string | undefined;
+  let transportFailureKind: UiTransportFailureKind | undefined;
   const responseHeaders: Record<string, string> = {};
+  let exchange: UiSurfaceUpstreamExchange | undefined;
+  let capturedDiagnostics: ApiRequestDiagnostics | undefined;
+  let capturedBody: unknown;
   try {
-    const response = await fetch(url, init);
+    const headers = new Headers(init.headers);
+    if (platformId) headers.set('x-manatos-platform-id', platformId);
+    if (observe?.diagnosticsAllowed)
+      headers.set(
+        MANATOS_API_DIAGNOSTICS_HEADER,
+        apiDiagnosticsModeHeaderValue(DEFAULT_API_DIAGNOSTICS_MODE),
+      );
+    const upstream = await fetchUiHostTransport('host-resource', url, {
+      ...init,
+      headers,
+      ...(jsonBody === undefined ? {} : { body: JSON.stringify(jsonBody) }),
+    });
+    const { response } = upstream;
+    requestId = upstream.requestId;
     status = response.status;
     statusText = response.statusText;
-    // Only allowlisted transport facts are exposed to the browser. Never the
-    // bearer token, set-cookie, or arbitrary upstream headers.
-    for (const name of ['content-type', 'content-length', 'x-request-id']) {
+    for (const name of [
+      'content-type',
+      'content-length',
+      'x-request-id',
+      'x-manatos-transaction-id',
+      MANATOS_API_DIAGNOSTICS_ENVELOPE_HEADER,
+    ]) {
       const value = response.headers.get(name);
       if (value) responseHeaders[name] = value.slice(0, 256);
     }
-    return response;
+    const readBody = () =>
+      upstream
+        .read((value) => value.json())
+        .catch((error: unknown) => {
+          if (error instanceof UiTransportFailure) {
+            transportFailureKind = error.diagnostic.kind;
+            statusText = error.message;
+            if (exchange) {
+              exchange.transportFailureKind = transportFailureKind;
+              exchange.statusText = statusText;
+              exchange.durationMs = error.diagnostic.durationMs;
+            }
+            // If HTTP already rejected the request, preserve that status.
+            if (response.ok) throw resourceApiUnavailable();
+          }
+          throw error;
+        });
+    let parsed: Promise<unknown> | undefined;
+    const readJson = (): Promise<unknown> =>
+      (parsed ??= readBody().then((payload: unknown) => {
+        const envelope = isApiDiagnosticsResponseEnvelope(
+          payload,
+          response.headers.get(MANATOS_API_DIAGNOSTICS_ENVELOPE_HEADER),
+        )
+          ? payload
+          : null;
+        const body = envelope ? envelope.response : payload;
+        if (!observe) return body;
+        try {
+          if (envelope && observe.diagnosticsAllowed) {
+            capturedDiagnostics = captureApiTrafficDiagnostics(envelope.$manatosDiagnostics);
+            if (exchange && capturedDiagnostics) exchange.diagnostics = capturedDiagnostics;
+          }
+          capturedBody = sanitizeApiTrafficBody(body);
+          if (exchange) exchange.responseBody = capturedBody;
+        } catch {
+          // A diagnostic observer must not interfere with the JSON consumer.
+        }
+        return body;
+      }));
+    // Some resource consumers reject a non-OK response without reading its body.
+    // Capture authorized diagnostics from those errors as well, without a second parse.
+    if (observe?.diagnosticsAllowed && !response.ok) await readJson().catch(() => undefined);
+    return { ok: response.ok, status: response.status, json: readJson };
+  } catch (error) {
+    if (error instanceof UiTransportFailure) {
+      statusText = error.message;
+      requestId = error.diagnostic.requestId;
+      transportFailureKind = error.diagnostic.kind;
+      throw resourceApiUnavailable();
+    }
+    throw error;
   } finally {
     if (observe) {
-      const parsed = new URL(url);
-      // The debugger must not receive credentials accidentally added to URLs.
-      for (const key of parsed.searchParams.keys())
-        if (/authorization|cookie|token|password|secret|credential|api[-_]?key|session/i.test(key))
-          parsed.searchParams.set(key, '[REDACTED]');
       try {
-        observe({
+        const outgoing = new Headers(init.headers);
+        const requestHeaders: Record<string, string> = {};
+        for (const name of [
+          'accept',
+          'content-type',
+          'x-client-name',
+          'x-manatos-transaction-id',
+        ]) {
+          const value = outgoing.get(name);
+          if (value) requestHeaders[name] = value.slice(0, 256);
+        }
+        if (requestId) requestHeaders['x-request-id'] = requestId;
+        if (platformId) requestHeaders['x-manatos-platform-id'] = platformId;
+        if (outgoing.has('authorization')) requestHeaders.authorization = '[REDACTED]';
+        if (outgoing.has('x-internal-api-key')) requestHeaders['x-internal-api-key'] = '[REDACTED]';
+        exchange = {
           method: init.method ?? 'GET',
-          path: parsed.pathname + parsed.search,
+          path: sanitizedTrafficPath(url),
           status,
           statusText,
+          ...(transportFailureKind ? { transportFailureKind } : {}),
           durationMs: Math.max(0, Date.now() - started),
-          // Safe, actual request headers; the private Authorization value is
-          // represented only by a redacted placeholder.
-          requestHeaders: (() => {
-            const outgoing = new Headers(init.headers);
-            const safe: Record<string, string> = {};
-            for (const name of ['accept', 'content-type', 'x-client-name']) {
-              const value = outgoing.get(name);
-              if (value) safe[name] = value.slice(0, 256);
-            }
-            if (outgoing.has('authorization')) safe.authorization = '[REDACTED]';
-            return safe;
-          })(),
+          requestHeaders,
           responseHeaders,
-        });
+          ...(capturedDiagnostics ? { diagnostics: capturedDiagnostics } : {}),
+          ...(capturedBody === undefined ? {} : { responseBody: capturedBody }),
+          ...(jsonBody === undefined ? {} : { requestBody: sanitizeApiTrafficBody(jsonBody) }),
+        };
+        observe(exchange);
       } catch {
         // Observability must not alter a resource request's outcome.
       }
     }
+  }
+}
+
+/** Existing optional JSON decoding must not swallow a successful HTTP response's transport failure. */
+async function resourceJsonOrNull(response: JsonResourceResponse): Promise<unknown> {
+  try {
+    return await response.json();
+  } catch (error) {
+    if (error instanceof UiSysBOResourceFailure) throw error;
+    return null;
   }
 }
 
@@ -96,6 +379,7 @@ export async function requestAuthenticatedSysBOList(
   entityKey: string,
   raw: Readonly<Record<string, unknown>>,
   observe?: UiSurfaceUpstreamObserver,
+  platformId?: string,
 ): Promise<{
   items: Record<string, unknown>[];
   paging: { total: number; page: number; pageSize: number; totalPages: number };
@@ -103,7 +387,8 @@ export async function requestAuthenticatedSysBOList(
   references: Record<string, Record<string, unknown>[]>;
   imageVariants: Record<string, unknown>;
 }> {
-  if (!Object.hasOwn(allSysBOMetadata, entityKey))
+  const runtime = resourceRuntimeCatalogue(platformId);
+  if (resourceEntityMetadata(entityKey, platformId, runtime) === null)
     throw new UiSysBOResourceFailure(400, 'Unknown entity.');
   const path = apiPathFor(entityKey); // strict allowlist, never use untrusted URL segments
   const defaults = [2, 5, 10, 20, 50, 100];
@@ -116,6 +401,7 @@ export async function requestAuthenticatedSysBOList(
         signal: AbortSignal.timeout(5000),
       },
       observe,
+      platformId,
     );
     if (response.ok) {
       const body = (await response.json()) as { data?: { ui?: { pageSizeOptions?: unknown } } };
@@ -142,14 +428,7 @@ export async function requestAuthenticatedSysBOList(
     includeReferences: 'true',
     variant: 'thumbnail',
   });
-  const metadata = (
-    allSysBOMetadata as Readonly<
-      Record<
-        string,
-        { fieldDefinition: Readonly<Record<string, { sensitive?: boolean; persistent?: boolean }>> }
-      >
-    >
-  )[entityKey]!;
+  const metadata = resourceEntityMetadata(entityKey, platformId, runtime)!;
   const allowed = metadata.fieldDefinition;
   for (const [key, value] of Object.entries(raw)) {
     if (typeof value !== 'string') continue;
@@ -165,8 +444,13 @@ export async function requestAuthenticatedSysBOList(
     params.set('sort', raw.sort);
     if (raw.direction === 'desc') params.set('direction', 'desc');
   }
+  if (raw.listExceptions !== undefined) {
+    if (typeof raw.listExceptions !== 'string')
+      throw new UiSysBOResourceFailure(400, 'Invalid list exception expression.');
+    params.set('listExceptions', raw.listExceptions);
+  }
   const target = `${apiBaseUrl}/api/v1/${path}?${params.toString()}`;
-  let response: Response;
+  let response: JsonResourceResponse;
   try {
     response = await tracedResourceFetch(
       target,
@@ -179,14 +463,16 @@ export async function requestAuthenticatedSysBOList(
         signal: AbortSignal.timeout(15000),
       },
       observe,
+      platformId,
     );
-  } catch {
-    throw new UiSysBOResourceFailure(503, 'API unavailable.');
+  } catch (error) {
+    rethrowResourceTransport(error, 'API unavailable.');
   }
   let envelope: unknown;
   try {
     envelope = await response.json();
-  } catch {
+  } catch (error) {
+    if (error instanceof UiSysBOResourceFailure) throw error;
     throw new UiSysBOResourceFailure(response.ok ? 502 : response.status, 'Invalid API response.');
   }
   if (!response.ok)
@@ -208,24 +494,165 @@ export async function requestAuthenticatedSysBOList(
   const references: Record<string, Record<string, unknown>[]> = Object.create(null);
   if (rawReferences && typeof rawReferences === 'object' && !Array.isArray(rawReferences)) {
     for (const [key, value] of Object.entries(rawReferences)) {
-      if (!Object.hasOwn(allSysBOMetadata, key) || !Array.isArray(value)) continue;
+      if (resourceEntityMetadata(key, platformId, runtime) === null || !Array.isArray(value))
+        continue;
       references[key] = value.filter(
         (row): row is Record<string, unknown> =>
           Boolean(row) && typeof row === 'object' && !Array.isArray(row),
       );
     }
   }
-  const imageVariants = resourceImageVariants((data as { imageVariants?: unknown }).imageVariants);
+  const imageVariants = resourceImageVariants(
+    (data as { imageVariants?: unknown }).imageVariants,
+    platformId,
+    runtime,
+  );
   return { ...result, pageSizeOptions, references, imageVariants };
 }
+/** Canonical authenticated provider catalogue for server-side credential tests and help. */
+export async function fetchAuthenticatedProviderDefinitions(
+  apiBaseUrl: string,
+  accessToken: string,
+  observe?: UiSurfaceUpstreamObserver,
+  platformId?: string,
+): Promise<{
+  providers: Array<{
+    provider: string;
+    scope: string[];
+    tenant?: string;
+    generalHelp: unknown;
+    secretsHelp: unknown;
+  }>;
+}> {
+  const response = await tracedResourceFetch(
+    `${apiBaseUrl}/api/v1/SysExtAuthProviders/definitions`,
+    {
+      headers: {
+        accept: 'application/json',
+        authorization: `Bearer ${accessToken}`,
+        'x-client-name': 'ManatOS UI Surface',
+      },
+      signal: AbortSignal.timeout(15000),
+    },
+    observe,
+    platformId,
+  );
+  const envelope = (await resourceJsonOrNull(response)) as {
+    success?: unknown;
+    data?: { providers?: unknown };
+    error?: { code?: unknown };
+  } | null;
+  if (!response.ok)
+    throw new UiSysBOResourceFailure(
+      response.status,
+      'Provider help unavailable.',
+      typeof envelope?.error?.code === 'string' ? envelope.error.code : 'AUTH_FAILED',
+    );
+  const providers = envelope?.data?.providers;
+  if (
+    envelope?.success !== true ||
+    !Array.isArray(providers) ||
+    providers.length > 64 ||
+    !providers.every(
+      (item) =>
+        item &&
+        typeof item === 'object' &&
+        !Array.isArray(item) &&
+        typeof item.provider === 'string' &&
+        Array.isArray(item.scope) &&
+        item.scope.every((scope: unknown) => typeof scope === 'string') &&
+        (item.tenant === undefined || typeof item.tenant === 'string'),
+    )
+  )
+    throw new UiSysBOResourceFailure(502, 'Invalid provider help catalogue.');
+  return {
+    providers: providers.map((item) => ({
+      provider: item.provider as string,
+      scope: item.scope as string[],
+      ...(item.tenant === undefined ? {} : { tenant: item.tenant as string }),
+      generalHelp: item.generalHelp,
+      secretsHelp: item.secretsHelp,
+    })),
+  };
+}
+
+/** Authenticated help projection: preserve the existing public field allowlist. */
+export async function requestAuthenticatedProviderDefinitions(
+  apiBaseUrl: string,
+  accessToken: string,
+  observe?: UiSurfaceUpstreamObserver,
+  platformId?: string,
+): Promise<{ providers: Readonly<Record<string, unknown>>[] }> {
+  const { providers } = await fetchAuthenticatedProviderDefinitions(
+    apiBaseUrl,
+    accessToken,
+    observe,
+    platformId,
+  );
+  return {
+    providers: providers.map(({ provider, generalHelp, secretsHelp }) => ({
+      provider,
+      generalHelp,
+      secretsHelp,
+    })),
+  };
+}
+
 export class UiSysBOResourceFailure extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly code?: string,
+    readonly execution?: 'rejected-before-dispatch' | 'rejected' | 'unknown',
+    readonly deletionConfirmation?: RecordSavingDeletionConfirmation,
+    readonly retryAfterSeconds?: number,
   ) {
     super(message);
     this.name = 'UiSysBOResourceFailure';
   }
+}
+/** Picture routes may fail at either the session preflight or resource read.
+ * Preserve authoritative HTTP failures; unknown exceptions expose no details. */
+export function uiPictureResourceFailure(error: unknown): {
+  status: number;
+  code: string;
+  message: string;
+  retryAfterSeconds?: number;
+} {
+  if (error instanceof AuthApiFailure)
+    return {
+      status: error.status,
+      code: error.code,
+      message: error.userMessage,
+      retryAfterSeconds: error.retryAfterSeconds,
+    };
+  if (error instanceof UiSysBOResourceFailure)
+    return {
+      status: error.status,
+      code: error.code === 'API_UNAVAILABLE' ? error.code : 'RESOURCE_UNAVAILABLE',
+      message: error.message,
+      retryAfterSeconds: error.retryAfterSeconds,
+    };
+  return { status: 503, code: 'RESOURCE_UNAVAILABLE', message: 'Picture resource unavailable.' };
+}
+/** Transport loss never proves that a dispatched mutation was rejected. */
+function resourceApiUnavailable(
+  message = 'API unavailable.',
+  execution: UiSysBOResourceFailure['execution'] = 'unknown',
+): UiSysBOResourceFailure {
+  return new UiSysBOResourceFailure(503, message, 'API_UNAVAILABLE', execution);
+}
+function rethrowResourceTransport(
+  error: unknown,
+  message: string,
+  execution?: UiSysBOResourceFailure['execution'],
+): never {
+  if (
+    error instanceof UiTransportFailure ||
+    (error instanceof UiSysBOResourceFailure && error.code === 'API_UNAVAILABLE')
+  )
+    throw resourceApiUnavailable(message, execution);
+  throw error;
 }
 function boundedInteger(raw: unknown, minimum: number, maximum: number, fallback: number): number {
   const number = Number(raw);
@@ -242,14 +669,19 @@ async function entryReferenceCatalogues(
   sourceId: string,
   record: Readonly<Record<string, unknown>>,
   observe?: UiSurfaceUpstreamObserver,
+  platformId?: string,
+  runtime?: UiRuntimeCatalogue | null,
 ): Promise<{
   rows: Record<string, Record<string, unknown>[]>;
   statuses: Record<string, 'unavailable' | 'unauthorized' | 'partial'>;
 }> {
-  const entity = allSysBOMetadata[sourceEntity as keyof typeof allSysBOMetadata];
+  if (runtime === undefined) runtime = resourceRuntimeCatalogue(platformId);
+  const entity = resourceEntityMetadata(sourceEntity, platformId, runtime);
   const result: Record<string, Record<string, unknown>[]> = Object.create(null);
   const statuses: Record<string, 'unavailable' | 'unauthorized' | 'partial'> = Object.create(null);
   if (!entity) return { rows: result, statuses };
+  // The BFF is only a display-candidate filter. API reference-choice remains
+  // authoritative. Use the same effective platform metadata constructor.
   const requests = new Map<string, Promise<Record<string, unknown>[]>>();
   const catalogue = (key: string): Promise<Record<string, unknown>[]> => {
     const existing = requests.get(key);
@@ -257,8 +689,11 @@ async function entryReferenceCatalogues(
     const job = (async () => {
       try {
         const path = apiPathFor(key);
+        const scope = uiReferencePlatformExceptions(key, runtime ?? undefined);
+        const query = new URLSearchParams({ pageSize: '500', sort: 'createdAt', direction: 'asc' });
+        if (scope) query.set('listExceptions', scope.source);
         const response = await tracedResourceFetch(
-          `${apiBaseUrl}/api/v1/${path}?pageSize=500&sort=createdAt&direction=asc`,
+          `${apiBaseUrl}/api/v1/${path}?${query}`,
           {
             headers: {
               accept: 'application/json',
@@ -268,6 +703,7 @@ async function entryReferenceCatalogues(
             signal: AbortSignal.timeout(15000),
           },
           observe,
+          platformId,
         );
         if (!response.ok) {
           statuses[key] =
@@ -285,7 +721,10 @@ async function entryReferenceCatalogues(
           statuses[key] = 'partial';
         return items.filter(
           (item): item is Record<string, unknown> =>
-            !!item && typeof item === 'object' && !Array.isArray(item),
+            !!item &&
+            typeof item === 'object' &&
+            !Array.isArray(item) &&
+            uiReferencePlatformMatches(key, item, runtime ?? undefined),
         );
       } catch {
         statuses[key] = 'unavailable';
@@ -300,87 +739,49 @@ async function entryReferenceCatalogues(
     const direct = relationshipForField(entity, fieldKey);
     const targetKey =
       direct?.relationship.references.objectKey ?? field.inverseRelationship?.objectKey;
-    if (!targetKey || !Object.hasOwn(allSysBOMetadata, targetKey)) continue;
-    const target = allSysBOMetadata[targetKey as keyof typeof allSysBOMetadata];
-    const inverse = field.inverseRelationship;
-    const inverseOwner = inverse
-      ? allSysBOMetadata[inverse.objectKey as keyof typeof allSysBOMetadata]
-      : undefined;
-    const inverseRelationship = inverseOwner?.relationships?.[inverse?.relationship ?? ''];
-    const selection =
-      direct?.relationship.selection ??
-      (inverseRelationship?.references.objectKey === sourceEntity
-        ? inverseRelationship.selection
-        : undefined);
-    const sourceFilter =
-      !direct && inverseRelationship?.references.objectKey === sourceEntity
-        ? inverseRelationship.sourceFilterExpression
-        : undefined;
+    if (!targetKey || resourceEntityMetadata(targetKey, platformId, runtime) === null) continue;
+    const target = resourceEntityMetadata(targetKey, platformId, runtime)!;
+    const rules = referenceSelectionRules(entity, fieldKey, target, record, runtime ?? undefined);
     const rows = await catalogue(targetKey);
-    const unique = selection?.uniqueThrough;
-    const linked = unique ? await catalogue(unique.objectKey) : [];
-    const used = new Set(
-      linked.map((row) => String(row[unique?.field ?? ''] ?? '')).filter(Boolean),
-    );
     const accepted: Record<string, unknown>[] = [];
     for (const row of rows) {
       const id = String(row.id ?? '');
       if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) continue;
       try {
         if (
-          sourceFilter &&
-          evaluateExpression(sourceFilter, row, row, {
-            source: 'reference-selection',
-            sourcePath: `${sourceEntity}.${fieldKey}`,
-            purpose: 'filter inverse reference candidates',
-          }) !== true
-        )
-          continue;
-        if (
-          selection?.filterExpression &&
-          evaluateExpression(selection.filterExpression, row, row, {
-            source: 'reference-selection',
-            sourcePath: `${sourceEntity}.${fieldKey}`,
-            purpose: 'filter reference candidates',
-          }) !== true
-        )
-          continue;
-        const trait = selection?.filterEnumItemTrait;
-        if (trait) {
-          const definition = target.fieldDefinition[trait.field];
-          if (
-            !definition ||
-            !enumItemsForField(definition).some(
-              (item) =>
-                item.value === row[trait.field] &&
-                (item as unknown as Record<string, unknown>)[trait.trait] === true,
-            )
+          rules.predicates.some(
+            (expression) =>
+              evaluateExpression(
+                expression,
+                row,
+                row,
+                {
+                  source: 'reference-selection',
+                  sourcePath: `${sourceEntity}.${fieldKey}`,
+                  purpose: 'filter reference candidates',
+                },
+                { environment: recordEvalEnvironment },
+              ) !== true,
           )
-            continue;
-        }
+        )
+          continue;
       } catch {
         continue;
       }
-      const unavailable =
-        (unique !== undefined && statuses[unique.objectKey] !== undefined) ||
-        (selection?.excludeCurrent === true && sourceEntity === targetKey && id === sourceId) ||
-        (unique
-          ? Boolean(row[unique.field] && String(row[unique.field]) !== sourceId)
-          : used.has(id));
+      const disabledReason = rules.disabledReason(row, sourceId);
       accepted.push({
-        ...(await projectReferenceEntry(targetKey, row)),
-        __referenceFieldAvailability: { [fieldKey]: !unavailable },
-        ...(unavailable
+        ...(await projectReferenceEntry(
+          targetKey,
+          row,
+          platformId,
+          runtime,
+          entryPolicyReferenceProjectionField(platformId, sourceEntity, fieldKey),
+        )),
+        __referenceFieldAvailability: { [fieldKey]: disabledReason === undefined },
+        ...(disabledReason
           ? {
               __referenceFieldDisabledReason: {
-                [fieldKey]:
-                  unique !== undefined && statuses[unique.objectKey] !== undefined
-                    ? 'catalogue-unavailable'
-                    : selection?.excludeCurrent === true &&
-                        sourceEntity === targetKey &&
-                        id === sourceId
-                      ? 'current-record'
-                      : 'already-linked',
+                [fieldKey]: disabledReason,
               },
             }
           : {}),
@@ -406,6 +807,7 @@ async function entryReferenceCatalogues(
             signal: AbortSignal.timeout(15000),
           },
           observe,
+          platformId,
         );
         if (selectedResponse.ok) {
           const selectedBody: unknown = await selectedResponse.json();
@@ -419,6 +821,9 @@ async function entryReferenceCatalogues(
               ...(await projectReferenceEntry(
                 targetKey,
                 selectedRecord as Record<string, unknown>,
+                platformId,
+                runtime,
+                entryPolicyReferenceProjectionField(platformId, sourceEntity, fieldKey),
               )),
               // Display an already selected record, but never grant selection
               // merely because direct-read access to that record succeeded.
@@ -466,178 +871,90 @@ async function entryReferenceCatalogues(
   return { rows: result, statuses };
 }
 
-/** Verify a single reference candidate against metadata, record-specific API visibility,
- * enum traits and uniqueness. The 500-row catalogue is presentation only.
- * Fail closed on authorization, malformed records or unavailable uniqueness checks. */
+/** The API alone verifies candidate eligibility, including full-set uniqueness.
+ * The 500-row reference catalogue is presentation-only and may be incomplete. */
 export async function requestAuthenticatedSysBOReferenceChoice(
   apiBaseUrl: string,
   accessToken: string,
   input: unknown,
   observe?: UiSurfaceUpstreamObserver,
+  platformId?: string,
 ): Promise<Record<string, unknown>> {
+  const runtime = resourceRuntimeCatalogue(platformId);
   const args = input as Record<string, unknown> | null;
   const sourceEntity = args?.sourceEntity;
   const sourceId = args?.sourceId;
-  const fieldKey = args?.field;
+  const field = args?.field;
   const candidateId = args?.candidateId;
+  const sourceDraft = args?.sourceDraft;
   const guid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   if (
     !args ||
     typeof sourceEntity !== 'string' ||
-    !Object.hasOwn(allSysBOMetadata, sourceEntity) ||
+    resourceEntityMetadata(sourceEntity, platformId, runtime) === null ||
     typeof sourceId !== 'string' ||
     (sourceId !== 'new' && !guid.test(sourceId)) ||
-    typeof fieldKey !== 'string' ||
+    typeof field !== 'string' ||
     typeof candidateId !== 'string' ||
-    !guid.test(candidateId)
+    !guid.test(candidateId) ||
+    (sourceDraft !== undefined &&
+      (!sourceDraft || typeof sourceDraft !== 'object' || Array.isArray(sourceDraft)))
   )
     throw new UiSysBOResourceFailure(400, 'Invalid reference selection request.');
-  const source = allSysBOMetadata[sourceEntity as keyof typeof allSysBOMetadata];
-  const field = source.fieldDefinition[fieldKey];
-  const direct = relationshipForField(source, fieldKey);
-  const targetKey =
-    direct?.relationship.references.objectKey ?? field?.inverseRelationship?.objectKey;
-  if (
-    field?.type !== 'reference' ||
-    field.sensitive ||
-    !targetKey ||
-    !Object.hasOwn(allSysBOMetadata, targetKey)
-  )
-    throw new UiSysBOResourceFailure(400, 'Invalid reference field.');
-  // A caller must be authorized to read the owner, or open its create draft.
-  if (sourceId === 'new') {
-    await requestAuthenticatedSysBOEntryDraft(apiBaseUrl, accessToken, sourceEntity, observe);
-  } else {
-    await requestAuthenticatedSysBOEntry(apiBaseUrl, accessToken, sourceEntity, sourceId, observe);
-  }
-  const target = allSysBOMetadata[targetKey as keyof typeof allSysBOMetadata];
-  const inverse = field.inverseRelationship;
-  const inverseOwner = inverse
-    ? allSysBOMetadata[inverse.objectKey as keyof typeof allSysBOMetadata]
-    : undefined;
-  const inverseRelation = inverseOwner?.relationships?.[inverse?.relationship ?? ''];
-  const selection =
-    direct?.relationship.selection ??
-    (inverseRelation?.references.objectKey === sourceEntity
-      ? inverseRelation.selection
-      : undefined);
-  const sourceFilter =
-    !direct && inverseRelation?.references.objectKey === sourceEntity
-      ? inverseRelation.sourceFilterExpression
-      : undefined;
-  // Direct API read is authorization-authoritative and does not depend on catalogue pages.
   const response = await tracedResourceFetch(
-    `${apiBaseUrl}/api/v1/${apiPathFor(targetKey)}/${encodeURIComponent(candidateId)}`,
+    `${apiBaseUrl}/api/v1/${apiPathFor(sourceEntity)}/$reference-choice`,
     {
+      method: 'POST',
       headers: {
         accept: 'application/json',
+        'content-type': 'application/json',
         authorization: `Bearer ${accessToken}`,
         'x-client-name': 'ManatOS UI Surface',
+      },
+      jsonBody: {
+        sourceId,
+        field,
+        candidateId,
+        ...(sourceDraft ? { sourceDraft } : {}),
       },
       signal: AbortSignal.timeout(15000),
     },
     observe,
-  ).catch(() => {
-    throw new UiSysBOResourceFailure(503, 'API unavailable.');
-  });
-  if (!response.ok)
-    throw new UiSysBOResourceFailure(
-      response.status === 404 ? 404 : response.status === 403 ? 403 : 503,
-      'Reference candidate unavailable.',
-    );
-  const envelope: unknown = await response.json().catch(() => null);
+    platformId,
+  ).catch((error: unknown) =>
+    rethrowResourceTransport(error, 'Reference verification unavailable.'),
+  );
+  if (!response.ok) throw new UiSysBOResourceFailure(response.status, 'Reference is not eligible.');
+  const envelope: unknown = await resourceJsonOrNull(response);
   const raw = (envelope as { data?: unknown } | null)?.data;
   if (
     !raw ||
     typeof raw !== 'object' ||
     Array.isArray(raw) ||
-    String((raw as Record<string, unknown>).id ?? '').toLowerCase() !== candidateId.toLowerCase()
+    String((raw as Record<string, unknown>).id ?? '').toLowerCase() !== candidateId.toLowerCase() ||
+    (
+      (raw as Record<string, unknown>).__referenceFieldAvailability as
+        Record<string, unknown> | undefined
+    )?.[field] !== true
   )
-    throw new UiSysBOResourceFailure(502, 'Invalid reference candidate.');
-  const row = raw as Record<string, unknown>;
-  const deny = (): never => {
-    throw new UiSysBOResourceFailure(403, 'Reference is not eligible.');
-  };
-  try {
-    for (const expression of [sourceFilter, selection?.filterExpression])
-      if (
-        expression &&
-        evaluateExpression(expression, row, row, {
-          source: 'reference-selection',
-          sourcePath: `${sourceEntity}.${fieldKey}`,
-          purpose: 'validate selected reference',
-        }) !== true
-      )
-        deny();
-    const trait = selection?.filterEnumItemTrait;
-    if (trait) {
-      const definition = target.fieldDefinition[trait.field];
-      if (
-        !definition ||
-        !enumItemsForField(definition).some(
-          (item) =>
-            item.value === row[trait.field] &&
-            (item as unknown as Record<string, unknown>)[trait.trait] === true,
-        )
-      )
-        deny();
-    }
-    if (
-      selection?.excludeCurrent &&
-      sourceEntity === targetKey &&
-      sourceId.toLowerCase() === candidateId.toLowerCase()
-    )
-      deny();
-    if (selection?.uniqueThrough) {
-      const unique = selection.uniqueThrough;
-      const used = await tracedResourceFetch(
-        `${apiBaseUrl}/api/v1/${apiPathFor(unique.objectKey)}?${new URLSearchParams({
-          page: '1',
-          pageSize: '100',
-          [`filter.${unique.field}`]: candidateId,
-        })}`,
-        {
-          headers: {
-            accept: 'application/json',
-            authorization: `Bearer ${accessToken}`,
-            'x-client-name': 'ManatOS UI Surface',
-          },
-          signal: AbortSignal.timeout(15000),
-        },
-        observe,
-      );
-      if (!used.ok) deny();
-      const body: unknown = await used.json();
-      const data = (body as { data?: { items?: unknown; paging?: { total?: unknown } } })?.data;
-      if (
-        !data ||
-        !Array.isArray(data.items) ||
-        typeof data.paging?.total !== 'number' ||
-        data.paging.total > data.items.length
-      )
-        deny();
-      const linked = data!.items as unknown[];
-      if (
-        linked.some(
-          (item) =>
-            !item ||
-            typeof item !== 'object' ||
-            String((item as Record<string, unknown>)[unique.field] ?? '').toLowerCase() !==
-              candidateId.toLowerCase() ||
-            sourceId === 'new' ||
-            String((item as Record<string, unknown>).id ?? '').toLowerCase() !==
-              sourceId.toLowerCase(),
-        )
-      )
-        deny();
-    }
-  } catch (error) {
-    if (error instanceof UiSysBOResourceFailure) throw error;
-    deny();
-  }
+    throw new UiSysBOResourceFailure(502, 'Invalid reference verification response.');
+  const source = resourceEntityMetadata(sourceEntity, platformId, runtime)!;
+  const targetKey =
+    relationshipForField(source, field)?.relationship.references.objectKey ??
+    source.fieldDefinition[field]?.inverseRelationship?.objectKey;
+  if (!targetKey || resourceEntityMetadata(targetKey, platformId, runtime) === null)
+    throw new UiSysBOResourceFailure(400, 'Unknown reference target.');
+  if (!uiReferencePlatformMatches(targetKey, raw as Record<string, unknown>, runtime ?? undefined))
+    throw new UiSysBOResourceFailure(403, 'Reference is outside the selected platform.');
   return {
-    ...(await projectReferenceEntry(targetKey, row)),
-    __referenceFieldAvailability: { [fieldKey]: true },
+    ...(await projectReferenceEntry(
+      targetKey,
+      raw as Record<string, unknown>,
+      platformId,
+      runtime,
+      entryPolicyReferenceProjectionField(platformId, sourceEntity, field),
+    )),
+    __referenceFieldAvailability: { [field]: true },
   };
 }
 
@@ -647,6 +964,7 @@ export async function requestAuthenticatedExpressionFunction(
   accessToken: string,
   raw: unknown,
   observe?: UiSurfaceUpstreamObserver,
+  platformId?: string,
 ): Promise<{ value: unknown }> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw))
     throw new UiSysBOResourceFailure(400, 'Invalid expression function request.');
@@ -658,7 +976,7 @@ export async function requestAuthenticatedExpressionFunction(
     args.length > 4
   )
     throw new UiSysBOResourceFailure(400, 'Unsupported expression function.');
-  let response: Response;
+  let response: JsonResourceResponse;
   try {
     response = await tracedResourceFetch(
       `${apiBaseUrl}/api/v1/expressions/evaluate-function`,
@@ -670,15 +988,16 @@ export async function requestAuthenticatedExpressionFunction(
           authorization: `Bearer ${accessToken}`,
           'x-client-name': 'ManatOS UI Surface',
         },
-        body: JSON.stringify({ functionName, args }),
+        jsonBody: { functionName, args },
         signal: AbortSignal.timeout(15000),
       },
       observe,
+      platformId,
     );
-  } catch {
-    throw new UiSysBOResourceFailure(503, 'Expression capability unavailable.');
+  } catch (error) {
+    rethrowResourceTransport(error, 'Expression capability unavailable.');
   }
-  const payload: unknown = await response.json().catch(() => null);
+  const payload: unknown = await resourceJsonOrNull(response);
   if (!response.ok)
     throw new UiSysBOResourceFailure(response.status, 'Expression capability denied.');
   const data = (payload as { data?: { value?: unknown } } | null)?.data;
@@ -687,23 +1006,29 @@ export async function requestAuthenticatedExpressionFunction(
   return { value: data.value };
 }
 
-/** Read a single authorized record via the same session-to-API trust boundary as List. */
-export async function requestAuthenticatedSysBOEntry(
+/** Refresh one complete authorized collection without reloading its parent. */
+export async function requestAuthenticatedRelatedCollection(
   apiBaseUrl: string,
   accessToken: string,
   entityKey: string,
   recordId: string,
+  collectionKey: string,
   observe?: UiSurfaceUpstreamObserver,
+  platformId?: string,
 ): Promise<Record<string, unknown>> {
-  if (!Object.hasOwn(allSysBOMetadata, entityKey))
-    throw new UiSysBOResourceFailure(400, 'Unknown entity.');
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(recordId))
-    throw new UiSysBOResourceFailure(400, 'Invalid record identifier.');
-  const path = apiPathFor(entityKey);
-  let response: Response;
+  const runtime = resourceRuntimeCatalogue(platformId);
+  if (
+    resourceEntityMetadata(entityKey, platformId, runtime) === null ||
+    !/^[0-9a-f-]{36}$/i.test(recordId) ||
+    !/^[A-Za-z][A-Za-z0-9_]*$/.test(collectionKey)
+  )
+    throw new UiSysBOResourceFailure(400, 'Invalid related collection request.');
+  let response: JsonResourceResponse;
   try {
     response = await tracedResourceFetch(
-      `${apiBaseUrl}/api/v1/${path}/${encodeURIComponent(recordId)}?includeReferences=true&variant=thumbnail`,
+      `${apiBaseUrl}/api/v1/${apiPathFor(entityKey)}/${encodeURIComponent(recordId)}/$related/${encodeURIComponent(
+        collectionKey,
+      )}`,
       {
         headers: {
           accept: 'application/json',
@@ -713,20 +1038,30 @@ export async function requestAuthenticatedSysBOEntry(
         signal: AbortSignal.timeout(15000),
       },
       observe,
+      platformId,
     );
-  } catch {
-    throw new UiSysBOResourceFailure(503, 'API unavailable.');
+  } catch (error) {
+    rethrowResourceTransport(error, 'Related collection unavailable.');
   }
-  let envelope: unknown;
-  try {
-    envelope = await response.json();
-  } catch {
-    throw new UiSysBOResourceFailure(response.ok ? 502 : response.status, 'Invalid API response.');
-  }
-  if (!response.ok) throw new UiSysBOResourceFailure(response.status, 'Entry unavailable.');
-  const data = (envelope as { data?: unknown })?.data;
+  const envelope: unknown = await resourceJsonOrNull(response);
+  if (!response.ok)
+    throw new UiSysBOResourceFailure(response.status, 'Related collection unavailable.');
+  const data = (envelope as { data?: unknown } | null)?.data;
   if (!data || typeof data !== 'object' || Array.isArray(data))
-    throw new UiSysBOResourceFailure(502, 'Invalid entry payload.');
+    throw new UiSysBOResourceFailure(502, 'Invalid related collection payload.');
+  return data as Record<string, unknown>;
+}
+
+/** Read a single authorized record via the same session-to-API trust boundary as List. */
+/** Record-specific capabilities, shared by Loading and confirmed Saving. */
+async function entryRecordCapabilities(
+  apiBaseUrl: string,
+  accessToken: string,
+  path: string,
+  recordId: string,
+  observe?: UiSurfaceUpstreamObserver,
+  platformId?: string,
+): Promise<Record<string, boolean>> {
   // Collection-level `update` is deliberately false: visibility of Entry tabs
   // requires record-specific capabilities evaluated by the API.
   let permissions: Record<string, boolean> = {};
@@ -742,7 +1077,10 @@ export async function requestAuthenticatedSysBOEntry(
         signal: AbortSignal.timeout(15000),
       },
       observe,
+      platformId,
     );
+    if (capabilityResponse.status === 403 || capabilityResponse.status === 404)
+      return { read: false };
     if (capabilityResponse.ok) {
       const parsed: unknown = await capabilityResponse.json();
       const raw = (parsed as { data?: { capabilities?: unknown } })?.data?.capabilities;
@@ -758,6 +1096,69 @@ export async function requestAuthenticatedSysBOEntry(
     // Capability failure is fail-closed for privileged tab visibility;
     // the successfully authorized Entry record remains readable.
   }
+  return permissions;
+}
+
+export async function requestAuthenticatedSysBOEntry(
+  apiBaseUrl: string,
+  accessToken: string,
+  entityKey: string,
+  recordId: string,
+  observe?: UiSurfaceUpstreamObserver,
+  includeRelated?: readonly string[] | 'all',
+  platformId?: string,
+): Promise<Record<string, unknown>> {
+  const runtime = resourceRuntimeCatalogue(platformId);
+  if (resourceEntityMetadata(entityKey, platformId, runtime) === null)
+    throw new UiSysBOResourceFailure(400, 'Unknown entity.');
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(recordId))
+    throw new UiSysBOResourceFailure(400, 'Invalid record identifier.');
+  const path = apiPathFor(entityKey);
+  let response: JsonResourceResponse;
+  try {
+    response = await tracedResourceFetch(
+      `${apiBaseUrl}/api/v1/${path}/${encodeURIComponent(recordId)}` +
+        `?includeReferences=true&variant=thumbnail${
+          includeRelated && (includeRelated === 'all' || includeRelated.length)
+            ? '&includeRelated=' +
+              encodeURIComponent(includeRelated === 'all' ? 'all' : includeRelated.join(','))
+            : ''
+        }`,
+      {
+        headers: {
+          accept: 'application/json',
+          authorization: `Bearer ${accessToken}`,
+          'x-client-name': 'ManatOS UI Surface',
+        },
+        signal: AbortSignal.timeout(15000),
+      },
+      observe,
+      platformId,
+    );
+  } catch (error) {
+    rethrowResourceTransport(error, 'API unavailable.');
+  }
+  let envelope: unknown;
+  try {
+    envelope = await response.json();
+  } catch (error) {
+    if (error instanceof UiSysBOResourceFailure) throw error;
+    throw new UiSysBOResourceFailure(response.ok ? 502 : response.status, 'Invalid API response.');
+  }
+  if (!response.ok) throw new UiSysBOResourceFailure(response.status, 'Entry unavailable.');
+  const data = (envelope as { data?: unknown })?.data;
+  if (!data || typeof data !== 'object' || Array.isArray(data))
+    throw new UiSysBOResourceFailure(502, 'Invalid entry payload.');
+  const permissions = await entryRecordCapabilities(
+    apiBaseUrl,
+    accessToken,
+    path,
+    recordId,
+    observe,
+    platformId,
+  );
+  if (permissions.read === false)
+    throw new UiSysBOResourceFailure(403, 'Entry read permission denied.');
   const original = data as Record<string, unknown>;
   const existing =
     original.references &&
@@ -772,10 +1173,12 @@ export async function requestAuthenticatedSysBOEntry(
     recordId,
     original,
     observe,
+    platformId,
+    runtime,
   );
   const references: Record<string, Record<string, unknown>[]> = Object.create(null);
   for (const [key, value] of Object.entries(existing))
-    if (Object.hasOwn(allSysBOMetadata, key) && Array.isArray(value))
+    if (resourceEntityMetadata(key, platformId, runtime) !== null && Array.isArray(value))
       references[key] = value
         .filter(
           (row): row is Record<string, unknown> =>
@@ -784,6 +1187,7 @@ export async function requestAuthenticatedSysBOEntry(
         .map((value) => {
           const row = { ...value };
           delete row.__referenceFieldAvailability;
+          delete row.__referenceFieldDisabledReason;
           return row;
         });
   for (const [key, rows] of Object.entries(catalogues.rows)) {
@@ -793,12 +1197,12 @@ export async function requestAuthenticatedSysBOEntry(
     for (const row of rows) {
       const id = String(row.id ?? '').toLowerCase();
       const prior = indexed.get(id);
-      // Original API references are display-only. Selection grants always
-      // originate in the authenticated, metadata-filtered candidate catalogue.
+      // The earlier API references are display-only. Preserve their additional
+      // display fields, but prefer the freshly projected candidate's values and
+      // availability over the earlier record snapshot.
       indexed.set(id, {
-        ...row,
         ...prior,
-        __referenceFieldAvailability: row.__referenceFieldAvailability,
+        ...row,
       });
     }
     references[key] = [...indexed.values()];
@@ -817,16 +1221,30 @@ export async function requestAuthenticatedSysBOEntry(
 async function projectReferenceEntry(
   entityKey: string,
   record: Readonly<Record<string, unknown>>,
+  platformId?: string,
+  runtime?: UiRuntimeCatalogue | null,
+  policyField?: string,
 ): Promise<Record<string, unknown>> {
-  const projected = await uiEntryProjectRecord(entityKey, record);
-  const entity = allSysBOMetadata[entityKey as keyof typeof allSysBOMetadata];
+  if (runtime === undefined) runtime = resourceRuntimeCatalogue(platformId);
+  const entity = resourceEntityMetadata(entityKey, platformId, runtime);
+  if (!entity || !runtime) throw new UiSysBOResourceFailure(400, 'Unknown related entity.');
+  const projected = await uiEntryProjectRecord(entityKey, record, undefined, {
+    runtime,
+    inputFields: Object.keys(record),
+  });
   const fieldDefinitions = entity.fieldDefinition as Readonly<
     Record<string, { sensitive?: boolean } | undefined>
   >;
   // The canonical name resolver falls back to the entity primary field when a
   // calculated entry name is empty. Include that non-sensitive source in the
   // authorized projection instead of leaking the GUID to every consumer.
-  const required = new Set<string>(['id', 'createdAt', String(entity.primaryField ?? 'name')]);
+  const required = new Set<string>([
+    'id',
+    'createdAt',
+    'platformId',
+    String(entity.primaryField ?? 'name'),
+  ]);
+  if (policyField) required.add(policyField);
   const addSource = (source: ManatOSEntryValueSourceMetadata | null | undefined): void => {
     if (!source) return;
     if ('field' in source && typeof source.field === 'string') {
@@ -845,11 +1263,11 @@ async function projectReferenceEntry(
         required.add(field);
     }
   };
-  addSource(entryNameSource(entity));
-  addSource(entryTypeSource(entity));
+  addSource(entryNameSource(entity as unknown as Parameters<typeof entryNameSource>[0]));
+  addSource(entryTypeSource(entity as unknown as Parameters<typeof entryTypeSource>[0]));
   addSource(entity.entry?.description);
   addSource(entity.entry?.status);
-  const photoField = entryPhotoField(entity);
+  const photoField = entryPhotoField(entity as unknown as Parameters<typeof entryPhotoField>[0]);
   if (photoField) required.add(photoField);
   const result: Record<string, unknown> = Object.create(null);
   for (const field of required) {
@@ -869,7 +1287,9 @@ export async function requestAuthenticatedSysBOReferences(
   accessToken: string,
   raw: unknown,
   observe?: UiSurfaceUpstreamObserver,
+  platformId?: string,
 ): Promise<Record<string, Record<string, Record<string, unknown>>>> {
+  const runtime = resourceRuntimeCatalogue(platformId);
   if (!raw || typeof raw !== 'object' || !Array.isArray((raw as { targets?: unknown }).targets))
     throw new UiSysBOResourceFailure(400, 'Invalid related-record request.');
   const targets = (raw as { targets: unknown[] }).targets;
@@ -880,7 +1300,11 @@ export async function requestAuthenticatedSysBOReferences(
       throw new UiSysBOResourceFailure(400, 'Invalid reference target.');
     const key = (target as { entityKey?: unknown }).entityKey;
     const ids = (target as { ids?: unknown }).ids;
-    if (typeof key !== 'string' || !Object.hasOwn(allSysBOMetadata, key) || !Array.isArray(ids))
+    if (
+      typeof key !== 'string' ||
+      resourceEntityMetadata(key, platformId, runtime) === null ||
+      !Array.isArray(ids)
+    )
       throw new UiSysBOResourceFailure(400, 'Unknown related entity.');
     const set = normalized.get(key) ?? new Set<string>();
     for (const id of ids) {
@@ -912,8 +1336,15 @@ export async function requestAuthenticatedSysBOReferences(
             job.entityKey,
             job.recordId,
             observe,
+            undefined,
+            platformId,
           );
-          records[job.entityKey]![job.recordId] = await projectReferenceEntry(job.entityKey, row);
+          records[job.entityKey]![job.recordId] = await projectReferenceEntry(
+            job.entityKey,
+            row,
+            platformId,
+            runtime,
+          );
         } catch (error) {
           // A missing or inaccessible related row must not disclose its existence.
           if (
@@ -932,18 +1363,23 @@ export async function requestAuthenticatedSysBOReferences(
 /** Rewrite trusted API image descriptors to the same-origin authenticated UI proxy.
  * Only canonical entity keys, GUIDs and picture fields may produce URLs.
  */
-function resourceImageVariants(raw: unknown): Record<string, unknown> {
+function resourceImageVariants(
+  raw: unknown,
+  platformId?: string,
+  runtime?: UiRuntimeCatalogue | null,
+): Record<string, unknown> {
+  if (runtime === undefined) runtime = resourceRuntimeCatalogue(platformId);
   const result: Record<string, unknown> = Object.create(null);
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return result;
   for (const [entityKey, rows] of Object.entries(raw)) {
     if (
-      !Object.hasOwn(allSysBOMetadata, entityKey) ||
+      resourceEntityMetadata(entityKey, platformId, runtime) === null ||
       !rows ||
       typeof rows !== 'object' ||
       Array.isArray(rows)
     )
       continue;
-    const metadata = allSysBOMetadata[entityKey as keyof typeof allSysBOMetadata];
+    const metadata = resourceEntityMetadata(entityKey, platformId, runtime)!;
     const projectedRows: Record<string, unknown> = Object.create(null);
     for (const [id, fields] of Object.entries(rows)) {
       if (
@@ -969,7 +1405,10 @@ function resourceImageVariants(raw: unknown): Record<string, unknown> {
           const revision = (descriptor as Record<string, unknown>).revision;
           projectedVariants[variant] = {
             revision: revision ?? null,
-            url: `/_manatos/auth/resources/picture/${encodeURIComponent(entityKey)}/${encodeURIComponent(id)}/${encodeURIComponent(field)}?variant=${variant}&revision=${encodeURIComponent(String(revision ?? ''))}`,
+            url: uiPlatformImageUrl(
+              `/_manatos/auth/resources/picture/${encodeURIComponent(entityKey)}/${encodeURIComponent(id)}/${encodeURIComponent(field)}?variant=${variant}&revision=${encodeURIComponent(String(revision ?? ''))}`,
+              platformId,
+            ),
           };
         }
         if (Object.keys(projectedVariants).length) projectedFields[field] = projectedVariants;
@@ -981,6 +1420,17 @@ function resourceImageVariants(raw: unknown): Record<string, unknown> {
   return result;
 }
 
+/** Accept the selection encoded by native image elements, with the same API authorization as headers. */
+export function imageResourcePlatform(
+  header: string | undefined,
+  query: unknown,
+): string | undefined {
+  if (query === undefined) return header || undefined;
+  if (typeof query !== 'string' || !query || (header && header !== query))
+    throw new UiSysBOResourceFailure(400, 'Invalid image platform selection.');
+  return query;
+}
+
 /** Authenticated binary picture proxy: metadata and GUID validated before issuing API GET. */
 export async function requestAuthenticatedSysBOPicture(
   apiBaseUrl: string,
@@ -989,12 +1439,14 @@ export async function requestAuthenticatedSysBOPicture(
   recordId: string,
   fieldKey: string,
   variant: string,
+  platformId?: string,
 ): Promise<{ bytes: Buffer; contentType: string; actualVariant: string }> {
-  if (!Object.hasOwn(allSysBOMetadata, entityKey))
+  const runtime = resourceRuntimeCatalogue(platformId);
+  if (resourceEntityMetadata(entityKey, platformId, runtime) === null)
     throw new UiSysBOResourceFailure(400, 'Unknown entity.');
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(recordId))
     throw new UiSysBOResourceFailure(400, 'Invalid record identifier.');
-  const metadata = allSysBOMetadata[entityKey as keyof typeof allSysBOMetadata];
+  const metadata = resourceEntityMetadata(entityKey, platformId, runtime)!;
   if (
     metadata.fieldDefinition[fieldKey]?.type !== 'picture' ||
     metadata.fieldDefinition[fieldKey]?.sensitive
@@ -1003,31 +1455,7 @@ export async function requestAuthenticatedSysBOPicture(
   if (variant !== 'original' && variant !== 'thumbnail')
     throw new UiSysBOResourceFailure(400, 'Invalid picture variant.');
   const target = `${apiBaseUrl}/api/v1/${apiPathFor(entityKey)}/${encodeURIComponent(recordId)}/$picture/${encodeURIComponent(fieldKey)}?variant=${variant}`;
-  let response: Response;
-  try {
-    response = await fetch(target, {
-      headers: { authorization: `Bearer ${accessToken}`, 'x-client-name': 'ManatOS UI Surface' },
-      signal: AbortSignal.timeout(10000),
-    });
-  } catch {
-    throw new UiSysBOResourceFailure(503, 'Picture unavailable.');
-  }
-  if (!response.ok) throw new UiSysBOResourceFailure(response.status, 'Picture unavailable.');
-  const contentType = response.headers.get('content-type') ?? '';
-  if (!/^image\/(jpeg|png|webp|gif)(;|$)/i.test(contentType))
-    throw new UiSysBOResourceFailure(502, 'Invalid picture content type.');
-  const length = Number(response.headers.get('content-length') ?? 0);
-  if (Number.isFinite(length) && length > 3_000_000)
-    throw new UiSysBOResourceFailure(502, 'Picture exceeds supported limit.');
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (bytes.length > 3_000_000)
-    throw new UiSysBOResourceFailure(502, 'Picture exceeds supported limit.');
-  return {
-    bytes,
-    contentType,
-    actualVariant:
-      response.headers.get('x-manatos-image-variant') === 'thumbnail' ? 'thumbnail' : 'original',
-  };
+  return requestAuthenticatedPictureBytes(target, accessToken, platformId);
 }
 
 /** Fetch one persisted picture-collection item through the authenticated BFF. */
@@ -1038,39 +1466,80 @@ export async function requestAuthenticatedSysBOPictureItem(
   recordId: string,
   fieldKey: string,
   pictureId: string,
+  platformId?: string,
 ): Promise<{ bytes: Buffer; contentType: string }> {
-  if (!Object.hasOwn(allSysBOMetadata, entityKey))
+  const runtime = resourceRuntimeCatalogue(platformId);
+  if (resourceEntityMetadata(entityKey, platformId, runtime) === null)
     throw new UiSysBOResourceFailure(400, 'Unknown entity.');
   const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   if (!uuid.test(recordId) || !uuid.test(pictureId))
     throw new UiSysBOResourceFailure(400, 'Invalid picture identifier.');
-  const entity = allSysBOMetadata[entityKey as keyof typeof allSysBOMetadata];
+  const entity = resourceEntityMetadata(entityKey, platformId, runtime)!;
   if (
     entity.fieldDefinition[fieldKey]?.type !== 'pictures' ||
     entity.fieldDefinition[fieldKey]?.sensitive
   )
     throw new UiSysBOResourceFailure(400, 'Unknown pictures field.');
   const target = `${apiBaseUrl}/api/v1/${apiPathFor(entityKey)}/${encodeURIComponent(recordId)}/$pictures/${encodeURIComponent(fieldKey)}/${encodeURIComponent(pictureId)}`;
-  let response: Response;
+  const { bytes, contentType } = await requestAuthenticatedPictureBytes(
+    target,
+    accessToken,
+    platformId,
+  );
+  return { bytes, contentType };
+}
+
+/** Shared authenticated binary transport for single and collection pictures. */
+async function requestAuthenticatedPictureBytes(
+  target: string,
+  accessToken: string,
+  platformId?: string,
+): Promise<{ bytes: Buffer; contentType: string; actualVariant: string }> {
+  let upstream: UiTransportExchange;
   try {
-    response = await fetch(target, {
-      headers: { authorization: `Bearer ${accessToken}`, 'x-client-name': 'ManatOS UI Surface' },
+    upstream = await fetchUiHostTransport('host-resource', target, {
+      headers: {
+        authorization: `Bearer ${accessToken}`,
+        'x-client-name': 'ManatOS UI Surface',
+        ...(platformId ? { 'x-manatos-platform-id': platformId } : {}),
+      },
       signal: AbortSignal.timeout(10000),
     });
-  } catch {
-    throw new UiSysBOResourceFailure(503, 'Picture unavailable.');
+  } catch (error) {
+    rethrowResourceTransport(error, 'Picture unavailable.');
   }
-  if (!response.ok) throw new UiSysBOResourceFailure(response.status, 'Picture unavailable.');
+  const { response } = upstream;
+  if (!response.ok)
+    throw new UiSysBOResourceFailure(
+      response.status,
+      'Picture unavailable.',
+      undefined,
+      undefined,
+      undefined,
+      uiRetryAfterSeconds(response),
+    );
   const contentType = response.headers.get('content-type') ?? '';
   if (!/^image\/(jpeg|png|webp|gif)(;|$)/i.test(contentType))
     throw new UiSysBOResourceFailure(502, 'Invalid picture content type.');
   const length = Number(response.headers.get('content-length') ?? 0);
   if (Number.isFinite(length) && length > 3_000_000)
     throw new UiSysBOResourceFailure(502, 'Picture exceeds supported limit.');
-  const bytes = Buffer.from(await response.arrayBuffer());
+  const bytes = Buffer.from(
+    await upstream
+      .read((value) => value.arrayBuffer())
+      .catch((error) => {
+        if (!(error instanceof UiTransportFailure)) throw error;
+        throw resourceApiUnavailable('Picture unavailable.');
+      }),
+  );
   if (bytes.length > 3_000_000)
     throw new UiSysBOResourceFailure(502, 'Picture exceeds supported limit.');
-  return { bytes, contentType };
+  return {
+    bytes,
+    contentType,
+    actualVariant:
+      response.headers.get('x-manatos-image-variant') === 'thumbnail' ? 'thumbnail' : 'original',
+  };
 }
 
 /** Creation metadata is authorized by the API's collection policy. Do not infer grants from UI metadata. */
@@ -1079,11 +1548,13 @@ export async function requestAuthenticatedSysBOEntryDraft(
   accessToken: string,
   entityKey: string,
   observe?: UiSurfaceUpstreamObserver,
+  platformId?: string,
 ): Promise<Record<string, unknown>> {
-  if (!Object.hasOwn(allSysBOMetadata, entityKey))
+  const runtime = resourceRuntimeCatalogue(platformId);
+  if (resourceEntityMetadata(entityKey, platformId, runtime) === null)
     throw new UiSysBOResourceFailure(400, 'Unknown entity.');
   const path = apiPathFor(entityKey);
-  let response: Response;
+  let response: JsonResourceResponse;
   try {
     response = await tracedResourceFetch(
       `${apiBaseUrl}/api/v1/${path}/$capabilities`,
@@ -1096,13 +1567,14 @@ export async function requestAuthenticatedSysBOEntryDraft(
         signal: AbortSignal.timeout(15000),
       },
       observe,
+      platformId,
     );
-  } catch {
-    throw new UiSysBOResourceFailure(503, 'API unavailable.');
+  } catch (error) {
+    rethrowResourceTransport(error, 'API unavailable.');
   }
   if (!response.ok)
     throw new UiSysBOResourceFailure(response.status, 'Create permission unavailable.');
-  const envelope: unknown = await response.json().catch(() => null);
+  const envelope: unknown = await resourceJsonOrNull(response);
   const raw = (envelope as { data?: { capabilities?: unknown } })?.data?.capabilities;
   if (
     !raw ||
@@ -1111,9 +1583,57 @@ export async function requestAuthenticatedSysBOEntryDraft(
     (raw as Record<string, unknown>).create !== true
   )
     throw new UiSysBOResourceFailure(403, 'Create permission denied.');
-  // Leave absent fields undefined so the API's canonical create-default policy applies.
-  // Sending null for every field would suppress server defaults.
-  const record: Record<string, unknown> = {};
+  // The API alone evaluates creation defaults, including context- and clock-based values.
+  // This preview does not allocate a persistent ID or execute a Create transaction.
+  let draftResponse: JsonResourceResponse;
+  try {
+    draftResponse = await tracedResourceFetch(
+      `${apiBaseUrl}/api/v1/${path}/$draft`,
+      {
+        headers: {
+          accept: 'application/json',
+          authorization: `Bearer ${accessToken}`,
+          'x-client-name': 'ManatOS UI Surface',
+        },
+        signal: AbortSignal.timeout(15000),
+      },
+      observe,
+      platformId,
+    );
+  } catch (error) {
+    rethrowResourceTransport(error, 'Draft preparation unavailable.');
+  }
+  if (!draftResponse.ok)
+    throw new UiSysBOResourceFailure(draftResponse.status, 'Draft preparation denied.');
+  const prepared: unknown = await resourceJsonOrNull(draftResponse);
+  const draft = (prepared as { data?: { record?: unknown; relatedCollections?: unknown } } | null)
+    ?.data;
+  const candidate = draft?.record;
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate))
+    throw new UiSysBOResourceFailure(502, 'Invalid prepared draft.');
+  // Dependent reference eligibility must observe the calculated draft, not
+  // only its static defaults. Calculation errors invalidate draft preparation.
+  if (!runtime) throw new UiSysBOResourceFailure(400, 'Unknown entity.');
+  const record = {
+    ...(await uiEntryProjectRecord(
+      entityKey,
+      candidate as Record<string, unknown>,
+      {
+        capabilities: ['entityResolver'],
+        evaluateFunction: async (call) =>
+          (
+            await requestAuthenticatedExpressionFunction(
+              apiBaseUrl,
+              accessToken,
+              call,
+              observe,
+              platformId,
+            )
+          ).value,
+      },
+      { mode: 'create', strict: true, runtime },
+    )),
+  };
   const catalogues = await entryReferenceCatalogues(
     apiBaseUrl,
     accessToken,
@@ -1121,52 +1641,164 @@ export async function requestAuthenticatedSysBOEntryDraft(
     '',
     record,
     observe,
+    platformId,
+    runtime,
   );
   return {
     ...record,
+    __preparedDraftProjection: true,
+    ...(draft?.relatedCollections ? { relatedCollections: draft.relatedCollections } : {}),
     references: catalogues.rows,
     __surfaceCapabilities: { create: true },
     __referenceCatalogueStatus: catalogues.statuses,
   };
 }
 
-/** The UI host forwards only metadata-declared writable fields to the API. API remains authoritative. */
-export async function requestAuthenticatedSysBOEntryCreate(
+/** The host forwards the canonical Save envelope intact. No client-owned transaction or
+ * field filtering; the API independently admits and authorizes every intended value. */
+/** Trusted host validates protected inputs before attaching internal API authority.
+ * Collection keys and their target Entities are resolved from effective metadata. */
+export interface ProtectedRecordSavingAuthority {
+  readonly internalApiKey?: string;
+  authorize(
+    operation: string,
+    recordId: string | null,
+    input: Readonly<Record<string, unknown>>,
+  ): Readonly<Record<string, unknown>>;
+}
+
+export function authorizeProtectedRecordSavingPayload(
+  entityKey: string,
+  payload: RecordSavingPayload,
+  runtime: UiRuntimeCatalogue,
+  authority?: ProtectedRecordSavingAuthority,
+): { payload: RecordSavingPayload; internalApiKey?: string } {
+  let protectedIntent = false;
+  const authorize = (
+    key: string,
+    id: string | null,
+    operations?: RecordSavingOperations,
+  ): RecordSavingOperations | undefined => {
+    if (!operations || !Object.keys(operations).length) return operations;
+    if (!authority?.internalApiKey)
+      throw new UiSysBOResourceFailure(403, 'Protected Record Saving is unavailable.');
+    const metadata = runtime.entityMetadata(key) as SysBOMetadata<Record<string, unknown>> | null;
+    try {
+      assertRecordSavingOperations(metadata?.recordSavingOperations, operations);
+      protectedIntent = true;
+      return Object.fromEntries(
+        Object.entries(operations).map(([operation, input]) => [
+          operation,
+          authority.authorize(operation, id, input),
+        ]),
+      );
+    } catch {
+      throw new UiSysBOResourceFailure(
+        403,
+        'Protected Record Saving proof is invalid or expired.',
+        'SAVE_PROOF_EXPIRED',
+        'rejected-before-dispatch',
+      );
+    }
+  };
+  const operations = authorize(entityKey, payload.recordId, payload.operations);
+  const ui = runtime.entityUIMetadata(entityKey);
+  const relatedCollections =
+    payload.relatedCollections &&
+    Object.fromEntries(
+      Object.entries(payload.relatedCollections).map(([key, collection]) => [
+        key,
+        {
+          rows: collection.rows.map((row) => {
+            const intents = row[RECORD_SAVING_CHILD_OPERATIONS] as
+              RecordSavingOperations | undefined;
+            if (!intents || !Object.keys(intents).length) return row;
+            const declarations = [
+              ui?.record.relatedCollections?.[key],
+              ...Object.values(ui?.uiViews ?? {}).map(
+                (view) => view.record?.relatedCollections?.[key],
+              ),
+            ].filter((value) => !!value);
+            const targets = new Set(
+              declarations.map((value) => value.relatedEntityKey ?? value.entityKey),
+            );
+            if (targets.size !== 1)
+              throw new UiSysBOResourceFailure(
+                400,
+                'Protected related record metadata is unavailable.',
+              );
+            return {
+              ...row,
+              [RECORD_SAVING_CHILD_OPERATIONS]: authorize(
+                [...targets][0]!,
+                typeof row.id === 'string' ? row.id : null,
+                intents,
+              ),
+            };
+          }),
+        },
+      ]),
+    );
+  return {
+    payload: {
+      ...payload,
+      ...(operations ? { operations } : {}),
+      ...(relatedCollections ? { relatedCollections } : {}),
+    },
+    ...(protectedIntent ? { internalApiKey: authority!.internalApiKey } : {}),
+  };
+}
+
+export async function requestAuthenticatedSysBOEntrySave(
   apiBaseUrl: string,
   accessToken: string,
   entityKey: string,
-  record: unknown,
+  input: unknown,
   observe?: UiSurfaceUpstreamObserver,
+  platformId?: string,
+  authority?: ProtectedRecordSavingAuthority,
+  publicUiOrigin?: string,
 ): Promise<Record<string, unknown>> {
-  if (!Object.hasOwn(allSysBOMetadata, entityKey))
-    throw new UiSysBOResourceFailure(400, 'Unknown entity.');
-  if (!record || typeof record !== 'object' || Array.isArray(record))
-    throw new UiSysBOResourceFailure(400, 'Invalid Entry draft.');
-  const metadata = allSysBOMetadata[entityKey as keyof typeof allSysBOMetadata];
-  const payload: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(record)) {
-    const definition = metadata.fieldDefinition[key];
-    if (
-      !definition ||
-      definition.sensitive ||
-      definition.generated ||
-      definition.applicationManaged ||
-      definition.calculation ||
-      definition.readOnly === true ||
-      key === 'id'
-    )
-      continue;
-    if (
-      typeof value === 'function' ||
-      (value && typeof value === 'object' && !Array.isArray(value))
-    )
-      throw new UiSysBOResourceFailure(400, 'Invalid Entry field value.');
-    payload[key] = value;
-  }
-  let response: Response;
+  const runtime = resourceRuntimeCatalogue(platformId);
+  if (!runtime || !resourceEntityMetadata(entityKey, platformId, runtime))
+    throw new UiSysBOResourceFailure(400, 'Unknown entity.', undefined, 'rejected-before-dispatch');
+  const recovery = recordSavingRecoveryRequest(input);
+  const trusted = (() => {
+    if (recovery) return { payload: recovery, internalApiKey: undefined };
+    let payload: RecordSavingPayload;
+    try {
+      payload = parseRecordSavingPayload(input);
+    } catch {
+      throw new UiSysBOResourceFailure(
+        400,
+        'Invalid Record Saving payload.',
+        undefined,
+        'rejected-before-dispatch',
+      );
+    }
+    try {
+      return authorizeProtectedRecordSavingPayload(entityKey, payload, runtime, authority);
+    } catch (error) {
+      if (error instanceof UiSysBOResourceFailure)
+        throw new UiSysBOResourceFailure(
+          error.status,
+          error.message,
+          error.code,
+          'rejected-before-dispatch',
+        );
+      throw error;
+    }
+  })();
+  const payload = trusted.payload;
+  const path = apiPathFor(entityKey);
+  const creatingFromUi =
+    'recordId' in payload && payload.recordId === null && publicUiOrigin !== undefined;
+  const internalKey =
+    trusted.internalApiKey ?? (creatingFromUi ? authority?.internalApiKey : undefined);
+  let response: JsonResourceResponse;
   try {
     response = await tracedResourceFetch(
-      `${apiBaseUrl}/api/v1/${apiPathFor(entityKey)}`,
+      `${apiBaseUrl}/api/v1/${path}${RECORD_SAVING_PATH}`,
       {
         method: 'POST',
         headers: {
@@ -1174,33 +1806,289 @@ export async function requestAuthenticatedSysBOEntryCreate(
           'content-type': 'application/json',
           authorization: `Bearer ${accessToken}`,
           'x-client-name': 'ManatOS UI Surface',
+          ...(internalKey ? { 'x-internal-api-key': internalKey } : {}),
+          ...(creatingFromUi ? { 'x-manatos-ui-origin': publicUiOrigin } : {}),
         },
-        body: JSON.stringify(payload),
+        jsonBody: payload,
         signal: AbortSignal.timeout(20000),
       },
       observe,
+      platformId,
     );
-  } catch {
-    throw new UiSysBOResourceFailure(
-      503,
-      'Create request failed. Check whether the record was created before retrying.',
+  } catch (error) {
+    rethrowResourceTransport(
+      error,
+      'Save outcome uncertain. Check the server record before retrying.',
     );
   }
-  const envelope: unknown = await response.json().catch(() => null);
-  if (!response.ok)
+  const envelope = (await resourceJsonOrNull(response).catch((error: unknown) => {
+    if (!(error instanceof UiSysBOResourceFailure)) throw error;
+    throw resourceApiUnavailable(
+      'Save outcome uncertain. Check the server record before retrying.',
+    );
+  })) as {
+    success?: boolean;
+    data?: Record<string, unknown>;
+    error?: { message?: string; code?: string; deletionConfirmation?: unknown };
+  } | null;
+  if (!response.ok) {
+    const code = typeof envelope?.error?.code === 'string' ? envelope.error.code : undefined;
+    // These two API authentication failures are emitted before the Save route runs.
+    const expired =
+      response.status === 401 &&
+      envelope?.success === false &&
+      (code === 'INVALID_ACCESS_TOKEN' || code === 'AUTHENTICATION_REQUIRED');
     throw new UiSysBOResourceFailure(
       response.status,
-      (envelope as { error?: { message?: string } })?.error?.message ?? 'Create rejected.',
+      envelope?.error?.message ?? 'Save rejected.',
+      code,
+      expired
+        ? 'rejected-before-dispatch'
+        : envelope?.success === false &&
+            code &&
+            [400, 401, 403, 404, 409, 413, 422].includes(response.status) &&
+            code !== 'TRANSACTION_RECOVERY_REQUIRED'
+          ? 'rejected'
+          : 'unknown',
+      code === 'RECORD_SAVE_DELETE_CONFIRMATION_REQUIRED'
+        ? readRecordSavingDeletionConfirmation(envelope?.error?.deletionConfirmation)
+        : undefined,
     );
-  const data = (envelope as { data?: unknown })?.data;
+  }
+  const saved = envelope?.data;
   if (
-    !data ||
-    typeof data !== 'object' ||
-    Array.isArray(data) ||
-    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-      String((data as Record<string, unknown>).id ?? ''),
-    )
+    envelope?.success !== true ||
+    !saved ||
+    typeof saved !== 'object' ||
+    Array.isArray(saved) ||
+    typeof saved.id !== 'string' ||
+    !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(saved.id) ||
+    ('recordId' in payload &&
+      payload.recordId !== null &&
+      saved.id.toLowerCase() !== payload.recordId.toLowerCase()) ||
+    typeof saved[RECORD_SAVING_REVISION] !== 'string' ||
+    !saved[RECORD_SAVING_REVISION]
   )
-    throw new UiSysBOResourceFailure(502, 'Create response lacks a valid record identifier.');
-  return data as Record<string, unknown>;
+    throw new UiSysBOResourceFailure(
+      502,
+      'Save returned an invalid result. Check the server record before retrying.',
+    );
+  // The POST has committed. Reuse the canonical authorized rich Entry read,
+  // with the same upstream identity. Never report a failed read as a failed write.
+  const notice =
+    typeof saved[RECORD_SAVING_NOTICE] === 'string'
+      ? { [RECORD_SAVING_NOTICE]: saved[RECORD_SAVING_NOTICE] }
+      : {};
+  const committedIdentity = {
+    ...notice,
+    id: saved.id,
+    [RECORD_SAVING_REVISION]: saved[RECORD_SAVING_REVISION],
+  };
+  try {
+    const relatedKeys = Object.keys(saved.relatedCollections ?? {});
+    const current = await requestAuthenticatedSysBOEntry(
+      apiBaseUrl,
+      accessToken,
+      entityKey,
+      saved.id,
+      observe,
+      relatedKeys,
+      platformId,
+    );
+    if (
+      current.id !== saved.id ||
+      typeof current[RECORD_SAVING_REVISION] !== 'string' ||
+      !current[RECORD_SAVING_REVISION]
+    )
+      throw new UiSysBOResourceFailure(502, 'Invalid saved Entry projection.');
+    return {
+      ...current,
+      ...notice,
+      ...(saved[RECORD_SAVING_REPLAY_CHANGED] === true ||
+      current[RECORD_SAVING_REVISION] !== saved[RECORD_SAVING_REVISION]
+        ? { [RECORD_SAVING_REPLAY_CHANGED]: true }
+        : {}),
+    };
+  } catch (error) {
+    // Do not leak the prior Save response when current read permission is lost.
+    return {
+      ...committedIdentity,
+      [UI_ENTRY_SAVE_REFRESH_REQUIRED]: true,
+      ...(saved[RECORD_SAVING_REPLAY_CHANGED] === true
+        ? { [RECORD_SAVING_REPLAY_CHANGED]: true }
+        : {}),
+      ...(error instanceof UiSysBOResourceFailure && (error.status === 403 || error.status === 404)
+        ? { __surfaceCapabilities: { read: false } }
+        : {}),
+    };
+  }
+}
+
+/** Entry footer uses the existing API command and deletion authority. The host
+ * passes only authenticated session facts; a browser cannot choose an internal URL. */
+export async function requestAuthenticatedSysBOEntryAction(
+  apiBaseUrl: string,
+  accessToken: string,
+  entityKey: string,
+  recordId: string,
+  raw: unknown,
+  authority: Readonly<{
+    userId: string;
+    role: unknown;
+    allowAdminEmailVerification: boolean;
+    isCurrent: () => boolean;
+  }>,
+  observe?: UiSurfaceUpstreamObserver,
+  platformId?: string,
+): Promise<UiEntryDeleteImpact | { id: string }> {
+  const runtime = resourceRuntimeCatalogue(platformId);
+  const reject = (status: number, message: string, code = 'ENTRY_ACTION_REJECTED') =>
+    new UiSysBOResourceFailure(status, message, code, 'rejected-before-dispatch');
+  if (!resourceEntityMetadata(entityKey, platformId, runtime)) throw reject(400, 'Unknown entity.');
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(recordId))
+    throw reject(400, 'Invalid record identifier.');
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+    throw reject(400, 'Invalid Entry action.');
+  const intent = raw as Record<string, unknown>;
+  const kind = intent.kind;
+  if (kind !== 'delete-impact' && kind !== 'delete' && kind !== 'command')
+    throw reject(400, 'Invalid Entry action.');
+  if (
+    Object.keys(intent).some((key) => key !== 'kind' && (kind !== 'command' || key !== 'command'))
+  )
+    throw reject(400, 'Invalid Entry action.');
+  const assertCurrent = () => {
+    if (!authority.isCurrent()) throw reject(409, 'Entry action owner changed.');
+  };
+  const path = `/api/v1/${apiPathFor(entityKey)}/${encodeURIComponent(recordId)}`;
+  const request = async (suffix: string, method: 'GET' | 'DELETE' | 'POST') => {
+    assertCurrent();
+    let response: JsonResourceResponse;
+    try {
+      response = await tracedResourceFetch(
+        apiBaseUrl + path + suffix,
+        {
+          method,
+          headers: {
+            accept: 'application/json',
+            authorization: `Bearer ${accessToken}`,
+            'x-client-name': 'ManatOS UI Surface',
+          },
+          signal: AbortSignal.timeout(15000),
+        },
+        observe,
+        platformId,
+      );
+    } catch (error) {
+      rethrowResourceTransport(
+        error,
+        'Entry action API unavailable.',
+        method === 'GET' ? 'rejected-before-dispatch' : 'unknown',
+      );
+    }
+    let envelope: {
+      success?: boolean;
+      data?: unknown;
+      error?: { code?: string; message?: string };
+    };
+    try {
+      envelope = await response.json();
+    } catch (error) {
+      if (error instanceof UiSysBOResourceFailure)
+        throw resourceApiUnavailable(
+          'Entry action API unavailable.',
+          method === 'GET' ? 'rejected-before-dispatch' : 'unknown',
+        );
+      throw new UiSysBOResourceFailure(
+        502,
+        'Invalid Entry action response.',
+        'ENTRY_ACTION_FAILED',
+        method === 'GET' ? 'rejected-before-dispatch' : 'unknown',
+      );
+    }
+    if (!response.ok || envelope?.success !== true) {
+      const status = response.ok ? 502 : response.status;
+      const execution =
+        response.status === 401 || method === 'GET'
+          ? 'rejected-before-dispatch'
+          : status >= 500
+            ? 'unknown'
+            : 'rejected';
+      throw new UiSysBOResourceFailure(
+        status,
+        envelope?.error?.message ?? 'Entry action rejected.',
+        envelope?.error?.code ?? 'ENTRY_ACTION_REJECTED',
+        execution,
+      );
+    }
+    return envelope.data;
+  };
+  if (kind === 'command') {
+    // Only the existing declared administrative email command is registered.
+    // This is a command handler, not entity-specific renderer or Save logic.
+    if (
+      entityKey !== 'sys-users' ||
+      intent.command !== 'verify-email' ||
+      !Object.values(runtime?.entityUIMetadata(entityKey)?.record.entryActions ?? {}).some(
+        (action) => action.kind === 'command' && action.command === intent.command,
+      )
+    )
+      throw reject(400, 'Unknown Entry command.');
+    if (
+      !authority.allowAdminEmailVerification ||
+      authority.role !== 'Admin' ||
+      authority.userId.toLowerCase() === recordId.toLowerCase()
+    )
+      throw reject(403, 'Administrative email verification is not permitted.');
+    // The dedicated API command owns the feature switch, authenticated audit
+    // actor and idempotent verification. Never substitute internal credentials.
+    const result = await request('/verify-email', 'POST');
+    if (
+      !result ||
+      typeof result !== 'object' ||
+      (result as Record<string, unknown>).id !== recordId
+    )
+      throw new UiSysBOResourceFailure(
+        502,
+        'Invalid Entry command response.',
+        'ENTRY_ACTION_FAILED',
+        'unknown',
+      );
+    return { id: recordId };
+  }
+  if (kind === 'delete-impact') {
+    const impact = (await request('/$delete-impact', 'GET')) as UiEntryDeleteImpact;
+    if (
+      !impact ||
+      impact.targetId !== recordId ||
+      impact.targetObjectKey !== entityKey ||
+      typeof impact.authorized !== 'boolean' ||
+      typeof impact.canExecute !== 'boolean' ||
+      typeof impact.requiresConfirmation !== 'boolean' ||
+      !Array.isArray(impact.impacts) ||
+      impact.impacts.some(
+        (item) =>
+          !item ||
+          typeof item.objectKey !== 'string' ||
+          typeof item.objectName !== 'string' ||
+          typeof item.relationship !== 'string' ||
+          !Number.isSafeInteger(item.count) ||
+          item.count < 0 ||
+          !['cascade', 'unlink', 'set-null', 'retain', 'restrict'].includes(item.action),
+      )
+    )
+      throw reject(502, 'Invalid deletion preview.');
+    return impact;
+  }
+  // API recalculates relationship effects and authorizes DELETE transactionally.
+  // A stale browser preview is never submitted as authority.
+  const result = await request('', 'DELETE');
+  if (!result || typeof result !== 'object' || (result as Record<string, unknown>).id !== recordId)
+    throw new UiSysBOResourceFailure(
+      502,
+      'Invalid deletion response.',
+      'ENTRY_ACTION_FAILED',
+      'unknown',
+    );
+  return { id: recordId };
 }

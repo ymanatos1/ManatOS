@@ -186,9 +186,7 @@ describe('ManatOS ctx tree', () => {
 
     const fullName = (ctx.entities.sysUsers?.metadata as any)?.fieldDefinition?.fullName
       ?.calculation;
-    expect(fullName?.expression).toBe(
-      "firstName !== '' && lastName !== '' ? firstName + ' ' + lastName : firstName !== '' ? firstName : lastName",
-    );
+    expect(fullName?.expression).toBe("Concatenate([firstName, lastName], ' ')");
     expect(fullName).not.toHaveProperty('ast');
   });
 

@@ -21,7 +21,8 @@ export async function runStorageOperation<T>(
   operation: string,
   fn: () => Promise<T> | T,
 ): Promise<T> {
-  if (!apiContextRuntime.currentPath()) return await fn();
+  // An expired HTTP ALS scope is NOT background: runLevel must reject new work.
+  if (!apiContextRuntime.hasRequestExecutionScope()) return await fn();
 
   const adapter = storageAdapterRegistry.get(adapterId);
   const resources: StorageExecutionResources = {

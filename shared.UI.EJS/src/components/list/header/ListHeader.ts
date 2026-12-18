@@ -1,17 +1,20 @@
+import { uiListCountLabel } from '@manatos/shared-ui';
 import { renderNativeComponent } from '../../native-template.js';
-import type { MetadataLanguage } from '@manatos/shared';
+import type { MetadataLanguage } from '@manatos/shared/modern';
 import { renderListFilter } from './ListFilter.js';
 import { renderListViews } from './ListViews.js';
 import { renderListSearch } from './ListSearch.js';
-import { renderListAdd } from './ListAdd.js';
+import { renderListSuperFilters, updateListSuperFilters } from './ListSuperFilters.js';
+import { renderListAdd, updateListAdd } from './ListAdd.js';
 /** UIS ownership: the count region and the Filter, Views, Search and Add children; each child owns its own control. */
 export function renderListHeader(language: MetadataLanguage = 'EN'): string {
   return renderNativeComponent(
     'ListHeader',
     {
-      CountLabel: language === 'EL' ? 'εγγραφές' : 'entries',
+      CountLabel: uiListCountLabel(0, language),
     },
     {
+      SuperFilters: renderListSuperFilters(),
       Filter: renderListFilter(language),
       Views: renderListViews(language),
       Search: renderListSearch(language),
@@ -26,11 +29,20 @@ export function renderListHeader(language: MetadataLanguage = 'EN'): string {
 export function updateListHeader(
   host: HTMLElement,
   level: import('@manatos/shared-ui').UiListPageLevel,
+  canCreate = false,
+  language: MetadataLanguage = 'EN',
 ): void {
+  const countLabel = host.querySelector<HTMLElement>('[data-list-count-label]');
+  if (countLabel) countLabel.textContent = uiListCountLabel(level.state.list.total, language);
+  updateListSuperFilters(host, level, language);
+  updateListAdd(host, language);
   const controls = host.querySelector<HTMLElement>('[data-list-controls]');
-  if (controls) controls.hidden = level.control.invocation.params['showControls'] === false;
-  const add = host.querySelector<HTMLElement>('[data-list-layout="ListAdd"]');
-  if (add) add.hidden = level.state.list.selectionMode !== 'none';
+  if (controls) controls.hidden = level.control.invocation.presentation.showControls === false;
+  const add = host.querySelector<HTMLButtonElement>('[data-list-layout="ListAdd"]');
+  if (add) {
+    add.hidden = level.state.list.selectionMode !== 'none';
+    add.disabled = !canCreate;
+  }
   const count = host.querySelector<HTMLElement>('[data-list-count]');
   if (count) count.textContent = String(level.state.list.total);
 }

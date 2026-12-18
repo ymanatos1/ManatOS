@@ -31,7 +31,11 @@ export class PopupIntroContent extends ContentItemBase {
       this.html.set(null);
       this.loadError.set(false);
       let active = true;
-      void renderUiPage(this.source, view.page, context).then(
+      void renderUiPage(this.source, view.page, {
+        ...context,
+        $reSignIn: view.reSignInWelcome === true,
+        $normalSignIn: view.reSignInWelcome !== true,
+      }).then(
         (markup) => {
           if (active) this.html.set(markup);
         },

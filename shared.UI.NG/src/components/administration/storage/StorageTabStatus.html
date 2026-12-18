@@ -1,9 +1,9 @@
 @if (footer()) {
 <div class="small text-secondary mt-3" data-popup-layout-id="storage-workflow-state">
-  {{ wizard().t('Stage:', 'Στάδιο:') }}
-  <strong>{{ wizard().translate(wizard().workflow().stage) }}</strong> · {{ wizard().t('Status:',
-  'Κατάσταση:') }}
-  <strong>{{ wizard().translate(wizard().workflow().status) }}</strong>
+  {{ wizard().t('@SETTINGS.StorageStageLabel') }}
+  <strong>{{ wizard().translateStatus(wizard().workflow().stage) }}</strong> · {{
+  wizard().t('@SETTINGS.StorageStatusLabel') }}
+  <strong>{{ wizard().translateStatus(wizard().workflow().status) }}</strong>
 </div>
 } @else {
 <div data-popup-layout-id="storage-tab-notices">
@@ -16,9 +16,7 @@
   } @if (wizard().stepById(step().id); as actualStep) { @if
   (wizard().stepNeedsCurrentVerification(actualStep)) {
   <div class="alert alert-warning small" role="status">
-    {{ wizard().t( 'Saved settings can be reviewed, but current prerequisites must be verified again
-    before target operations.', 'Οι αποθηκευμένες ρυθμίσεις είναι διαθέσιμες για έλεγχο, αλλά
-    απαιτείται νέα επαλήθευση πριν από ενέργειες στον στόχο.' ) }}
+    {{ wizard().t('@SETTINGS.StorageSavedSettingsCanReviewedButCurrentPrerequisitesMust') }}
   </div>
   } }
 </div>

@@ -1,7 +1,7 @@
 import { Component, effect, input, output, signal, computed } from '@angular/core';
 
 import { MANATOS_UI_BRANDING, multilingual } from '@manatos/shared-ui';
-import { type MetadataLanguage } from '@manatos/shared';
+import { type MetadataLanguage } from '@manatos/shared/modern';
 import { HeaderStatus, type UiHeaderApiStatus } from './HeaderStatus';
 
 @Component({
@@ -26,6 +26,19 @@ export class Header {
   readonly signedIn = input<boolean>(false);
   readonly language = input<MetadataLanguage>('EN');
 
+  readonly accountSessionStatus = input<'active' | 'expired' | 'unverified'>('unverified');
+  protected readonly sessionTitle = computed(() => {
+    const greek = this.language() === 'EL';
+    switch (this.accountSessionStatus()) {
+      case 'active':
+        return greek ? 'Η συνεδρία είναι ενεργή' : 'Session active';
+      case 'expired':
+        return greek ? 'Η συνεδρία έληξε' : 'Session expired';
+      default:
+        return greek ? 'Η συνεδρία δεν έχει επαληθευτεί' : 'Session unverified';
+    }
+  });
+
   readonly accountName = input('Account');
   readonly accountRole = input('');
   readonly accountOpen = input(false);
@@ -47,6 +60,7 @@ export class Header {
   readonly accountRequested = output<void>();
   readonly signOutRequested = output<void>();
   readonly changePasswordRequested = output<void>();
+  readonly accountDetailsRequested = output<void>();
 
   protected readonly branding = MANATOS_UI_BRANDING;
 
@@ -65,6 +79,10 @@ export class Header {
   protected requestAccount(event: MouseEvent): void {
     event.stopPropagation();
     this.accountRequested.emit();
+  }
+
+  protected requestAccountDetails(): void {
+    this.accountDetailsRequested.emit();
   }
 
   protected requestChangePassword(): void {

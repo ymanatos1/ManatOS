@@ -28,6 +28,7 @@ import {
   composeApiContextSnapshotCaptures,
 } from './context/api-context-snapshot.js';
 import { apiRequestDiagnostics } from './debug/request-diagnostics.js';
+import { API_RUN_ID } from './context/api-run-id.js';
 
 /**
  * Application composition root.
@@ -190,7 +191,10 @@ createApp(store, services).listen(
   config.API_PORT,
 
   () => {
-    logger.info('ManatOS API listening', { url: `http://localhost:${config.API_PORT}` });
+    logger.info('ManatOS API listening', {
+      url: `http://localhost:${config.API_PORT}`,
+      apiRunId: API_RUN_ID,
+    });
 
     logger.info('Swagger available', { url: `http://localhost:${config.API_PORT}/api-docs/` });
   },

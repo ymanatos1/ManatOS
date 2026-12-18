@@ -5,7 +5,7 @@ import {
   ValidationAppError,
   type SysBOMetadata,
   type ExpressionNode,
-} from '@manatos/shared';
+} from '@manatos/shared/modern';
 
 import type { ListQuery } from '../storage/in-memory-repository.js';
 

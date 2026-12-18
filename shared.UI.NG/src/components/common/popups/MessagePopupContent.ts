@@ -1,15 +1,11 @@
 /** UIS boundary: Messages own localized explanation/trace rendering and async static pages; the popup shell only provides modal/CTX lifecycle. This ownership separation is intentional; preserve it in future migrations. */
 import { Component, computed, effect, input, signal } from '@angular/core';
-import {
-  resolveMetadataText,
-  type UiPageIdentity,
-  type MultilingualLiteral,
-  type MetadataLanguage,
-} from '@manatos/shared';
+import type { UiPageIdentity, MetadataLanguage } from '@manatos/shared/modern';
 import {
   multilingual,
   BrowserUiPageContentSource,
   renderUiPage,
+  resolvePopupMessageContent,
   type UiPageTemplateContext,
 } from '@manatos/shared-ui';
 import { PopupContext } from '../../surfaces/PopupContext';
@@ -32,19 +28,13 @@ export class MessagePopupContent {
   private readonly language = computed<MetadataLanguage>(() =>
     String(this.contentContext()['$language'] ?? 'en').toUpperCase() === 'EL' ? 'EL' : 'EN',
   );
-  private resolveValue(value: unknown): unknown {
-    if (typeof value === 'string') return resolveMetadataText(value, this.language());
-    if (
-      value &&
-      typeof value === 'object' &&
-      typeof (value as Record<string, unknown>)['EN'] === 'string'
-    )
-      return resolveMetadataText(value as MultilingualLiteral, this.language());
-    return value;
-  }
   protected readonly multilingual = computed(() =>
     multilingual(this.language(), ['MessageLoadError', 'OperationDetails'] as const),
   );
+  protected readonly message = computed(() =>
+    resolvePopupMessageContent(this.content(), this.language()),
+  );
+  protected readonly fallbackText = computed(() => this.message().plainText);
   protected readonly html = signal<string | null>(null);
   protected readonly loadError = signal(false);
   protected readonly illustration = computed(() => {
@@ -86,9 +76,7 @@ export class MessagePopupContent {
       let current = true;
       void renderUiPage(this.source, page, {
         ...this.contentContext(),
-        $message: Object.fromEntries(
-          Object.entries(params).map(([key, value]) => [key, this.resolveValue(value)]),
-        ),
+        $message: this.message(),
       }).then(
         (value) => {
           if (current) this.html.set(value);

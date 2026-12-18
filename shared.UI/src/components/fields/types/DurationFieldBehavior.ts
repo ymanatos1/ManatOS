@@ -1,9 +1,9 @@
-import { UiSimpleFieldBehavior, type UiFieldOption } from '../field-types.js';
+import { UiSimpleFieldBehavior, escapeFieldHtml, type UiFieldOption } from '../field-types.js';
+import { isCanonicalDurationFieldValue, type MetadataLanguage } from '@manatos/shared/modern';
 import type { UiEmbeddedControlEvent } from '../../../runtime/component.js';
 
-/** One editable calendar-duration value. The native component composes the three
- * year/month/day controls; this semantic behavior accepts only ISO duration
- * values and never makes their parts independent Entry data fields. */
+/** The canonical Field value is a calendar-duration object. ISO text is only
+ * the native control event's wire representation, never an Entry data value. */
 export class DurationFieldBehavior extends UiSimpleFieldBehavior {
   readonly type = 'duration' as const;
   override readonly editable = true;
@@ -22,7 +22,14 @@ export class DurationFieldBehavior extends UiSimpleFieldBehavior {
   override decodeControl(event: UiEmbeddedControlEvent): unknown | undefined {
     if (event.control !== 'duration') return undefined;
     if (event.value === '') return null;
-    return /^P(?=\d+[YMD])(?:\d+Y)?(?:\d+M)?(?:\d+D)?$/.test(event.value) ? event.value : undefined;
+    const match = /^P(\d+)Y(\d+)M(\d+)D$/.exec(event.value);
+    if (!match) return undefined;
+    const value = {
+      years: Number(match[1]),
+      months: Number(match[2]),
+      days: Number(match[3]),
+    };
+    return isCanonicalDurationFieldValue(value) ? value : undefined;
   }
 
   override validate(
@@ -31,26 +38,40 @@ export class DurationFieldBehavior extends UiSimpleFieldBehavior {
     options: readonly UiFieldOption[],
   ): readonly string[] {
     const issues = [...super.validate(value, required, options)];
-    if (
-      value != null &&
-      value !== '' &&
-      (typeof value !== 'string' || !/^P(?=\d+[YMD])(?:\d+Y)?(?:\d+M)?(?:\d+D)?$/.test(value))
-    )
+    if (value != null && value !== '' && !isCanonicalDurationFieldValue(value))
       issues.push('Invalid duration');
     return issues;
   }
+
+  override formatText(value: unknown, language: MetadataLanguage): string {
+    if (value == null) return '';
+    if (!isCanonicalDurationFieldValue(value)) return super.formatText(value, language);
+    return language === 'EL'
+      ? `${value.years} έτη, ${value.months} μήνες, ${value.days} ημέρες`
+      : `${value.years} years, ${value.months} months, ${value.days} days`;
+  }
+
+  protected override formatValueHtml(value: unknown, language: MetadataLanguage): string {
+    return value == null ? '—' : escapeFieldHtml(this.formatText(value, language));
+  }
+
+  override toolValue(action: string): unknown | undefined {
+    return action === 'duration-zero' ? { years: 0, months: 0, days: 0 } : undefined;
+  }
 }
 
-/** Conservative ISO calendar-duration projection; invalid strings are not silently parsed. */
+/** Project one canonical structured duration into its three native controls. */
 export function uiDurationParts(value: unknown): { years: string; months: string; days: string } {
-  const match =
-    typeof value === 'string' ? /^P(?:(\d+)Y)?(?:(\d+)M)?(?:(\d+)D)?$/.exec(value) : null;
-  return { years: match?.[1] ?? '', months: match?.[2] ?? '', days: match?.[3] ?? '' };
+  if (!isCanonicalDurationFieldValue(value)) return { years: '', months: '', days: '' };
+  return {
+    years: String(value.years),
+    months: String(value.months),
+    days: String(value.days),
+  };
 }
 
-/** Single canonical value from three native controls. Empty means no duration;
- * malformed/negative/non-integral parts produce no edit (undefined).
- */
+/** Encode native input facts; only the Duration Field behavior can commit them.
+ * Empty means null; invalid/unsafe values produce no edit (undefined). */
 export function uiDurationFromParts(parts: {
   years: string;
   months: string;

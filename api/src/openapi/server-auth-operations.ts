@@ -99,7 +99,9 @@ export function loginOperation() {
         },
       },
       responses: {
-        '200': { description: 'Login succeeded and an access token was returned.' },
+        '200': {
+          description: 'Login succeeded and an access token and user permissions were returned.',
+        },
         '401': failureResponse('Invalid credentials.'),
         '403': failureResponse('Account cannot currently log in.'),
       },
@@ -132,11 +134,25 @@ export function logoutAllOperation() {
 }
 
 export function meOperation() {
-  return authenticatedAuthOperation(
+  const operation = authenticatedAuthOperation(
     'get',
     'Get current authenticated user',
-    'Current user returned.',
+    'Current user returned with session permissions and allowedPlatformIds (enabled platforms authorized for this session, in selection order), or identity only for view=session.',
   );
+  return {
+    get: {
+      ...operation.get,
+      parameters: [
+        {
+          name: 'view',
+          in: 'query',
+          schema: { type: 'string', enum: ['session'] },
+          description:
+            'Verify the active session and return identity only, without projecting Account Fields.',
+        },
+      ],
+    },
+  };
 }
 
 function authenticatedAuthOperation(method: 'get' | 'post', summary: string, success: string) {

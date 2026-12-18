@@ -235,3 +235,71 @@ describe('TransactionsSupport', () => {
     await expect(support.rollback(id, 'session-1')).resolves.toMatchObject({ phase: 'rollback' });
   });
 });
+
+describe('transaction expiry coordination', () => {
+  it('performs rollback through the coordinator after verifying the transaction is idle', async () => {
+    vi.useFakeTimers();
+    try {
+      const calls: string[] = [];
+      const support = new TransactionsSupport({
+        activeTimeoutMs: 50,
+        coordinateExpiry: async (id, owner, execute) => {
+          calls.push(`coordinated:${owner}:${id}`);
+          await execute();
+        },
+      });
+      const id = support.begin('owner');
+      support.register(
+        id,
+        'owner',
+        { rollback: [{ description: 'restore', execute: async () => void calls.push('restore') }] },
+        'saved entry',
+      );
+      await vi.advanceTimersByTimeAsync(51);
+      expect(calls).toEqual([`coordinated:owner:${id}`, 'restore']);
+      expect(() => support.assertOwned(id, 'owner')).toThrow(/rolled back/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('fatal expiry coordination', () => {
+  it('records a terminal failed recovery without replaying rollback outside coordination', async () => {
+    vi.useFakeTimers();
+    try {
+      const finalized: string[] = [];
+      let attempts = 0;
+      const support = new TransactionsSupport({
+        activeTimeoutMs: 40,
+        coordinateExpiry: async () => {
+          throw new Error('coordinator unavailable');
+        },
+        onFinalized: (result) => void finalized.push(result.failures[0]?.description ?? ''),
+      });
+      const id = support.begin('owner');
+      support.register(
+        id,
+        'owner',
+        {
+          rollback: [
+            {
+              description: 'undo',
+              execute: async () => {
+                attempts += 1;
+              },
+            },
+          ],
+        },
+        'pending operation',
+      );
+      await vi.advanceTimersByTimeAsync(41);
+      const terminal = await support.rollback(id, 'owner');
+      expect(terminal.failures[0]?.description).toBe('Expiry coordination');
+      expect(finalized).toEqual(['Expiry coordination']);
+      expect(attempts).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

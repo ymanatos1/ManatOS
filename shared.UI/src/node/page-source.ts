@@ -6,7 +6,7 @@ import { extname, relative, resolve, sep } from 'node:path';
 
 import { fileURLToPath } from 'node:url';
 
-import type { UiPageIdentity } from '@manatos/shared';
+import type { UiPageIdentity } from '@manatos/shared/modern';
 
 import type { UiPageContentSource } from '../pages/source.js';
 

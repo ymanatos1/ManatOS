@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { compileExpression, evaluateCompiledExpression, ContextTreeRuntime } from '@manatos/shared';
+import { compileEntryEnumPolicyExpression } from '../src/components/entry/EntryEditState.js';
 import {
   deriveEntryFieldState,
   entryAvailableOptions,
@@ -21,6 +23,91 @@ describe('Entry editing foundation', () => {
     role: 'User',
   };
   const options = entryAvailableOptions('sys-users', 'EN');
+
+  it('rewrites parsed Enum-option references without changing quoted literals, scalar values or unrelated paths', () => {
+    const enumOptions = {
+      status: [{ value: 'Active', label: 'Active', trait: true }],
+      category: [{ value: 'Enabled', label: 'Enabled', trait: true }],
+    };
+    const scope = entryEvaluationScope(
+      { status: 'Active', category: 'Enabled', other: { status: { option: { trait: true } } } },
+      'edit',
+      { update: true },
+      enumOptions,
+    );
+    const caller = {
+      source: 'renderer' as const,
+      sourcePath: 'entry.field.status',
+      purpose: 'test Enum policy',
+    };
+    const evaluate = (expression: string): unknown =>
+      evaluateCompiledExpression(
+        compileEntryEnumPolicyExpression(expression, enumOptions),
+        scope,
+        scope,
+        caller,
+      );
+
+    expect(evaluate('status.option.trait === true && status === "Active"')).toBe(true);
+    expect(evaluate('category.option.trait === true && status.option.trait === true')).toBe(true);
+    expect(evaluate('status["option"].trait === true')).toBe(true);
+    expect(evaluate('status?.option.trait === true')).toBe(true);
+    expect(evaluate('status.option?.trait === true')).toBe(true);
+    expect(evaluate('status?.option?.trait === true')).toBe(true);
+    expect(evaluate('other.status.option.trait === true')).toBe(true);
+    expect(evaluate('fields.status.option.trait === true')).toBe(true);
+    expect(evaluate("'status.option' === 'fields.status.option'")).toBe(false);
+    expect(evaluate('"status.option" === "fields.status.option"')).toBe(false);
+    expect(evaluate("'it\\'s status.option' === 'it\\'s status.option'")).toBe(true);
+    expect(evaluate('status === "Active" ? status.option.trait : false')).toBe(true);
+
+    const source = 'status.option.trait === true';
+    const canonical = compileExpression(source);
+    const originalAst = JSON.stringify(canonical.ast);
+    const transformed = compileEntryEnumPolicyExpression(source, enumOptions);
+    expect(JSON.stringify(canonical.ast)).toBe(originalAst);
+    expect(compileExpression(source).ast).toBe(canonical.ast);
+    expect(transformed).not.toBe(canonical);
+    expect(transformed.source).toBe(source);
+    expect(JSON.stringify(transformed.ast)).not.toBe(originalAst);
+    const ctx = new ContextTreeRuntime({ state: 'unrelated' });
+    expect(ctx.evaluateCompiledExpression(transformed, scope, caller)).toBe(true);
+  });
+
+  it('rewrites Enum references inside parsed dynamic and optional paths', () => {
+    const options = { status: [{ value: 'Active', label: 'Active' }] };
+    const scope = entryEvaluationScope(
+      { status: 'Active', lookup: { Active: 'Matched' } },
+      'edit',
+      {},
+      options,
+    );
+    const caller = { source: 'renderer' as const, purpose: 'dynamic enum option policy' };
+    for (const expression of [
+      "lookup.(status.option.value) === 'Matched'",
+      "lookup?.(status.option.value) === 'Matched'",
+    ]) {
+      expect(
+        evaluateCompiledExpression(
+          compileEntryEnumPolicyExpression(expression, options),
+          scope,
+          scope,
+          caller,
+        ),
+      ).toBe(true);
+    }
+  });
+
+  it('preserves the actual Principal parent policy using enum option traits', () => {
+    const base = { principalType: 'Person', parentId: null };
+    const person = deriveEntryFieldState('sys-principals', base, base, 'edit', { update: true });
+    const company = { ...base, principalType: 'Company' };
+    const companyState = deriveEntryFieldState('sys-principals', company, company, 'edit', {
+      update: true,
+    });
+    expect(person.fields.parentId?.editable).toBe(true);
+    expect(companyState.fields.parentId?.editable).toBe(false);
+  });
 
   it('uses contextual grammatical forms without changing the canonical singular label', () => {
     expect(uiEntryCaption('sys-users', { ...original, fullName: 'Yiannis Manatos' }, 'EL')).toBe(
@@ -106,6 +193,33 @@ describe('Entry editing foundation', () => {
     );
     expect(viewer.fields.email?.editable).toBe(false);
     expect(viewer.fields.fullName?.editable).toBe(false);
+  });
+
+  it('does not lock calculated License Fields merely because they have formulas', () => {
+    const original = {
+      validFrom: '2026-09-01',
+      validityDuration: { years: 0, months: 1, days: 14 },
+      validUntil: '2026-10-15',
+    };
+    const editable = deriveEntryFieldState('sys-licenses', original, original, 'edit', {
+      update: true,
+    });
+    for (const key of ['validFrom', 'validityDuration', 'validUntil'])
+      expect(editable.fields[key]?.editable).toBe(true);
+
+    const changed = deriveEntryFieldState(
+      'sys-licenses',
+      original,
+      { ...original, validityDuration: { years: 0, months: 2, days: 14 } },
+      'edit',
+      { update: true },
+    );
+    expect(changed.fields.validityDuration?.dirty).toBe(true);
+    expect(changed.aggregate.dirty).toBe(true);
+    expect(
+      deriveEntryFieldState('sys-licenses', original, original, 'view', { update: true }).fields
+        .validityDuration?.editable,
+    ).toBe(false);
   });
 
   it('presents enum option labels and enables only actual field tools', () => {

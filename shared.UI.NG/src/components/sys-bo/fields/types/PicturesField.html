@@ -4,9 +4,12 @@
     <div
       class="manatos-pictures-item"
       [draggable]="!field().readOnly"
+      [attr.title]="field().readOnly ? null : uiText('PictureDragToReorder')"
       (dragstart)="dragStart($event, i)"
-      (dragover)="$event.preventDefault()"
-      (drop)="drop($event, i)"
+      (dragover)="dragOver($event, item, i)"
+      (drop)="drop($event)"
+      (dragend)="finishDrag()"
+      #item
     >
       @if (source(picture); as src) {
       <img [src]="src" [alt]="field().label" loading="lazy" />
@@ -14,26 +17,10 @@
       <button
         type="button"
         (click)="remove(i)"
-        [attr.aria-label]="field().language === 'EL' ? 'Διαγραφή φωτογραφίας' : 'Delete picture'"
-        [attr.title]="field().language === 'EL' ? 'Διαγραφή φωτογραφίας' : 'Delete picture'"
+        [attr.aria-label]="uiText('PictureDeletePictureItem')"
+        [attr.title]="uiText('PictureDeletePictureItem')"
       >
         <i class="bi bi-trash" aria-hidden="true"></i>
-      </button>
-      <button
-        type="button"
-        (click)="move(i,-1)"
-        [disabled]="i===0"
-        [attr.aria-label]="field().language === 'EL' ? 'Μετακίνηση αριστερά' : 'Move picture left'"
-      >
-        ←
-      </button>
-      <button
-        type="button"
-        (click)="move(i,1)"
-        [disabled]="i===pictures().length-1"
-        [attr.aria-label]="field().language === 'EL' ? 'Μετακίνηση δεξιά' : 'Move picture right'"
-      >
-        →
       </button>
       }
     </div>
@@ -42,14 +29,15 @@
       type="button"
       class="manatos-pictures-add"
       (click)="choose()"
-      [attr.aria-label]="field().language === 'EL' ? 'Προσθήκη φωτογραφιών' : 'Add pictures'"
+      [attr.aria-label]="uiText('PictureAddPictures')"
+      [attr.title]="uiText('PictureAddPictures')"
     >
       <i class="bi bi-plus-lg" aria-hidden="true"></i>
       @if (pickerOpening()) {
       <span
         class="manatos-picture-launch-feedback"
         role="status"
-        [attr.aria-label]="field().language === 'EL' ? 'Άνοιγμα επιλογής αρχείου…' : 'Opening file chooser…'"
+        [attr.aria-label]="uiText('PictureOpeningFileChooser')"
       >
         <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
       </span>
@@ -58,6 +46,10 @@
     } @if (selectionError()) {
     <p role="alert" class="manatos-picture-input-error">{{ selectionError() }}</p>
     }
+    <small class="manatos-pictures-help">
+      <span>{{ countText() }}</span>
+      <span>{{ uiText('PictureCollectionHelp') }}</span>
+    </small>
     <input
       #fileInput
       type="file"

@@ -2,6 +2,7 @@ import { UiEmbeddedComponentRegistry } from '../../../runtime/component.js';
 import type { ListEmbeddedDefinition } from './base.js';
 import { ListEmbedded } from './List.js';
 import { ListHeaderEmbedded } from './ListHeader.js';
+import { ListSuperFiltersEmbedded } from './ListSuperFilters.js';
 import { ListFilterEmbedded } from './ListFilter.js';
 import { ListFilterFieldEmbedded } from './ListFilterField.js';
 import { ListViewsEmbedded } from './ListViews.js';
@@ -25,6 +26,11 @@ export function createListEmbeddedRegistry(): UiEmbeddedComponentRegistry {
     .register('list-header', {
       dataPath: 'data.list',
       create: (d) => new ListHeaderEmbedded(d as ListEmbeddedDefinition),
+    })
+    .register('list-super-filters', {
+      dataPath: 'data.list',
+      statusPath: 'state.list',
+      create: (d) => new ListSuperFiltersEmbedded(d as ListEmbeddedDefinition),
     })
     .register('list-filter', {
       dataPath: 'data.filters',

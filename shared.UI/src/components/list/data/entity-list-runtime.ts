@@ -50,18 +50,10 @@ export class EntityListRuntime<T extends Readonly<Record<string, unknown>>> {
     };
   }
 
-  async load(): Promise<EntityListSnapshot<T>> {
+  async load(options: { preserveResults?: boolean } = {}): Promise<EntityListSnapshot<T>> {
     const generation = ++this.#requestGeneration;
     this.#loading = true;
-    this.#entries = [];
-    this.#references = {};
-    this.#imageVariants = {};
-    this.#paging = {
-      total: 0,
-      page: this.#query.page,
-      pageSize: this.#query.pageSize,
-      totalPages: 0,
-    };
+    if (!options.preserveResults) this.clearResults();
     try {
       const page = await this.#definition.dataSource.load(this.#query);
       // Ignore a stale response if a newer query/load completed first.
@@ -90,13 +82,32 @@ export class EntityListRuntime<T extends Readonly<Record<string, unknown>>> {
     return this.snapshot;
   }
 
-  async setQuery(patch: Partial<EntityListQuery>): Promise<EntityListSnapshot<T>> {
+  /** Clear inaccessible or obsolete records without changing the requested query. */
+  clearResults(): void {
+    this.#entries = [];
+    this.#references = {};
+    this.#imageVariants = {};
+    // Query result invalidation must not erase session-scoped selections.
+    // Selector selections may span multiple pages; explicit security failures
+    // and user actions clear the selection through clearSelection().
+    this.#paging = {
+      total: 0,
+      page: this.#query.page,
+      pageSize: this.#query.pageSize,
+      totalPages: 0,
+    };
+  }
+
+  async setQuery(
+    patch: Partial<EntityListQuery>,
+    preserveResults = false,
+  ): Promise<EntityListSnapshot<T>> {
     this.#query = normalizeEntityListQuery({
       ...this.#query,
       ...patch,
       filters: patch.filters ?? this.#query.filters,
     });
-    return this.load();
+    return this.load({ preserveResults });
   }
 
   /** Change the canonical view and its actual column descriptor together. */
@@ -113,20 +124,31 @@ export class EntityListRuntime<T extends Readonly<Record<string, unknown>>> {
     return this.snapshot;
   }
 
-  async setSearch(search: string): Promise<EntityListSnapshot<T>> {
-    return this.setQuery({ page: 1, search });
+  async setSearch(search: string, preserveResults = false): Promise<EntityListSnapshot<T>> {
+    return this.setQuery({ page: 1, search }, preserveResults);
   }
 
-  async setFilter(field: string, value: string): Promise<EntityListSnapshot<T>> {
-    return this.setQuery({ page: 1, filters: { ...this.#query.filters, [field]: value } });
+  async setFilter(
+    field: string,
+    value: string,
+    preserveResults = false,
+  ): Promise<EntityListSnapshot<T>> {
+    return this.setQuery(
+      { page: 1, filters: { ...this.#query.filters, [field]: value } },
+      preserveResults,
+    );
   }
 
-  async setSort(sort: string, direction: 'asc' | 'desc'): Promise<EntityListSnapshot<T>> {
-    return this.setQuery({ page: 1, sort, direction });
+  async setSort(
+    sort: string,
+    direction: 'asc' | 'desc',
+    preserveResults = false,
+  ): Promise<EntityListSnapshot<T>> {
+    return this.setQuery({ page: 1, sort, direction }, preserveResults);
   }
 
-  async setPage(page: number): Promise<EntityListSnapshot<T>> {
-    return this.setQuery({ page });
+  async setPage(page: number, preserveResults = false): Promise<EntityListSnapshot<T>> {
+    return this.setQuery({ page }, preserveResults);
   }
 
   select(id: string): void {

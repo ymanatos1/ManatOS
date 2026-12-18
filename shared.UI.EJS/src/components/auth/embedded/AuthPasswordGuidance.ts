@@ -1,5 +1,6 @@
+import type { PopupPresentationRuntime } from '../../surfaces/PopupPresentationContracts.js';
 import { createNativeElement } from '../../native-template.js';
-import { multilingual, type UiPopupRuntime } from '@manatos/shared-ui';
+import { multilingual } from '@manatos/shared-ui';
 
 /**
  * Owns the password guidance child and each declarative rule row.
@@ -15,7 +16,7 @@ export class AuthPasswordGuidance {
     container: HTMLElement,
     tabId: string,
     inputs: Map<string, HTMLInputElement>,
-    popup: UiPopupRuntime,
+    popup: PopupPresentationRuntime,
   ): void {
     const guidance = createNativeElement(
       'AuthPasswordGuidance',

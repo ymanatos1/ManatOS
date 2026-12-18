@@ -16,7 +16,15 @@ manatos-field-tools-menu {
   .manatos-form-leading:not(.manatos-field-tool-toggle) {
   display: none;
 }
-.manatos-entry .manatos-form-field-control .manatos-field-tools {
+/* Author display styles must not defeat the native debugger permission gate. */
+.manatos-entry
+  :is(.manatos-form-field-control, .manatos-entry-readonly-value, .manatos-form-field-heading)
+  .manatos-field-tools[hidden] {
+  display: none;
+}
+.manatos-entry
+  :is(.manatos-form-field-control, .manatos-entry-readonly-value, .manatos-form-field-heading)
+  .manatos-field-tools {
   box-sizing: border-box;
   display: inline-flex;
   align-items: center;
@@ -29,7 +37,14 @@ manatos-field-tools-menu {
   margin: 0 4px 0 0;
   padding: 0;
 }
-.manatos-entry .manatos-form-field-control .manatos-field-tool-toggle.manatos-form-leading {
+/* The same menu moves to the right edge when its owning Field opts into the label row. */
+.manatos-entry .manatos-form-field-heading .manatos-field-tools {
+  margin-left: auto;
+  margin-right: 0;
+}
+.manatos-entry
+  :is(.manatos-form-field-control, .manatos-entry-readonly-value, .manatos-form-field-heading)
+  .manatos-field-tool-toggle.manatos-form-leading {
   box-sizing: border-box;
   display: inline-flex;
   align-items: center;
@@ -50,16 +65,39 @@ manatos-field-tools-menu {
   line-height: 1;
 }
 .manatos-entry
-  .manatos-form-field-control
+  :is(.manatos-form-field-control, .manatos-entry-readonly-value, .manatos-form-field-heading)
   .manatos-field-tool-toggle.manatos-form-leading:hover:not(:disabled),
 .manatos-entry
-  .manatos-form-field-control
+  :is(.manatos-form-field-control, .manatos-entry-readonly-value, .manatos-form-field-heading)
   .manatos-field-tool-toggle.manatos-form-leading:focus-visible {
   background: #eaf3ff;
   color: #2159a5;
 }
-.manatos-entry .manatos-form-field-control .manatos-field-tool-toggle.manatos-form-leading > i {
+.manatos-entry
+  :is(.manatos-form-field-control, .manatos-entry-readonly-value, .manatos-form-field-heading)
+  .manatos-field-tool-toggle.manatos-form-leading
+  > i {
   line-height: 1;
+}
+/* Compact semantic rows retain the Tools action without inheriting a form control's height. */
+.manatos-entry
+  :is(.manatos-entry-readonly-value, .manatos-form-field-heading)
+  .manatos-field-tools {
+  flex-basis: 24px;
+  width: 24px;
+  min-width: 24px;
+  height: 24px;
+  vertical-align: middle;
+}
+.manatos-entry
+  :is(.manatos-entry-readonly-value, .manatos-form-field-heading)
+  .manatos-field-tool-toggle.manatos-form-leading {
+  flex-basis: 24px;
+  width: 24px;
+  min-width: 24px;
+  height: 24px;
+  min-height: 24px;
+  margin-right: 0;
 }
 .manatos-field-tools[hidden],
 .manatos-field-tool-menu[hidden] {

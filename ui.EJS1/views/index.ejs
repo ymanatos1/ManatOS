@@ -148,8 +148,13 @@
     <link rel="stylesheet" href="/shared-ui-ejs/styles/entry/Entry.css" />
     <link rel="stylesheet" href="/styles/app.css" />
     <link rel="stylesheet" href="<%= pageStylesheetHref %>" data-manatos-page-style />
+    <link rel="stylesheet" href="/_manatos/pages/entities/StatusPresentation.css" />
+    <link rel="stylesheet" href="/_manatos/pages/entities/UISActionButtons.css" />
     <link rel="stylesheet" href="/_manatos/pages/entities/FieldTools.css" />
+    <link rel="stylesheet" href="/_manatos/pages/entities/RichText.css" />
     <link rel="stylesheet" href="/_manatos/pages/entities/EntryUIViewSelector.css" />
+    <link rel="stylesheet" href="/_manatos/pages/entities/EntryDensity.css" />
+    <link rel="stylesheet" href="/_manatos/pages/entities/UISViewMenu.css" />
   </head>
 
   <body>
@@ -161,6 +166,7 @@
     <% for (const [name, folder] of [
       ['List', 'list'],
       ['ListHeader', 'list'],
+      ['ListSuperFilters', 'list'],
       ['ListFilter', 'list'],
       ['ListSearch', 'list'],
       ['ListViews', 'list'],
@@ -190,7 +196,12 @@
       ['EntryFields', 'entry'],
       ['EntryLayoutField', 'entry'],
       ['EntryDeferred', 'entry'],
-      ['EntrySummary', 'entry'],
+      ['EntryUnderConstruction', 'entry'],
+      ['EntryCollectionEditor', 'entry'],
+      ['EntryContextualHelp', 'entry'],
+      ['EntryInformationPanel', 'entry'],
+      ['EntryWorkflowInput', 'entry'],
+      ['EntryAction', 'entry'],
       ['EntryRelatedCollection', 'entry'],
       ['EntryBreak', 'entry'],
       ['EntrySpacer', 'entry'],

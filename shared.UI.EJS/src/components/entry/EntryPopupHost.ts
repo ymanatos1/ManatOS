@@ -1,22 +1,33 @@
-import type {
-  ContextTreeRuntime,
-  ManatOSRuntimeRootContext,
-  MetadataLanguage,
-} from '@manatos/shared';
-import { uiEntryCaption, type UiChangeReport } from '@manatos/shared-ui';
+import type { UiEntityInvocationOpening } from '@manatos/shared-ui';
+import { resolveMetadataText } from '@manatos/shared/modern';
+import type { MetadataLanguage } from '@manatos/shared/modern';
+import {
+  uiEntryCaption,
+  placeUiPopupAtTrigger,
+  type UiPopupTriggerRect,
+  Ctx2UiRoot,
+  Ctx2UiEntryPageRuntime,
+  createUiBrowserSurfaceResourcePort,
+  type Ctx2UiSurfaceRuntime,
+  type UiEntryLevel,
+  type UiChangeReport,
+  type UiSurfaceManager,
+} from '@manatos/shared-ui';
 import { acquireEjsModal, type EjsModalLease } from '../../runtime/modal-host.js';
 import { PopupTitle, type MountedPopupTitle } from '../surfaces/PopupTitle.js';
+import { entryCollectionEditorOwnsKey } from './EntryCollectionEditor.js';
 import {
   mountEntryUIViewSelector,
   type MountedEntryUIViewSelector,
 } from './EntryUIViewSelector.js';
 import {
   renderEntryPageHost,
-  mountEntryPageHost,
+  mountCtx2EntryPageHost,
   type MountedEntryPageHost,
+  type EjsEntryHostOptions,
 } from './EntryPageHost.js';
 
-/** Popup chrome; mountEntryPageHost owns the one nested Entry #level. */
+/** Popup chrome for one physically owned native CTX2 Entry child. */
 export class EntryPopupHost {
   readonly levelPath: string;
   private element: HTMLDivElement | null = null;
@@ -26,8 +37,23 @@ export class EntryPopupHost {
   private viewSelector: MountedEntryUIViewSelector | null = null;
   private language: MetadataLanguage;
   private saving = false;
+  private nativeRuntime: Ctx2UiEntryPageRuntime | null = null;
+  private stopNativeRetirement: (() => void) | null = null;
+  private stopPlacement: (() => void) | null = null;
+
+  /** Exact native physical child, not a path-based approximation. */
+  get nativeSurface(): Ctx2UiSurfaceRuntime | null {
+    return this.nativeRuntime?.surface ?? null;
+  }
+
+  /** Read-only business projection used by the existing manager-owned dirty-close policy. */
+  get currentLevel(): UiEntryLevel | null {
+    if (!this.element) return null;
+    return this.nativeRuntime?.isActive ? this.nativeRuntime.level : null;
+  }
+
   constructor(
-    private readonly tree: ContextTreeRuntime<ManatOSRuntimeRootContext>,
+    private readonly tree: Ctx2UiRoot,
     readonly entityKey: string,
     readonly parentLevelPath: string,
     language: MetadataLanguage,
@@ -42,12 +68,14 @@ export class EntryPopupHost {
     private readonly openReferenceList: (
       entityKey: string,
       parentLevelPath: string,
-      select: (id: string, canCommit: () => boolean) => Promise<boolean>,
+      select: (ids: readonly string[], canCommit: () => boolean) => Promise<boolean>,
+      invocation: UiEntityInvocationOpening,
     ) => void,
     private readonly openReferenceCreator: (
       entityKey: string,
       parentLevelPath: string,
       accept: (record: Readonly<Record<string, unknown>>) => Promise<boolean>,
+      invocation: UiEntityInvocationOpening,
     ) => void,
     private readonly recordId: string = 'new',
     private readonly mode: 'view' | 'edit' | 'create' = 'create',
@@ -63,6 +91,16 @@ export class EntryPopupHost {
     private readonly inspectCtx?: (path: string) => void,
     private readonly openChangeReport?: (report: UiChangeReport) => void,
     private readonly inspectorAllowed: () => boolean = () => false,
+    private readonly openValueObjectViewer?: (
+      objectKey: string,
+      row: Readonly<Record<string, unknown>>,
+    ) => void,
+    private readonly nativeParent?: Ctx2UiSurfaceRuntime,
+    /** Manager captures old descendants now and defers cleanup until after deletion. */
+    private readonly onNativeRetired?: () => void,
+    private readonly actionSurfaces?: Pick<UiSurfaceManager, 'open'>,
+    private readonly invocation: UiEntityInvocationOpening = {},
+    private readonly triggerRect: UiPopupTriggerRect | null = null,
   ) {
     this.language = language;
     this.levelPath = `${parentLevelPath}.level`;
@@ -72,6 +110,15 @@ export class EntryPopupHost {
   }
   open(): void {
     if (this.element) throw new Error('Entry creator already open.');
+    if (
+      !this.tree.isReady ||
+      !this.nativeParent?.isActive ||
+      this.nativeParent.levelPath !== this.parentLevelPath ||
+      this.tree.context.getNode(this.parentLevelPath) !== this.nativeParent.level ||
+      this.nativeParent.hasChild()
+    ) {
+      throw new Error('Native Entry Popup requires its exact available physical parent.');
+    }
     const backdrop = document.createElement('div');
     backdrop.className = 'ejs-semantic-popup-backdrop manatos-list-popup-backdrop';
     const dialog = document.createElement('section');
@@ -88,63 +135,95 @@ export class EntryPopupHost {
     document.body.append(backdrop);
     this.element = backdrop;
     try {
-      this.mounted = mountEntryPageHost(
+      this.nativeRuntime = new Ctx2UiEntryPageRuntime(this.tree, this.entityKey, undefined, {
+        parent: this.nativeParent,
+        host: 'popup',
+        invocation: { ...this.invocation, purpose: this.mode, recordId: this.recordId },
+        permissions: this.permissions,
+        resourcePort: createUiBrowserSurfaceResourcePort(fetch, () => this.tree.currentPlatformId),
+        enableCreate: this.permissions['create'] === true,
+        enableUpdate: this.mode !== 'view',
+        enableUIViewTransitions: true,
+      });
+      if (this.nativeRuntime.level.control.invocation.presentation.entryDensity === 'compact') {
+        dialog.dataset.entryDensity = 'compact';
+        dialog.style.width = 'min(540px, calc(100vw - 2rem))';
+      }
+      const callbacks: EjsEntryHostOptions = {
+        host: 'popup',
+        onUIViewStateChanged: () => this.viewSelector?.refresh(),
+        mode: this.mode,
+        permissions: this.permissions,
+        canReadEntity: (entityKey) => this.entityCapabilitiesFor(entityKey).read === true,
+        canCreateEntity: (entityKey) => this.entityCapabilitiesFor(entityKey).create === true,
+        inspectorAllowed: () => this.inspectorAllowed() && this.inspectCtx !== undefined,
+        inspectCtx: this.inspectCtx,
+        openChangeReport: this.openChangeReport,
+        actionSurfaces: this.actionSurfaces,
+        debuggerForeground: this.debuggerForeground,
+        debuggerRequested: this.debuggerRequested,
+        debuggerDockWidth: this.debuggerDockWidth,
+        languages: this.languages,
+        selectLanguage: this.selectLanguage,
+        initialFontScalePercent: this.initialFontScalePercent,
+        parentLevelPath: this.parentLevelPath,
+        onCancel: () => {
+          if (!this.saving && !this.hasPendingReferenceSelection()) this.requestClose();
+        },
+        openReferenceViewer: this.openReferenceViewer,
+        openValueObjectViewer: this.openValueObjectViewer,
+        openReferenceList: this.openReferenceList,
+        openReferenceCreator: this.openReferenceCreator,
+        onCreated: (record: Readonly<Record<string, unknown>>, close: boolean) => {
+          if (this.saving || !this.element || !this.nativeRuntime?.isActive) return;
+          this.saving = true;
+          void this.onCreated(record)
+            .then((accepted) => {
+              if (!this.element || !this.nativeRuntime?.isActive) return;
+              if (accepted) {
+                // A completed Create may close only after releasing its pending
+                // selection guard. The manager still owns the dirty decision.
+                this.saving = false;
+                if (close) this.requestClose();
+              } else
+                this.showError(
+                  resolveMetadataText('@UIS.EntryEntryCreatedButCannotSelected', this.language),
+                );
+            })
+            .catch(() => {
+              if (this.element && this.nativeRuntime?.isActive)
+                this.showError(
+                  resolveMetadataText('@UIS.EntryCreatedEntryCouldNotSelected', this.language),
+                );
+            })
+            .finally(() => {
+              this.saving = false;
+            });
+        },
+      };
+      this.mounted = mountCtx2EntryPageHost(
         dialog,
         this.tree,
+        this.nativeRuntime,
         this.entityKey,
         this.recordId,
         this.language,
-        {
-          host: 'popup',
-          onUIViewStateChanged: () => this.viewSelector?.refresh(),
-          mode: this.mode,
-          permissions: this.permissions,
-          canReadEntity: (entityKey) => this.entityCapabilitiesFor(entityKey).read === true,
-          canCreateEntity: (entityKey) => this.entityCapabilitiesFor(entityKey).create === true,
-          inspectorAllowed: () => this.inspectorAllowed() && this.inspectCtx !== undefined,
-          inspectCtx: this.inspectCtx,
-          openChangeReport: this.openChangeReport,
-          debuggerForeground: this.debuggerForeground,
-          debuggerRequested: this.debuggerRequested,
-          debuggerDockWidth: this.debuggerDockWidth,
-          languages: this.languages,
-          selectLanguage: this.selectLanguage,
-          initialFontScalePercent: this.initialFontScalePercent,
-          parentLevelPath: this.parentLevelPath,
-          onCancel: () => {
-            if (!this.saving && !this.hasPendingReferenceSelection()) this.requestClose();
-          },
-          openReferenceViewer: this.openReferenceViewer,
-          openReferenceList: this.openReferenceList,
-          openReferenceCreator: this.openReferenceCreator,
-          onCreated: (record) => {
-            if (this.saving) return;
-            this.saving = true;
-            void this.onCreated(record)
-              .then((accepted) => {
-                if (!this.element) return;
-                if (accepted) this.requestClose();
-                else
-                  this.showError(
-                    this.language === 'EL'
-                      ? 'Η εγγραφή δημιουργήθηκε, αλλά δεν μπορεί να επιλεγεί.'
-                      : 'Entry created, but it cannot be selected.',
-                  );
-              })
-              .catch(() => {
-                if (this.element)
-                  this.showError(
-                    this.language === 'EL'
-                      ? 'Η εγγραφή δημιουργήθηκε, αλλά δεν μπορεί να επιλεγεί.'
-                      : 'The created entry could not be selected.',
-                  );
-              })
-              .finally(() => {
-                this.saving = false;
-              });
-          },
-        },
+        callbacks,
       );
+      {
+        const runtime = this.nativeRuntime!;
+        if (!runtime.isActive || runtime.levelPath !== this.levelPath)
+          throw new Error('Native Entry Popup physical child retired during mount.');
+        // Capture descendants while THIS physical owner is still identifiable.
+        // The manager callback only schedules teardown; no CTX writes during
+        // `deleting`. A same-path successor is never part of the captured set.
+        this.stopNativeRetirement = this.tree.context.subscribe(
+          runtime.surface.level,
+          'deleting',
+          () => this.onNativeRetired?.(),
+          { includeDescendants: false, label: 'ejs-entry-popup:owner-retired' },
+        );
+      }
       const viewHolder = dialog.ownerDocument.createElement('div');
       this.viewSelector = mountEntryUIViewSelector(
         viewHolder,
@@ -164,26 +243,43 @@ export class EntryPopupHost {
         languages: this.languages(),
         selectLanguage: this.selectLanguage,
         showLanguageSelection: true,
-        showClose: true,
+        showClose: this.nativeRuntime.level.control.invocation.allowXClosure,
         showFontScale: true,
         initialFontScalePercent: this.initialFontScalePercent(),
         showDebugger: true,
         debuggerRequested: () => this.debuggerRequested(this.levelPath),
         flowDebuggerRequested: () => {},
         closeRequested: () => {
-          if (!this.saving && !this.hasPendingReferenceSelection()) this.requestClose();
+          if (
+            this.nativeRuntime?.isActive &&
+            this.nativeRuntime.level.control.invocation.allowXClosure &&
+            !this.saving &&
+            !this.hasPendingReferenceSelection()
+          )
+            this.requestClose();
         },
       });
+      if (!this.nativeRuntime?.isActive)
+        throw new Error('Native Entry Popup retired during chrome construction.');
       this.modal = acquireEjsModal(document, () => dialog, this.debuggerForeground);
+      if (this.nativeRuntime.level.control.invocation.presentation.anchorToTrigger)
+        this.stopPlacement = placeUiPopupAtTrigger(dialog, this.triggerRect);
       backdrop.addEventListener('click', this.onBackdrop);
       document.addEventListener('keydown', this.onKeydown, true);
       dialog.focus();
     } catch (error) {
-      this.dispose();
+      try {
+        this.dispose();
+      } catch {
+        /* preserve opening error */
+      }
       throw error;
     }
   }
   private titleModel() {
+    const title = this.nativeRuntime?.isActive
+      ? this.nativeRuntime.level.control.invocation.presentation.title
+      : undefined;
     return {
       icon:
         this.mode === 'create'
@@ -191,19 +287,16 @@ export class EntryPopupHost {
           : this.mode === 'edit'
             ? 'bi-pencil-square'
             : 'bi-eye',
-      title: uiEntryCaption(this.entityKey, null, this.language),
+      title:
+        title !== undefined
+          ? resolveMetadataText(title, this.language)
+          : uiEntryCaption(this.entityKey, null, this.language),
       subtitle:
         this.mode === 'create'
-          ? this.language === 'EL'
-            ? 'Νέα σχετική εγγραφή'
-            : 'Create related entry'
+          ? resolveMetadataText('@UIS.EntryCreateRelatedEntry', this.language)
           : this.mode === 'edit'
-            ? this.language === 'EL'
-              ? 'Επεξεργασία σχετικής εγγραφής'
-              : 'Edit related entry'
-            : this.language === 'EL'
-              ? 'Προβολή σχετικής εγγραφής'
-              : 'View related entry',
+            ? resolveMetadataText('@UIS.EntryEditRelatedEntry', this.language)
+            : resolveMetadataText('@UIS.EntryViewRelatedEntry', this.language),
     };
   }
   private showError(message: string): void {
@@ -226,6 +319,8 @@ export class EntryPopupHost {
     if (
       event.target === this.element &&
       this.modal?.isTopmost() &&
+      this.nativeRuntime?.isActive &&
+      this.nativeRuntime.level.control.invocation.allowBackdropClosure &&
       !this.saving &&
       !this.hasPendingReferenceSelection()
     )
@@ -233,6 +328,7 @@ export class EntryPopupHost {
   };
   private readonly onKeydown = (event: KeyboardEvent): void => {
     if (event.key !== 'Escape' || !this.modal?.isTopmost() || this.saving) return;
+    if (this.element && entryCollectionEditorOwnsKey(this.element, event)) return;
     if (
       this.viewSelector &&
       event.target instanceof Node &&
@@ -277,17 +373,40 @@ export class EntryPopupHost {
     }
   }
   dispose(): void {
+    this.stopPlacement?.();
+    this.stopPlacement = null;
+    this.stopNativeRetirement?.();
+    this.stopNativeRetirement = null;
     document.removeEventListener('keydown', this.onKeydown, true);
     this.element?.removeEventListener('click', this.onBackdrop);
-    this.viewSelector?.dispose();
+    // A throwing presentation disposer must never retain the actual Entry
+    // owner, its private pictures, the modal lease or stale DOM chrome.
+    let firstError: unknown;
+    const release = (work: () => void): void => {
+      try {
+        work();
+      } catch (error) {
+        firstError ??= error;
+      }
+    };
+    const selector = this.viewSelector;
     this.viewSelector = null;
-    this.title?.dispose();
+    if (selector) release(() => selector.dispose());
+    const title = this.title;
     this.title = null;
-    this.mounted?.destroy();
+    if (title) release(() => title.dispose());
+    const mounted = this.mounted;
     this.mounted = null;
-    this.modal?.release();
+    if (mounted) release(() => mounted.destroy());
+    const native = this.nativeRuntime;
+    this.nativeRuntime = null;
+    if (native) release(() => native.dispose());
+    const modal = this.modal;
     this.modal = null;
-    this.element?.remove();
+    if (modal) release(() => modal.release());
+    const element = this.element;
     this.element = null;
+    if (element) release(() => element.remove());
+    if (firstError !== undefined) throw firstError;
   }
 }

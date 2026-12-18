@@ -17,6 +17,28 @@
 .manatos-entry-header [role='alert'] {
   color: #a92929;
 }
+
+.manatos-entry-notice {
+  display: block;
+  padding: 10px 12px;
+  border: 1px solid;
+  border-radius: 5px;
+  margin-bottom: 8px;
+  overflow-wrap: anywhere;
+}
+.manatos-entry-notice[data-tone='warning'] {
+  background: #fff3d6;
+  border-color: #f1dea7;
+  color: #6e4c10;
+}
+.manatos-entry-notice[data-tone='danger'] {
+  background: #fce8e8;
+  border-color: #e9b6b6;
+  color: #842f31;
+}
+.manatos-entry-notice[hidden] {
+  display: none;
+}
 .manatos-entry-tabs {
   display: flex;
   flex-wrap: wrap;
@@ -46,18 +68,116 @@
 .manatos-entry-panel[hidden] {
   display: none;
 }
-/* Canonical 12-column form layout follows SysBO record metadata. */
+/* All Entry layout modes share the existing metadata-driven twelve-unit grid. */
 .manatos-entry-fields {
   display: grid;
   grid-template-columns: repeat(12, minmax(0, 1fr));
   gap: 16px 12px;
 }
+/* Explicit visibility always wins over layout display rules. */
+.manatos-entry-fields [hidden] {
+  display: none;
+}
+/* Angular's component hosts use display: contents; position the actual slots. */
+.manatos-entry-fields > :not(.manatos-entry-break),
+.manatos-entry-fields
+  > :is(
+    manatos-entry-layout-field,
+    manatos-entry-layout-collection,
+    manatos-entry-layout-group,
+    manatos-entry-layout-deferred,
+    manatos-entry-layout-under-construction,
+    manatos-entry-layout-action,
+    manatos-entry-layout-spacer
+  )
+  > :not(.manatos-entry-break) {
+  grid-column: span var(--manatos-entry-span, 12);
+  min-width: 0;
+}
 .manatos-entry-group {
   min-width: 0;
 }
+.manatos-entry-group[data-entry-group-kind='inline'] > .manatos-entry-fields,
+.manatos-entry-group[data-entry-group-kind='inline']
+  > manatos-entry-layout
+  > .manatos-entry-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+/* Inline badge Fields keep their label and value beside sibling actions. */
+.manatos-entry-group[data-entry-group-kind='inline']
+  .manatos-entry-readonly-field[data-entry-representation='badge'] {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0;
+}
+.manatos-entry-group[data-entry-group-kind='inline']
+  .manatos-entry-readonly-field[data-entry-representation='badge']
+  .manatos-entry-readonly-label {
+  margin: 0;
+}
+.manatos-entry-group[data-entry-group-kind='inline']
+  .manatos-entry-readonly-field[data-entry-representation='badge']
+  .manatos-entry-readonly-value {
+  min-height: 0;
+  padding: 0;
+  background: transparent;
+}
+
+/* Form-mode readonly Fields occupy the same label/control baseline as ordinary Fields.
+   This contract is shared by NG1 and EJS1, independent of their host markup. */
+.manatos-entry-panel[data-entry-layout-mode='form'] .manatos-entry-readonly-field {
+  padding: 0;
+}
+.manatos-entry-panel[data-entry-layout-mode='form'] .manatos-entry-readonly-label {
+  margin-bottom: 6px;
+  color: #40516a;
+  font-size: calc(12px * var(--manatos-font-scale, 1));
+  font-weight: 400;
+}
+
 .manatos-entry-break {
-  grid-column: span 12;
+  grid-column: 1 / -1;
   height: 0;
+}
+/* A form and each of its nested groups respond to their own available width. */
+.manatos-entry-panel[data-entry-layout-mode='form'],
+.manatos-entry-panel[data-entry-layout-mode='form'] .manatos-entry-group {
+  container: manatos-entry-form / inline-size;
+}
+@container manatos-entry-form (max-width: 750px) {
+  .manatos-entry-panel[data-entry-layout-mode='form'] .manatos-entry-fields {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px 8px;
+  }
+  .manatos-entry-panel[data-entry-layout-mode='form']
+    .manatos-entry-fields
+    > :not(.manatos-entry-break):not(.manatos-entry-spacer),
+  .manatos-entry-panel[data-entry-layout-mode='form']
+    .manatos-entry-fields
+    > :is(
+      manatos-entry-layout-field,
+      manatos-entry-layout-collection,
+      manatos-entry-layout-group,
+      manatos-entry-layout-deferred,
+      manatos-entry-layout-under-construction
+    )
+    > :not(.manatos-entry-break):not(.manatos-entry-spacer) {
+    grid-column: 1 / -1;
+  }
+  /* Breaks and alignment spacers have no purpose once the flow stacks. */
+  .manatos-entry-panel[data-entry-layout-mode='form']
+    .manatos-entry-fields
+    > :is(.manatos-entry-break, .manatos-entry-spacer),
+  .manatos-entry-panel[data-entry-layout-mode='form']
+    .manatos-entry-fields
+    > :is(manatos-entry-layout-break, manatos-entry-layout-spacer)
+    > :is(.manatos-entry-break, .manatos-entry-spacer) {
+    display: none;
+  }
 }
 .manatos-entry-tab-panel {
   min-width: 0;
@@ -74,12 +194,6 @@
 .manatos-entry-page-host {
   font-size: calc(13px * var(--manatos-font-scale, 1));
 }
-@media (max-width: 750px) {
-  .manatos-entry-fields {
-    grid-template-columns: repeat(12, minmax(0, 1fr));
-    gap: 12px 8px;
-  }
-}
 
 manatos-entry-layout,
 manatos-form-field {
@@ -88,28 +202,6 @@ manatos-form-field {
 }
 .manatos-entry-header:empty {
   display: none;
-}
-.manatos-surface-action {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 12px;
-  border: 1px solid #d2dce7;
-  border-radius: 5px;
-  text-decoration: none;
-  color: inherit;
-  background: #fff;
-  font-size: calc(13px * var(--manatos-font-scale, 1));
-  cursor: pointer;
-}
-.manatos-surface-action.is-primary {
-  background: #256ac2;
-  border-color: #256ac2;
-  color: white;
-}
-.manatos-surface-action:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
 }
 .manatos-surface-actions {
   display: flex;
@@ -163,7 +255,7 @@ manatos-form-field {
 }
 
 /* Metadata-driven, read-only Entry Summary and related collection views. */
-.manatos-entry-summary {
+.manatos-readonly-object {
   display: grid;
   grid-template-columns: minmax(130px, 190px) minmax(0, 1fr);
   gap: 10px 14px;
@@ -171,29 +263,20 @@ manatos-form-field {
   max-width: 900px;
   padding: 8px 0 16px;
 }
-.manatos-entry-summary-label {
+.manatos-readonly-object-label {
   color: #52617a;
   font-size: calc(13px * var(--manatos-font-scale, 1));
 }
-.manatos-entry-summary-value {
+.manatos-readonly-object-value {
   min-width: 0;
   color: #263b55;
   overflow-wrap: anywhere;
 }
-.manatos-entry-summary-value .bi {
+.manatos-readonly-object-value .bi {
   margin-right: 6px;
   color: #55749d;
 }
-.manatos-entry-summary-id {
-  display: inline-block;
-  max-width: 220px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  background: #eff4fa;
-  border-radius: 5px;
-  padding: 4px 7px;
-}
+
 .manatos-entry-related {
   min-width: 0;
   border: 1px solid #dbe4ee;
@@ -224,7 +307,7 @@ manatos-form-field {
   color: #75859a;
 }
 @media (max-width: 600px) {
-  .manatos-entry-summary {
+  .manatos-readonly-object {
     grid-template-columns: 1fr;
     gap: 4px;
   }
@@ -240,36 +323,11 @@ manatos-form-field {
   box-shadow: none;
 }
 .manatos-entry-related-views {
-  margin-left: auto;
   position: relative;
 }
 .manatos-entry-related-view-menu {
-  position: absolute;
-  z-index: 20;
   right: 0;
   top: calc(100% + 3px);
-  min-width: 155px;
-  padding: 5px;
-  background: #fff;
-  border: 1px solid #cad7e8;
-  border-radius: 6px;
-  box-shadow: 0 7px 20px rgb(20 50 85 / 16%);
-}
-.manatos-entry-related-view-menu[hidden] {
-  display: none;
-}
-.manatos-entry-related-view-menu button {
-  display: block;
-  width: 100%;
-  border: 0;
-  background: transparent;
-  padding: 7px 10px;
-  text-align: left;
-  cursor: pointer;
-}
-.manatos-entry-related-view-menu button:hover,
-.manatos-entry-related-view-menu button[aria-pressed='true'] {
-  background: #e8f2ff;
 }
 
 /* Panel views still use the canonical ListRow/ListCell components. */
@@ -287,4 +345,355 @@ manatos-form-field {
   gap: 8px 14px;
   border: 1px solid #dbe4ee;
   border-radius: 6px;
+}
+
+/* Entry initial readiness veil: the host remains mounted; no extra CTX/layout owner. */
+.manatos-entry-page-host .manatos-entry {
+  position: relative;
+}
+.manatos-entry-page-host.manatos-entry-initializing .manatos-entry-tabs,
+.manatos-entry-page-host.manatos-entry-initializing .manatos-entry-panel,
+.manatos-entry-page-host.manatos-entry-initialization-failed .manatos-entry-tabs,
+.manatos-entry-page-host.manatos-entry-initialization-failed .manatos-entry-panel {
+  visibility: hidden;
+  pointer-events: none;
+}
+/* Keep only the Close/Cancel action reachable during opening. */
+.manatos-entry-page-host.manatos-entry-initializing .manatos-entry-action-bar {
+  position: relative;
+  z-index: 3;
+}
+.manatos-entry-initialization-overlay {
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 110px;
+  background: #fff;
+  color: #56647a;
+}
+.manatos-entry-initialization-overlay[hidden] {
+  display: none;
+}
+.manatos-entry-initialization-spinner {
+  width: 28px;
+  height: 28px;
+  border: 3px solid #d9e5f4;
+  border-top-color: #256ac2;
+  border-radius: 50%;
+  animation: manatos-entry-loading-spin 800ms linear infinite;
+}
+@keyframes manatos-entry-loading-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .manatos-entry-initialization-spinner {
+    animation: none;
+  }
+}
+
+/* An invisible Field must not occupy a grid slot, even when its inner view uses CSS grid. */
+.manatos-entry-layout-field[hidden],
+.manatos-entry-panel:is([data-entry-layout-mode='summary'], [data-entry-layout-mode='details'])
+  .manatos-entry-readonly-field[hidden] {
+  display: none;
+}
+
+/* Read-only views retain EJS0's grey tab content without an additional border. */
+.manatos-entry-panel[data-entry-readonly='true'] {
+  background: var(--manatos-readonly-tab-bg, #f6f8fa);
+  border-radius: 0.45rem;
+  padding: 0.8rem;
+}
+/* Details and Summary both present semantic Fields as compact label/value rows. */
+.manatos-entry-panel:is([data-entry-layout-mode='summary'], [data-entry-layout-mode='details'])
+  .manatos-entry-readonly-field {
+  display: grid;
+  grid-template-columns: minmax(130px, 190px) minmax(0, 1fr);
+  gap: 0.75rem;
+  align-items: center;
+  padding: 0.2rem 0;
+}
+.manatos-entry-panel:is([data-entry-layout-mode='summary'], [data-entry-layout-mode='details'])
+  .manatos-entry-readonly-field[data-entry-representation='portrait'] {
+  grid-template-columns: minmax(0, 1fr);
+}
+.manatos-entry-panel:is([data-entry-layout-mode='summary'], [data-entry-layout-mode='details'])
+  .manatos-entry-readonly-label {
+  margin: 0;
+}
+.manatos-entry-panel:is([data-entry-layout-mode='summary'], [data-entry-layout-mode='details'])
+  .manatos-entry-readonly-value
+  > .bi {
+  margin-right: 0.4rem;
+  color: #55749d;
+}
+.manatos-entry-panel:is([data-entry-layout-mode='summary'], [data-entry-layout-mode='details'])
+  .manatos-entry-readonly-value
+  > .manatos-audit-id-chip {
+  display: inline-block;
+  max-width: min(100%, 24rem);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: monospace;
+}
+@media (max-width: 600px) {
+  .manatos-entry-panel:is([data-entry-layout-mode='summary'], [data-entry-layout-mode='details'])
+    .manatos-entry-readonly-field {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.2rem;
+  }
+}
+
+/* Details tabs preserve metadata columns with consistent vertical spacing. */
+.manatos-entry-panel[data-entry-layout-mode='details'] .manatos-entry-fields {
+  row-gap: 10px;
+}
+
+.manatos-entry-readonly-field {
+  min-width: 0;
+  padding: 0.4rem 0.15rem;
+}
+.manatos-entry-readonly-label {
+  color: #52617a;
+  font-size: 0.8rem;
+  margin-bottom: 0.25rem;
+}
+.manatos-entry-readonly-value {
+  min-width: 0;
+  min-height: 1.35rem;
+  font-size: calc(13px * var(--manatos-font-scale, 1));
+  overflow-wrap: anywhere;
+}
+.manatos-entry-readonly-portrait {
+  width: 5.25rem;
+  max-width: 100%;
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: 0.4rem;
+}
+
+/* One semantic System-details Field, with copyable canonical ID and non-fabricated actors. */
+.manatos-audit-id-chip,
+.manatos-audit-actor-chip {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  max-width: 100%;
+  gap: 0.35rem;
+  border: 1px solid #d5e1ef;
+  border-radius: 0.35rem;
+  padding: 0.18rem 0.45rem;
+  background: #f3f7fc;
+  color: #345171;
+}
+.manatos-audit-id-chip code {
+  font-family: ui-monospace, monospace;
+  font-size: 0.88em;
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+.manatos-audit-actor-chip > i {
+  color: #567ba5;
+}
+/* Related List empty-state rules never visually expose hidden actions. */
+.manatos-entry-related [hidden] {
+  display: none;
+}
+
+/* Elementary contextual help: compact, metadata-driven and independent of Fields. */
+.manatos-entry-help {
+  min-width: 0;
+  grid-column: span var(--manatos-entry-span, 12);
+  border: 1px solid #dbe2ea;
+  border-radius: 6px;
+  background: #f8fafc;
+  color: #475569;
+  font-size: 0.92em;
+}
+.manatos-entry-help details {
+  padding: 9px 12px;
+}
+.manatos-entry-help summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: #43566d;
+}
+.manatos-entry-help summary:focus-visible {
+  outline: 2px solid #4386f7;
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+.manatos-entry-help-content {
+  padding-top: 5px;
+  line-height: 1.45;
+}
+.manatos-entry-help-content p {
+  margin: 0 0 7px;
+}
+.manatos-entry-help-content p:last-child {
+  margin-bottom: 0;
+}
+.manatos-entry-help-content ul {
+  padding-left: 20px;
+  margin: 5px 0 0;
+  list-style: disc;
+}
+.manatos-entry-help-content li {
+  margin: 0 0 3px;
+}
+.manatos-entry-help-section {
+  margin-top: 8px;
+}
+.manatos-entry-help-section-title {
+  font-weight: 600;
+}
+.manatos-entry-help-rule,
+.manatos-entry-help-warning {
+  margin-top: 8px;
+}
+
+/* Read-only information panels use semantic tones, not entity-specific selectors. */
+.manatos-entry-information-panel {
+  display: block;
+  min-width: 0;
+  grid-column: span var(--manatos-entry-span, 12);
+  border: 1px solid #b9dacc;
+  border-radius: 6px;
+  padding: 12px 16px;
+  background: #d4e9df;
+  color: #124737;
+  font-size: calc(13px * var(--manatos-font-scale, 1));
+}
+.manatos-entry-information-panel[hidden] {
+  display: none;
+}
+.manatos-entry-information-panel[data-entry-panel-tone='warning'] {
+  border-color: #f1dea7;
+  background: #fff3d6;
+  color: #6e4c10;
+}
+.manatos-entry-information-panel[data-entry-panel-tone='info'] {
+  border-color: #bed9eb;
+  background: #e5f3ff;
+  color: #24516f;
+}
+.manatos-entry-information-panel[data-entry-panel-tone='danger'] {
+  border-color: #e9b6b6;
+  background: #fce8e8;
+  color: #842f31;
+}
+.manatos-entry-information-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.manatos-entry-information-text {
+  line-height: 1.45;
+}
+
+/* Generic readonly-control representation: native Field value, not a fake editable input. */
+.manatos-entry-readonly-field[data-entry-representation='readonly-control']
+  .manatos-entry-readonly-value {
+  display: flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0.4rem 0.65rem;
+  border: 1px solid #dae1e9;
+  border-radius: 4px;
+  background: #e9edf2;
+  color: #546273;
+}
+
+/* Transient credential entry: one form surface shared by both native clients. */
+.manatos-credential-edit-dialog {
+  width: min(92vw, 32rem);
+  max-height: 85vh;
+  overflow: auto;
+  padding: 1.25rem;
+  border: 1px solid #d6e0ee;
+  border-radius: 0.6rem;
+  background: #fff;
+  color: #172b49;
+  box-shadow: 0 1.25rem 3rem rgb(18 37 62 / 20%);
+}
+.manatos-credential-edit-dialog::backdrop {
+  background: rgb(11 29 50 / 45%);
+}
+.manatos-credential-edit-dialog h3 {
+  margin: 0 0 0.75rem;
+  font-size: 1.15rem;
+}
+.manatos-credential-edit-dialog p {
+  margin-bottom: 0.9rem;
+}
+.manatos-credential-edit-dialog label {
+  display: block;
+  margin-top: 0.85rem;
+}
+.manatos-credential-edit-dialog label input {
+  display: block;
+  width: 100%;
+  margin-top: 0.35rem;
+}
+.manatos-credential-edit-dialog form > div:last-child {
+  margin-top: 1.2rem;
+}
+
+/* EJS0-compatible workflow input: a normal form control, never a CTX Field. */
+.manatos-entry-workflow-field {
+  grid-column: span var(--manatos-entry-span, 12);
+  min-width: 0;
+}
+.manatos-entry-workflow-field [hidden] {
+  display: none;
+}
+
+.manatos-entry-collection-editor {
+  grid-column: span var(--manatos-entry-span, 12);
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid #dbe4ee;
+  border-radius: 4px;
+}
+.manatos-collection-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  overflow-wrap: anywhere;
+}
+.manatos-collection-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.manatos-collection-summary .manatos-collection-item {
+  background: #f6f9fc;
+  border-radius: 4px;
+}
+.manatos-collection-draft {
+  padding: 8px;
+  margin-top: 6px;
+  border-top: 1px solid #dbe4ee;
+}
+
+.manatos-field-option-image {
+  width: 20px;
+  height: auto;
+  object-fit: contain;
+}
+@container manatos-entry-form (max-width: 750px) {
+  .manatos-entry-collection-editor {
+    grid-column: 1 / -1;
+  }
 }

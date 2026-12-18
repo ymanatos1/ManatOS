@@ -111,7 +111,9 @@ textarea {
   right: 0;
   top: calc(100% + 0.4rem);
   z-index: 2600;
-  min-width: 245px;
+  width: max-content;
+  min-width: min(245px, calc(100vw - 2rem));
+  max-width: calc(100vw - 2rem);
   padding: 0.55rem;
   border: 1px solid #c1d1e5;
   border-radius: 0.55rem;
@@ -127,6 +129,16 @@ textarea {
   align-items: center;
   min-width: 0;
   gap: 0.55rem;
+}
+.ejs1-account-person .header-account-name {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ejs1-account-person .header-account-menu-photo,
+.ejs1-account-person-fallback {
+  flex-shrink: 0;
 }
 .ejs1-account-person-fallback {
   font-size: 2rem;
@@ -145,6 +157,7 @@ textarea {
   padding: 0.12rem 0.5rem;
   font-size: 0.69rem;
   font-weight: 600;
+  flex-shrink: 0;
   white-space: nowrap;
 }
 .ejs1-account-divider {
@@ -434,7 +447,7 @@ textarea {
     padding: 1.25rem;
   }
 }
-/* Once the API outage is latched, keep stale application data inaccessible. */
-body:has(#ejs1-system-outage) [data-manatos-page] {
+/* Keep blocked pages hidden even though the normal page uses display: grid. */
+[data-manatos-page][hidden] {
   display: none;
 }

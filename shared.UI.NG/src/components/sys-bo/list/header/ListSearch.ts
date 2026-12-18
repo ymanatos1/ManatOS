@@ -1,3 +1,4 @@
+import { resolveMetadataText } from '@manatos/shared/modern';
 import { Component, inject } from '@angular/core';
 import { ListContext } from '../ListContext';
 
@@ -8,6 +9,11 @@ import { ListContext } from '../ListContext';
  */
 @Component({ selector: 'manatos-list-search', standalone: true, templateUrl: './ListSearch.html' })
 export class ListSearch {
+  /** Resolve native presentation text without changing UIS state. */
+  protected uiText(key: string, language: 'EN' | 'EL'): string {
+    return resolveMetadataText(`@UIS.${key}`, language);
+  }
+
   protected readonly context = inject(ListContext);
   protected onSearch(event: Event): void {
     const target = event.target;

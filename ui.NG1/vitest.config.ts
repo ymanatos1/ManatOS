@@ -1,7 +1,12 @@
 import { defineConfig } from 'vitest/config';
+import {
+  vitestProjectTimeouts,
+  vitestTimeouts,
+} from '../shared/test/support/verification-timeouts.mjs';
 
 export default defineConfig({
   test: {
+    ...vitestTimeouts,
     /**
      * Keep browser/component tests and Node-host tests in independent
      * Vitest projects. This replaces the deprecated per-file environment configuration.
@@ -16,6 +21,7 @@ export default defineConfig({
     projects: [
       {
         test: {
+          ...vitestProjectTimeouts,
           name: 'browser',
           environment: 'happy-dom',
           include: ['test/**/*.test.ts'],
@@ -25,6 +31,7 @@ export default defineConfig({
       },
       {
         test: {
+          ...vitestProjectTimeouts,
           name: 'node-host',
           environment: 'node',
           include: ['test/host/**/*.test.ts'],

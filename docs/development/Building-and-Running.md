@@ -20,6 +20,18 @@ The *script spelling is significant*: the supplied repository defines **`verify-
 
 For a bounded family of workspaces, the repository also provides `dev:family:api`, `dev:family:uis`, `verify:family:api`, `verify:family:uis` and the corresponding `verify-run` scripts. Check `package.json` for the exact family commands.
 
+## Development API reloads
+
+The API watcher observes its own source and Shared's successful runtime-build marker,
+not each emitted file under `shared/dist`. Both Shared build and watch commands publish
+`shared/dist-host/runtime-ready.txt` only after successful compilation and only when
+emitted JavaScript content changes. Compilation errors do not emit or update the
+marker. Declaration-only and identical rebuilds do not trigger Shared-driven API
+restarts. Independent API and UIS family launchers retain their own compilation
+watchers, but use the same runtime completion signal. Use the regular Shared workspace build/watch commands to publish
+the completion marker; direct invocations of `tsc` bypass it. Production startup and
+UI-specific watchers are unchanged.
+
 ## Configuration boundaries
 
 The API and each UI host have their own configuration responsibility. The repository contains example environment files at:

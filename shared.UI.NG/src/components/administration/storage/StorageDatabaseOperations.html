@@ -1,5 +1,5 @@
 <div class="storage-operation-panel mt-3" data-popup-layout-id="storage-database-operations">
-  <h3 class="h6">{{ wizard().t('Target database', 'Βάση δεδομένων') }}</h3>
+  <h3 class="h6">{{ wizard().t('@SETTINGS.StorageTargetDatabase') }}</h3>
   @if (wizard().databaseField(); as field) {
   <fieldset
     [disabled]="wizard().readOnly() || wizard().busy()"
@@ -16,9 +16,7 @@
           [checked]="wizard().databaseMode() === 'existing'"
           (change)="wizard().selectDatabaseMode('existing')"
         />
-        <span class="form-check-label"
-          >{{ wizard().t('Existing database', 'Υπάρχουσα βάση') }}</span
-        >
+        <span class="form-check-label">{{ wizard().t('@SETTINGS.StorageExistingDatabase') }}</span>
       </label>
       <label class="form-check">
         <input
@@ -29,21 +27,20 @@
           [checked]="wizard().databaseMode() === 'new'"
           (change)="wizard().selectDatabaseMode('new')"
         />
-        <span class="form-check-label">{{ wizard().t('New database', 'Νέα βάση') }}</span>
+        <span class="form-check-label">{{ wizard().t('@SETTINGS.StorageNewDatabase') }}</span>
       </label>
     </div>
     @if (wizard().databaseMode() === 'existing') {
     <select
       class="form-select"
-      [attr.aria-label]="wizard().t('Existing database', 'Υπάρχουσα βάση')"
+      [attr.aria-label]="wizard().t('@SETTINGS.StorageExistingDatabase')"
       [value]="wizard().value(field)"
       (change)="selectExisting($any($event.target).value)"
     >
-      <option value="">{{ wizard().t('Select a database', 'Επιλέξτε βάση') }}</option>
+      <option value="">{{ wizard().t('@SETTINGS.StorageSelectDatabase') }}</option>
       @if (wizard().value(field) && !wizard().databases().includes(wizard().value(field))) {
       <option [value]="wizard().value(field)" disabled>
-        {{ wizard().value(field) }} ({{ wizard().t('Saved — refresh to verify', 'Αποθηκευμένη —
-        απαιτείται ανανέωση') }})
+        {{ wizard().value(field) }} ({{ wizard().t('@SETTINGS.StorageSavedRefreshVerify') }})
       </option>
       } @for (name of wizard().databases(); track name) {
       <option [value]="name">{{ name }}</option>
@@ -51,8 +48,7 @@
     </select>
     @if (!wizard().databases().length) {
     <p class="form-text">
-      {{ wizard().t('Discover databases to select an existing target.', 'Αναζητήστε βάσεις για
-      επιλογή υπάρχοντος στόχου.') }}
+      {{ wizard().t('@SETTINGS.StorageDiscoverDatabasesSelectExistingTarget') }}
     </p>
     } } @else {
     <input
@@ -76,7 +72,7 @@
       [disabled]="wizard().readOnly() || wizard().busy() || !wizard().canOperate('databases')"
       (click)="wizard().operation('databases')"
     >
-      {{ wizard().t('Discover databases', 'Αναζήτηση βάσεων') }}
+      {{ wizard().t('@SETTINGS.StorageDiscoverDatabases') }}
     </button>
     }
     <button
@@ -85,7 +81,7 @@
       [disabled]="wizard().readOnly() || wizard().busy() || !wizard().canOperate('database/inspect')"
       (click)="wizard().operation('database/inspect')"
     >
-      {{ wizard().t('Inspect database', 'Έλεγχος βάσης') }}
+      {{ wizard().t('@SETTINGS.StorageInspectDatabase') }}
     </button>
     @if (wizard().adapter()?.targetWorkflow?.databasePreparation) {
     <button
@@ -94,11 +90,12 @@
       [disabled]="wizard().readOnly() || wizard().busy() || wizard().databaseMode() !== 'new' || !wizard().canOperate('database/prepare')"
       (click)="wizard().operation('database/prepare')"
     >
-      {{ wizard().t('Create / prepare database', 'Δημιουργία / προετοιμασία βάσης') }}
+      {{ wizard().t('@SETTINGS.StorageCreatePrepareDatabase') }}
     </button>
     }
   </div>
   <span class="small text-secondary">
-    {{ wizard().t('Readiness:', 'Ετοιμότητα:') }} {{ wizard().translate(wizard().databaseState()) }}
+    {{ wizard().t('@SETTINGS.StorageReadinessStatusLabel') }} {{
+    wizard().translateStatus(wizard().databaseState()) }}
   </span>
 </div>

@@ -20,7 +20,8 @@ import {
   runtimeUserWithoutPlatform,
   type UiAuthorizationContextProjection,
 } from './authorization/ui-authorization.js';
-import { createUiNavigationState, type UiNavigationState } from './navigation/ui-navigation.js';
+import type { UiNavigationState } from './navigation/ui-navigation.js';
+import { createLegacyUiNavigationState } from './navigation/legacy-ui-navigation.js';
 import { UiDebuggerState } from './debugger/debugger-ui-state.js';
 import { UiDiagnosticsRuntime } from './diagnostics/ui-diagnostics-runtime.js';
 import {
@@ -43,19 +44,8 @@ import type { DocumentationLocation } from './pages/documentation/documentation-
 import type { UiStateRuntime } from './state/ui-state-runtime.js';
 import type { UiDebuggerMainView } from './state/ui-tab-state.js';
 
-export interface UiMenuItem {
-  id: string;
-  label: string;
-  icon: string;
-  description: string;
-  active?: boolean;
-  checked?: boolean;
-  separatorBefore?: boolean;
-  children?: readonly UiMenuItem[];
-}
-
-export type ApplicationStateChange =
-  'platform' | 'runtime' | 'navigation' | 'preferences' | 'language' | 'uiState';
+import type { ApplicationStateChange, UiMenuItem } from './runtime/application-contracts.js';
+export type { ApplicationStateChange, UiMenuItem } from './runtime/application-contracts.js';
 
 export type ApplicationStateListener = (
   change: ApplicationStateChange,
@@ -103,7 +93,7 @@ export class ApplicationState {
     });
     this.registerRuntimeSemantics();
 
-    this.navigationValue = createUiNavigationState(
+    this.navigationValue = createLegacyUiNavigationState(
       this.context,
       this.diagnostics.expressionDiagnosticSink,
       {},
@@ -575,7 +565,7 @@ export class ApplicationState {
 
   private reprojectNavigation(): void {
     this.diagnostics.clearNavigation();
-    this.navigationValue = createUiNavigationState(
+    this.navigationValue = createLegacyUiNavigationState(
       this.context,
       this.diagnostics.expressionDiagnosticSink,
       this.navigationEntityCapabilities,

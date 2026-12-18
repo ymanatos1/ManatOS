@@ -3,7 +3,7 @@ import { Component, input, output, computed } from '@angular/core';
 
 import type { UiPopupTabDefinition } from '@manatos/shared-ui';
 
-import { type MetadataLanguage } from '@manatos/shared';
+import { type MetadataLanguage } from '@manatos/shared/modern';
 import { PopupContext } from '../surfaces/PopupContext';
 import { PopupActions } from '../surfaces/PopupActions';
 

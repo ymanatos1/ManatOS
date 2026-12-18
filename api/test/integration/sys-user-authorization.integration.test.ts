@@ -211,6 +211,40 @@ describe('API integration - SysBOUser delete authorization', () => {
     expect(preserved?.role).toBe(SysBOUserRole.Superuser);
   });
 
+  it('revokes every old session when an Admin commits a role change, without revoking other users', async () => {
+    const user = await createUser('RoleTarget', 'role-target@example.test', SysBOUserRole.Admin);
+    const signIn = async () => {
+      const login = await request(context.app)
+        .post('/api/v1/auth/login')
+        .send({ identity: user.name, password: 'TargetUser!123' });
+      expect(login.status).toBe(200);
+      return login.body.data.accessToken as string;
+    };
+    const tokens = [await signIn(), await signIn()];
+    const session = (token: string) =>
+      request(context.app).get('/api/v1/auth/me').set('Authorization', bearer(token));
+    const roleBeforeChange = await context.services.users.get(user.id);
+    expect(roleBeforeChange?.role).toBe(SysBOUserRole.Admin);
+    const update = (role: SysBOUserRole) =>
+      request(context.app)
+        .patch(`/api/v1/SysUsers/${user.id}`)
+        .set('Authorization', bearer(adminToken))
+        .send({ role });
+    expect((await update(SysBOUserRole.Admin)).status).toBe(200);
+    expect((await session(tokens[0]!)).status).toBe(200);
+    expect((await update(SysBOUserRole.User)).status).toBe(200);
+    for (const token of tokens) expect((await session(token)).status).toBe(401);
+    expect((await session(adminToken)).status).toBe(200);
+    expect(() =>
+      context.services.users.issueSession(roleBeforeChange!, 10, {}, 'password'),
+    ).toThrow();
+    const fresh = await signIn();
+    expect((await session(fresh)).body.data.role).toBe(SysBOUserRole.User);
+    expect((await update(SysBOUserRole.Admin)).status).toBe(200);
+    expect((await session(fresh)).status).toBe(401);
+    for (const token of tokens) expect((await session(token)).status).toBe(401);
+  });
+
   async function createUser(
     name: string,
     email: string,

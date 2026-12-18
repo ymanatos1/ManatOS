@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { InMemoryRateLimiter, AUTH_RATE_LIMITS } from '@manatos/shared';
+import { InMemoryRateLimiter, AUTH_RATE_LIMITS, ValidationAppError } from '@manatos/shared/modern';
 import type { PasswordRecoveryService } from '../../auth/password-recovery.js';
 import { sendCommand, sendQuery, sendFailure } from '../response.js';
 
@@ -29,9 +29,11 @@ export function createInternalPasswordRecoveryRouter(recovery: PasswordRecoveryS
     return sendCommand(res, 'If an eligible account matches, instructions will be sent.', null);
   });
 
-  router.post('/inspect', (req, res) =>
-    sendQuery(res, { valid: recovery.inspect(String(req.body?.token ?? '')) }),
-  );
+  router.post('/inspect', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const token = typeof req.body?.token === 'string' ? req.body.token : '';
+    return sendQuery(res, await recovery.inspect(token));
+  });
 
   router.post('/complete', async (req, res) => {
     const decision = limiter.record(
@@ -65,12 +67,14 @@ export function createInternalPasswordRecoveryRouter(recovery: PasswordRecoveryS
         );
       return sendCommand(res, 'Password changed.', null);
     } catch (error) {
+      if (error instanceof ValidationAppError)
+        return sendFailure(res, 400, 'PASSWORD_POLICY', error.userMessage, false);
       return sendFailure(
         res,
-        400,
-        'PASSWORD_POLICY',
-        error instanceof Error ? error.message : 'Invalid password.',
-        false,
+        503,
+        'RECOVERY_UNAVAILABLE',
+        'The password recovery service could not complete the request.',
+        true,
       );
     }
   });

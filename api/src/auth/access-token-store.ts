@@ -1,6 +1,10 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 
-import type { SysBOUserRole } from '@manatos/shared';
+import type {
+  ManatOSUserPermissionsContext,
+  SysBOUserRole,
+  UiAuthenticationMethod,
+} from '@manatos/shared/modern';
 
 /**
  * Client information observed when a session is created.
@@ -23,6 +27,9 @@ export interface AccessTokenContext {
   userId: string;
   userName: string;
   role: SysBOUserRole;
+  platformId: string | null;
+  readonly permissions: ManatOSUserPermissionsContext;
+  authenticationMethod: UiAuthenticationMethod | null;
 
   createdAt: number;
   lastSeenAt: number;
@@ -67,6 +74,7 @@ interface StoredAccessToken extends AccessTokenContext {
 export interface CreatedAccessToken {
   token: string;
   tokenId: string;
+  readonly permissions: ManatOSUserPermissionsContext;
 
   expiresAt: number;
 }
@@ -98,13 +106,17 @@ export class AccessTokenStore {
       id: string;
       name: string;
       role: SysBOUserRole;
+      platformId?: string | null;
+      permissions: ManatOSUserPermissionsContext;
     },
 
     lifetimeMinutes: number,
 
     clientInfo: SessionClientInfo = {},
+    authenticationMethod: UiAuthenticationMethod | null = null,
   ): CreatedAccessToken {
     this.removeExpired();
+    if (user.permissions.userRole !== user.role) throw new Error('User permission role mismatch');
 
     const tokenId = randomUUID();
 
@@ -129,6 +141,9 @@ export class AccessTokenStore {
       userName: user.name,
 
       role: user.role,
+      platformId: user.platformId ?? null,
+      permissions: user.permissions,
+      authenticationMethod,
 
       createdAt: now,
 
@@ -163,6 +178,7 @@ export class AccessTokenStore {
       token: rawToken,
 
       tokenId,
+      permissions: session.permissions,
 
       expiresAt,
     };
@@ -328,6 +344,9 @@ export class AccessTokenStore {
       userId: session.userId,
       userName: session.userName,
       role: session.role,
+      platformId: session.platformId,
+      permissions: session.permissions,
+      authenticationMethod: session.authenticationMethod,
       createdAt: session.createdAt,
       lastSeenAt: session.lastSeenAt,
       expiresAt: session.expiresAt,

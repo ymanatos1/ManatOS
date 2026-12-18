@@ -3,8 +3,50 @@ import { ExpressionEvaluationError } from '../diagnostics.js';
 import type {
   ExpressionFunctionArgumentType,
   ExpressionFunctionDefinition,
+  ExpressionFunctionEvaluationContext,
   ExpressionFunctionRegistry,
 } from '../types.js';
+
+/** Contextual primitives share their algorithms across ordinary records and
+ * live CTX2 nodes. Only the environment knows how to navigate its children.
+ * Unprojected native results are returned by reference, without conversion. */
+function contextChildren(
+  collection: unknown,
+  context: ExpressionFunctionEvaluationContext,
+): readonly unknown[] {
+  if (context.navigation) return context.navigation.children(collection);
+  if (!collection || typeof collection !== 'object') return [];
+  return Array.isArray(collection)
+    ? collection
+    : Object.values(collection as Record<string, unknown>);
+}
+
+function contextFirst(collection: unknown, context: ExpressionFunctionEvaluationContext): unknown {
+  if (context.navigation) return context.navigation.first(collection);
+  if (!collection || typeof collection !== 'object') return null;
+  return Array.isArray(collection)
+    ? collection[0]
+    : Object.values(collection as Record<string, unknown>)[0];
+}
+
+function contextMember(
+  node: unknown,
+  name: string | number,
+  context: ExpressionFunctionEvaluationContext,
+): unknown {
+  return context.navigation
+    ? context.navigation.child(node, name)
+    : resolveContextMember(node, String(name));
+}
+
+function contextMemberValue(
+  node: unknown,
+  name: string,
+  context: ExpressionFunctionEvaluationContext,
+): unknown {
+  const member = contextMember(node, name, context);
+  return context.navigation ? context.navigation.value(member) : member;
+}
 
 /**
  * Check one runtime argument against the small type vocabulary supported by
@@ -76,26 +118,100 @@ function checked(definition: ExpressionFunctionDefinition): ExpressionFunctionDe
 }
 
 const durationDayMs = 24 * 60 * 60 * 1000;
+const firstCalendarYear = 1;
+const lastCalendarYear = 9999;
+
+/** Calendar values use their written civil day, not a timezone-converted instant. */
+function daysInCalendarMonth(year: number, monthIndex: number): number {
+  if (monthIndex === 1) {
+    const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+    return leap ? 29 : 28;
+  }
+  return monthIndex === 3 || monthIndex === 5 || monthIndex === 8 || monthIndex === 10 ? 30 : 31;
+}
+
+/** Date.UTC silently maps years 00..99 to 1900..1999; setUTCFullYear does not. */
+function calendarDateUtc(year: number, monthIndex: number, day: number): Date {
+  const date = new Date(0);
+  date.setUTCFullYear(year, monthIndex, day);
+  date.setUTCHours(0, 0, 0, 0);
+  return date;
+}
+
+function validCalendarDate(date: Date): boolean {
+  const time = date.getTime();
+  const year = date.getUTCFullYear();
+  return (
+    Number.isFinite(time) &&
+    year >= firstCalendarYear &&
+    year <= lastCalendarYear &&
+    date.getUTCHours() === 0 &&
+    date.getUTCMinutes() === 0 &&
+    date.getUTCSeconds() === 0 &&
+    date.getUTCMilliseconds() === 0
+  );
+}
 
 function parseCalendarDate(value: unknown): Date | null {
-  const match = /^(\d{4})-(\d{2})-(\d{2})(?:T.*)?$/.exec(String(value ?? ''));
+  if (typeof value !== 'string') return null;
+  // Date-only, HTML datetime-local, and well-formed ISO datetime suffixes.
+  // The time/offset is validated, but does not change the supplied calendar day.
+  const match =
+    /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|[+-]\d{2}:\d{2})?)?$/.exec(
+      value,
+    );
   if (!match) return null;
-  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
-  return Number.isNaN(date.getTime()) ? null : date;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (
+    year < firstCalendarYear ||
+    year > lastCalendarYear ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > daysInCalendarMonth(year, month - 1)
+  )
+    return null;
+  if (match[4] !== undefined) {
+    if (
+      Number(match[4]) > 23 ||
+      Number(match[5]) > 59 ||
+      (match[6] !== undefined && Number(match[6]) > 59)
+    )
+      return null;
+    const zone = match[8];
+    if (zone && zone !== 'Z') {
+      const hours = Number(zone.slice(1, 3));
+      const minutes = Number(zone.slice(4, 6));
+      if (hours > 23 || minutes > 59) return null;
+    }
+  }
+  return calendarDateUtc(year, month - 1, day);
+}
+
+/** Validate the written calendar day without converting it to a timezone instant. */
+export function isCalendarDate(value: unknown): boolean {
+  return parseCalendarDate(value) !== null;
 }
 
 function formatCalendarDate(date: Date): string {
   const pad = (value: number) => String(value).padStart(2, '0');
-  return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}`;
+  return `${String(date.getUTCFullYear()).padStart(4, '0')}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}`;
 }
 
-function daysInCalendarMonth(year: number, monthIndex: number): number {
-  return new Date(Date.UTC(year, monthIndex + 1, 0)).getUTCDate();
-}
-
-function withClampedCalendarYearMonth(date: Date, year: number, monthIndex: number): Date {
+function withClampedCalendarYearMonth(date: Date, year: number, monthIndex: number): Date | null {
+  if (
+    !Number.isSafeInteger(year) ||
+    year < firstCalendarYear ||
+    year > lastCalendarYear ||
+    !Number.isInteger(monthIndex) ||
+    monthIndex < 0 ||
+    monthIndex > 11
+  )
+    return null;
   const day = Math.min(date.getUTCDate(), daysInCalendarMonth(year, monthIndex));
-  return new Date(Date.UTC(year, monthIndex, day));
+  return calendarDateUtc(year, monthIndex, day);
 }
 
 function normalizeDurationValue(
@@ -113,15 +229,23 @@ function normalizeDurationValue(
 function addCalendarDurationValue(
   start: Date,
   duration: { years: number; months: number; days: number },
-): Date {
-  let cursor = withClampedCalendarYearMonth(
+): Date | null {
+  const afterYears = withClampedCalendarYearMonth(
     start,
     start.getUTCFullYear() + duration.years,
     start.getUTCMonth(),
   );
-  const monthTotal = cursor.getUTCFullYear() * 12 + cursor.getUTCMonth() + duration.months;
-  cursor = withClampedCalendarYearMonth(cursor, Math.floor(monthTotal / 12), monthTotal % 12);
-  return new Date(cursor.getTime() + duration.days * durationDayMs);
+  if (!afterYears) return null;
+  const monthTotal = afterYears.getUTCFullYear() * 12 + afterYears.getUTCMonth() + duration.months;
+  if (!Number.isSafeInteger(monthTotal)) return null;
+  const afterMonths = withClampedCalendarYearMonth(
+    afterYears,
+    Math.floor(monthTotal / 12),
+    monthTotal % 12,
+  );
+  if (!afterMonths || !Number.isSafeInteger(duration.days)) return null;
+  const result = new Date(afterMonths.getTime() + duration.days * durationDayMs);
+  return validCalendarDate(result) ? result : null;
 }
 
 function calendarDurationBetweenValues(
@@ -130,26 +254,28 @@ function calendarDurationBetweenValues(
 ): { years: number; months: number; days: number } | null {
   if (end.getTime() < start.getTime()) return null;
   let years = Math.max(0, end.getUTCFullYear() - start.getUTCFullYear());
-  while (
-    years > 0 &&
-    addCalendarDurationValue(start, { years, months: 0, days: 0 }).getTime() > end.getTime()
-  )
+  while (years > 0) {
+    const candidate = addCalendarDurationValue(start, { years, months: 0, days: 0 });
+    if (candidate && candidate.getTime() <= end.getTime()) break;
     years -= 1;
+  }
   let cursor = addCalendarDurationValue(start, { years, months: 0, days: 0 });
+  if (!cursor) return null;
   let months = Math.max(
     0,
     (end.getUTCFullYear() - cursor.getUTCFullYear()) * 12 +
       end.getUTCMonth() -
       cursor.getUTCMonth(),
   );
-  while (
-    months > 0 &&
-    addCalendarDurationValue(cursor, { years: 0, months, days: 0 }).getTime() > end.getTime()
-  )
+  while (months > 0) {
+    const candidate = addCalendarDurationValue(cursor, { years: 0, months, days: 0 });
+    if (candidate && candidate.getTime() <= end.getTime()) break;
     months -= 1;
+  }
   cursor = addCalendarDurationValue(cursor, { years: 0, months, days: 0 });
-  const days = Math.max(0, Math.round((end.getTime() - cursor.getTime()) / durationDayMs));
-  return { years, months, days };
+  if (!cursor) return null;
+  const days = (end.getTime() - cursor.getTime()) / durationDayMs;
+  return Number.isSafeInteger(days) && days >= 0 ? { years, months, days } : null;
 }
 
 /* ==========================================================================
@@ -168,9 +294,10 @@ function calendarDurationBetweenValues(
  * - `TelephoneNbr('+30', '6944386714')` when UI metadata captures country code
  *   and national number separately.
  *
- * Formatting characters are removed, the leading international `+` is
- * mandatory, and the final value is bounded by the 15-digit E.164 maximum.
- * Empty input returns null so optional contact fields remain nullable.
+ * Spaces, parentheses, hyphens and dots are formatting only. An explicit
+ * international prefix (+ or 00) takes precedence. Until a country setting is
+ * defined, an unprefixed full number is interpreted as a Greek national number.
+ * Empty full-number input returns null for optional Fields.
  */
 export function normalizeTelephoneNumber(...rawArgs: unknown[]): string | null {
   if (rawArgs.length !== 1 && rawArgs.length !== 2) {
@@ -178,39 +305,37 @@ export function normalizeTelephoneNumber(...rawArgs: unknown[]): string | null {
       'TelephoneNbr expects one full-number value or countryCode + number.',
     );
   }
-  const clean = (value: unknown) => String(value ?? '').trim();
+  const invalid = (): never => {
+    throw new ExpressionEvaluationError('TelephoneNbr requires a valid international number.');
+  };
+  const clean = (value: unknown): string => {
+    if (value == null) return '';
+    if (typeof value !== 'string' && typeof value !== 'number') return invalid();
+    if (typeof value === 'number' && (!Number.isSafeInteger(value) || value < 0)) return invalid();
+    const raw = String(value).trim();
+    // Reject misplaced plus signs, letters and malformed parentheses rather than
+    // silently converting them into a different number.
+    if (!/^\+?(?:[\d\s.-]|\(\d+(?:[\s.-]+\d+)*\))*$/.test(raw)) return invalid();
+    return raw.replace(/[\s().-]/g, '');
+  };
+  const fullNumber = clean(rawArgs[0]);
+  let digits: string;
   if (rawArgs.length === 1) {
-    const raw = clean(rawArgs[0]);
-    if (!raw) return null;
-    const hasPlus = raw.startsWith('+');
-    const digits = raw.replace(/\D/g, '');
-    if (!hasPlus || digits.length < 4 || digits.length > 15) {
-      throw new ExpressionEvaluationError(
-        'TelephoneNbr requires an international number beginning with + and containing 4-15 digits.',
-      );
+    if (rawArgs[0] == null || String(rawArgs[0]).trim() === '') return null;
+    if (fullNumber.startsWith('+')) digits = fullNumber.slice(1);
+    else if (fullNumber.startsWith('00')) digits = fullNumber.slice(2);
+    else {
+      if (!/^[1-9]\d{9}$/.test(fullNumber)) return invalid();
+      digits = `30${fullNumber}`;
     }
-    return `+${digits}`;
+  } else {
+    const country = fullNumber.startsWith('00') ? `+${fullNumber.slice(2)}` : fullNumber;
+    const national = clean(rawArgs[1]);
+    if (!/^\+[1-9]\d{0,2}$/.test(country) || !/^\d{3,}$/.test(national)) return invalid();
+    digits = `${country.slice(1)}${national}`;
   }
-  const countryRaw = clean(rawArgs[0]);
-  const numberRaw = clean(rawArgs[1]);
-  const countryDigits = countryRaw.replace(/\D/g, '');
-  const numberDigits = numberRaw.replace(/\D/g, '');
-  if (
-    !countryRaw.startsWith('+') ||
-    countryDigits.length < 1 ||
-    countryDigits.length > 4 ||
-    numberDigits.length < 3
-  ) {
-    throw new ExpressionEvaluationError(
-      'TelephoneNbr requires a +country code and a valid national number.',
-    );
-  }
-  const full = `${countryDigits}${numberDigits}`;
-  if (full.length > 15)
-    throw new ExpressionEvaluationError(
-      'TelephoneNbr exceeds the 15-digit international telephone limit.',
-    );
-  return `+${full}`;
+  if (!/^[1-9]\d{3,14}$/.test(digits)) return invalid();
+  return `+${digits}`;
 }
 
 /**
@@ -281,8 +406,8 @@ export const expressionFunctions: ExpressionFunctionRegistry = Object.freeze({
   }),
 
   /**
-   * Canonical telephone normalization from either a complete international
-   * value or a separate country-code/national-number pair.
+   * Canonical telephone normalization from a full number (Greek by default)
+   * or a separate country-code/national-number pair.
    * Examples: `TelephoneNbr('+30 694 438 6714')` and
    * `TelephoneNbr('+30', '6944386714')` -> `+306944386714`.
    */
@@ -326,6 +451,36 @@ export const expressionFunctions: ExpressionFunctionRegistry = Object.freeze({
     },
   }),
 
+  /**
+   * Join nonempty nullable strings with a caller-chosen separator.
+   * Empty/null/undefined elements are omitted, without trimming, coercion,
+   * mutation or extra separators. `Concatenate([firstName,lastName], ' ')`
+   * preserves the two-Field name calculation when either name is absent.
+   */
+  Concatenate: checked({
+    name: 'Concatenate',
+    capability: 'pure',
+    signature: {
+      text: 'Concatenate(values: array of nullable strings, separator: string)',
+      minArguments: 2,
+      maxArguments: 2,
+      argumentTypes: ['any', 'string'],
+    },
+    evaluate: ([values, separator]) => {
+      if (
+        !Array.isArray(values) ||
+        values.some((value) => value != null && typeof value !== 'string')
+      ) {
+        throw new ExpressionEvaluationError(
+          'Concatenate values must be an array of nullable strings.',
+        );
+      }
+      return values
+        .filter((value): value is string => typeof value === 'string' && value.length > 0)
+        .join(separator as string);
+    },
+  }),
+
   /* ------------------------------------------------------------------------
    * General numeric and CTX helpers
    * --------------------------------------------------------------------- */
@@ -355,28 +510,31 @@ export const expressionFunctions: ExpressionFunctionRegistry = Object.freeze({
    * Examples:
    * - `FirstCtx(platformId.options, 'value')` -> first enum value.
    * - `FirstCtx(customerId.options, 'id')` -> first reference id.
-   * - `FirstCtx(entries)` -> first row object.
+   * - `FirstCtx(entries)` -> first row (the SAME Ctx2Node instance in CTX2).
    *
-   * This is intentionally collection-shape agnostic: arrays use index 0 and
-   * objects use their first enumerable value. Do not add entity-specific
-   * ordering here; callers must provide an already ordered collection.
+   * Native CTX2 navigation uses the collection's ordered structural children,
+   * never its separate own JavaScript value. Without resultField the original
+   * row node is returned unchanged; consumers choose any conversion explicitly.
+   * Legacy-record navigation retains its prior array/object ordering.
    */
   FirstCtx: checked({
     name: 'FirstCtx',
     capability: 'ctx',
+    rootDependencies: [],
+    ctxCollectionArguments: [0],
     signature: {
       text: 'FirstCtx(collection, resultField?: string)',
       minArguments: 1,
       maxArguments: 2,
       argumentTypes: ['any', 'string'],
     },
-    evaluate: ([collection, resultField]) => {
+    evaluate: ([collection, resultField], context) => {
       if (collection == null || typeof collection !== 'object') return null;
-      const first = Array.isArray(collection)
-        ? collection[0]
-        : Object.values(collection as Record<string, unknown>)[0];
-      if (first === undefined) return null;
-      return resultField ? (resolveContextMember(first, resultField as string) ?? null) : first;
+      const first = contextFirst(collection, context);
+      if (first == null) return null;
+      return resultField
+        ? (contextMemberValue(first, resultField as string, context) ?? null)
+        : first;
     },
   }),
 
@@ -391,22 +549,24 @@ export const expressionFunctions: ExpressionFunctionRegistry = Object.freeze({
   FindCtx: checked({
     name: 'FindCtx',
     capability: 'ctx',
+    rootDependencies: [],
+    ctxCollectionArguments: [0],
     signature: {
       text: 'FindCtx(collection, matchField, matchValue, resultField?: string)',
       minArguments: 3,
       maxArguments: 4,
       argumentTypes: ['any', 'string', 'any', 'string'],
     },
-    evaluate: ([collection, matchField, matchValue, resultField]) => {
+    evaluate: ([collection, matchField, matchValue, resultField], context) => {
       if (collection == null || typeof collection !== 'object') return null;
-      const members = Array.isArray(collection)
-        ? collection
-        : Object.values(collection as Record<string, unknown>);
+      const members = contextChildren(collection, context);
       const found = members.find(
-        (member) => resolveContextMember(member, matchField as string) === matchValue,
+        (member) => contextMemberValue(member, matchField as string, context) === matchValue,
       );
       if (found === undefined) return null;
-      return resultField ? (resolveContextMember(found, resultField as string) ?? null) : found;
+      return resultField
+        ? (contextMemberValue(found, resultField as string, context) ?? null)
+        : found;
     },
   }),
 
@@ -458,7 +618,8 @@ export const expressionFunctions: ExpressionFunctionRegistry = Object.freeze({
       const start = parseCalendarDate(startValue);
       const duration = normalizeDurationValue(durationValue);
       if (!start || !duration) return null;
-      return formatCalendarDate(addCalendarDurationValue(start, duration));
+      const result = addCalendarDurationValue(start, duration);
+      return result ? formatCalendarDate(result) : null;
     },
   }),
 
@@ -497,17 +658,18 @@ export const expressionFunctions: ExpressionFunctionRegistry = Object.freeze({
   CurrentUiLevel: checked({
     name: 'CurrentUiLevel',
     capability: 'ctx',
+    rootDependencies: ['ctx.ui.level'],
     signature: {
       text: 'CurrentUiLevel()',
       minArguments: 0,
       maxArguments: 0,
     },
     evaluate: (_args, context) => {
-      const ui = resolveContextMember(context.root, 'ui');
-      let level = resolveContextMember(ui, 'level');
+      const ui = contextMember(context.root, 'ui', context);
+      let level = contextMember(ui, 'level', context);
       if (!level || typeof level !== 'object') return null;
       for (let depth = 0; depth < 256; depth += 1) {
-        const child = resolveContextMember(level, 'level');
+        const child = contextMember(level, 'level', context);
         if (!child || typeof child !== 'object') return level;
         level = child;
       }
@@ -525,18 +687,19 @@ export const expressionFunctions: ExpressionFunctionRegistry = Object.freeze({
   TraverseUiLevels: checked({
     name: 'TraverseUiLevels',
     capability: 'ctx',
+    rootDependencies: ['ctx.ui.level'],
     signature: {
       text: 'TraverseUiLevels()',
       minArguments: 0,
       maxArguments: 0,
     },
     evaluate: (_args, context) => {
-      const ui = resolveContextMember(context.root, 'ui');
-      let level = resolveContextMember(ui, 'level');
+      const ui = contextMember(context.root, 'ui', context);
+      let level = contextMember(ui, 'level', context);
       const levels: unknown[] = [];
       for (let depth = 0; level && typeof level === 'object' && depth < 256; depth += 1) {
         levels.push(level);
-        level = resolveContextMember(level, 'level');
+        level = contextMember(level, 'level', context);
       }
       if (level && typeof level === 'object') {
         throw new ExpressionEvaluationError(
@@ -563,13 +726,15 @@ export const expressionFunctions: ExpressionFunctionRegistry = Object.freeze({
   TraverseCtx: checked({
     name: 'TraverseCtx',
     capability: 'ctx',
+    rootDependencies: [],
+    ctxCollectionArguments: [1],
     signature: {
       text: 'TraverseCtx(startId, collection, parentField: string, resultField?: string)',
       minArguments: 3,
       maxArguments: 4,
       argumentTypes: ['scalar', 'any', 'string', 'string'],
     },
-    evaluate: ([startId, collection, parentField, resultField]) => {
+    evaluate: ([startId, collection, parentField, resultField], context) => {
       if (startId === null || startId === undefined || startId === '') return null;
       if (!collection || typeof collection !== 'object') return null;
 
@@ -584,13 +749,17 @@ export const expressionFunctions: ExpressionFunctionRegistry = Object.freeze({
         }
         seen.add(key);
 
-        const row = resolveContextMember(collection, key);
+        const row = context.navigation
+          ? context.navigation.keyedChild(collection, key)
+          : contextMember(collection, key, context);
         if (!row || typeof row !== 'object') return null;
         root = row;
 
-        const parent = resolveContextMember(row, parentField as string);
+        const parent = contextMemberValue(row, parentField as string, context);
         if (parent === null || parent === undefined || parent === '') {
-          return resultField ? (resolveContextMember(root, resultField as string) ?? null) : root;
+          return resultField
+            ? (contextMemberValue(root, resultField as string, context) ?? null)
+            : root;
         }
         id = parent;
       }

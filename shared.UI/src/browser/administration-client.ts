@@ -1,3 +1,11 @@
+import {
+  fetchUiTransport,
+  UI_BROWSER_REQUEST_TIMEOUT_MS,
+  withUiRequestDeadline,
+  UiTransportFailure,
+  type UiTransportExchange,
+} from '../api/transport-failure.js';
+import { uiBrowserApiHeaders } from './ui-platform-request.js';
 import type { UiConfigurationSetting } from '../administration/configuration.js';
 import type {
   UiStorageConfiguration,
@@ -31,10 +39,19 @@ export class UiAdministrationFailure extends Error {
     readonly code: string,
     message: string,
     readonly status: number,
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
     this.name = 'UiAdministrationFailure';
   }
+}
+
+function administrationTransportError(error: UiTransportFailure): Error {
+  return error.diagnostic.kind === 'aborted'
+    ? error
+    : new UiAdministrationFailure('HOST_UNAVAILABLE', 'Administration service unavailable.', 503, {
+        cause: error,
+      });
 }
 
 /**
@@ -42,7 +59,13 @@ export class UiAdministrationFailure extends Error {
  * Authentication stays in the NG1 host session; no bearer token is exposed here.
  */
 export class UiBrowserAdministrationClient {
-  constructor(private readonly base = '/_manatos/auth/admin') {}
+  constructor(
+    private readonly base = '/_manatos/auth/admin',
+    // Host session verification and the administration request can each
+    // consume an upstream budget; CSRF is a separate exchange.
+    private readonly timeoutMilliseconds = 45_000,
+    private readonly csrfTimeoutMilliseconds = UI_BROWSER_REQUEST_TIMEOUT_MS,
+  ) {}
 
   async configurations(signal?: AbortSignal): Promise<readonly UiConfigurationSetting[]> {
     const response = await this.request<{ items: UiConfigurationSetting[] }>(
@@ -163,19 +186,19 @@ export class UiBrowserAdministrationClient {
    * Obtain it for every mutation so a sign-in in another tab can rotate the token.
    */
   private async readCsrfToken(signal?: AbortSignal): Promise<string> {
-    const response = await fetch('/_manatos/auth/csrf', {
-      credentials: 'same-origin',
-      cache: 'no-store',
-      signal,
-      headers: { accept: 'application/json' },
-    });
-
-    const envelope = (await response.json()) as AdministrationEnvelope<{
-      csrfToken?: string;
-    }>;
+    const { response, envelope } = await this.send<{ csrfToken?: string }>(
+      '/_manatos/auth/csrf',
+      {
+        credentials: 'same-origin',
+        cache: 'no-store',
+        signal,
+        headers: uiBrowserApiHeaders({ accept: 'application/json' }),
+      },
+      this.csrfTimeoutMilliseconds,
+    );
     const token = envelope.success === true ? envelope.data?.csrfToken : undefined;
 
-    if (!response.ok || !token) {
+    if (!response.ok || typeof token !== 'string' || !token) {
       throw new UiAdministrationFailure(
         'CSRF_UNAVAILABLE',
         'Session verification failed.',
@@ -210,15 +233,14 @@ export class UiBrowserAdministrationClient {
       credentials: 'same-origin',
       cache: 'no-store',
       signal,
-      headers,
+      headers: uiBrowserApiHeaders(headers),
     };
 
     if (body !== undefined) {
       requestOptions.body = JSON.stringify(body);
     }
 
-    const response = await this.send(path, requestOptions, signal);
-    const envelope = await this.readEnvelope<T>(response);
+    const { response, envelope } = await this.send<T>(this.base + path, requestOptions);
 
     if (!response.ok || envelope.success !== true || envelope.data === undefined) {
       throw new UiAdministrationFailure(
@@ -232,26 +254,32 @@ export class UiBrowserAdministrationClient {
   }
 
   /** Transport failures are distinct from API-reported authorization/validation errors. */
-  private async send(path: string, options: RequestInit, signal?: AbortSignal): Promise<Response> {
+  private async send<T>(
+    url: string,
+    options: RequestInit,
+    timeoutMilliseconds = this.timeoutMilliseconds,
+  ): Promise<{ response: Response; envelope: AdministrationEnvelope<T> }> {
+    const operation = async (signal: AbortSignal) => {
+      const exchange = await fetchUiTransport('browser-admin', url, { ...options, signal });
+      return { response: exchange.response, envelope: await this.readEnvelope<T>(exchange) };
+    };
     try {
-      return await fetch(this.base + path, options);
+      return options.signal?.aborted
+        ? await operation(options.signal)
+        : await withUiRequestDeadline(options.signal ?? undefined, timeoutMilliseconds, operation);
     } catch (error) {
-      if (signal?.aborted) {
-        throw error;
-      }
-
-      throw new UiAdministrationFailure(
-        'HOST_UNAVAILABLE',
-        'Administration service unavailable.',
-        503,
-      );
+      throw error instanceof UiTransportFailure ? administrationTransportError(error) : error;
     }
   }
 
-  private async readEnvelope<T>(response: Response): Promise<AdministrationEnvelope<T>> {
+  private async readEnvelope<T>(exchange: UiTransportExchange): Promise<AdministrationEnvelope<T>> {
     try {
-      return (await response.json()) as AdministrationEnvelope<T>;
-    } catch {
+      const envelope = (await exchange.read((value) => value.json())) as AdministrationEnvelope<T>;
+      if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope))
+        throw new Error('Invalid administration response.');
+      return envelope;
+    } catch (error) {
+      if (error instanceof UiTransportFailure) throw error;
       throw new UiAdministrationFailure(
         'INVALID_RESPONSE',
         'Invalid administration response.',

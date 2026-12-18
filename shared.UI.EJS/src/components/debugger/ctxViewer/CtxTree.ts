@@ -1,8 +1,5 @@
-import {
-  appendContextPathMember,
-  tokenizeContextPath,
-  type ContextTreeMutation,
-} from '@manatos/shared';
+import type { CtxViewerMutation } from '@manatos/shared-ui';
+import { appendContextPathMember, tokenizeContextPath } from '@manatos/shared/modern';
 import {
   formatCtxValue,
   projectCtxChildren,
@@ -38,7 +35,7 @@ export interface CtxTreeController {
   readonly element: HTMLElement;
   update(state: CtxTreeState): void;
   /** Apply the actual committed event; revisions are not a reason to scan hidden CTX. */
-  applyMutation(mutation: ContextTreeMutation): void;
+  applyMutation(mutation: CtxViewerMutation): void;
   destroy(): void;
 }
 
@@ -191,13 +188,16 @@ export function createCtxTree(
     if (node.badge) {
       const badge = document.createElement('span');
       badge.className = 'ctx-debug-ui-level-badge';
-      badge.classList.toggle('is-flow-badge', node.kind === 'flow-step' || node.kind === 'flow');
+      badge.classList.toggle(
+        'is-flow-badge',
+        node.kind === 'flow-step' || node.kind === 'flow' || node.kind === 'flow-context',
+      );
       badge.textContent = node.badge;
       line.append(badge);
     }
     if (
       (rootPath === 'ctx' || node.path !== rootPath || !node.hasChildren) &&
-      node.preview !== '{0}'
+      node.preview !== ''
     ) {
       const value = document.createElement('span');
       value.className = 'ctx-debug-value';
@@ -315,7 +315,13 @@ export function createCtxTree(
     publish(next);
   };
 
-  const applyMutation = (mutation: ContextTreeMutation): void => {
+  const applyMutation = (mutation: CtxViewerMutation): void => {
+    // Named/positional rebinding may change node identity at the same path.
+    // Reconcile ONLY the already-open branches on this rare structural event.
+    if ('nativeStructure' in mutation && mutation.nativeStructure) {
+      redrawOpened();
+      return;
+    }
     for (const path of mutation.paths) {
       if (mutation.kind === 'set' || mutation.kind === 'set-root-members') {
         if (!visiblePaths.has(path)) continue;
@@ -339,7 +345,9 @@ export function createCtxTree(
           publish(rows.filter((row) => !belongsTo(row.node.path, path)));
         }
         // Deleting an array item shifts numeric paths: reproject the opened array.
-        if (parent && Array.isArray(context.get(parent))) {
+        // Legacy arrays shift object indexes. Native CTX2 children are separate
+        // physical nodes, regardless of the parent's own value type.
+        if (!context.ctx2 && parent && Array.isArray(context.get(parent))) {
           for (const member of [...expanded]) {
             if (member !== parent && belongsTo(member, parent)) expanded.delete(member);
           }

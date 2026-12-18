@@ -18,6 +18,7 @@ describe('EJS1 host configuration', () => {
       uiPort: 3003,
       apiBaseUrl: 'http://localhost:3000',
       authDelegationSecret: 'test-delegation-secret',
+      allowAdminEmailVerification: true,
       publicBaseUrl: 'http://localhost:3003',
       documentationRepositoryRoot: expect.any(String),
     });
@@ -30,10 +31,24 @@ describe('EJS1 host configuration', () => {
       API_BASE_URL: 'http://localhost:3000',
       AUTH_DELEGATION_SECRET: 'test-delegation-secret',
       UI_PUBLIC_BASE_URL: 'http://localhost:3003',
+      ALLOW_ADMIN_EMAIL_VERIFICATION: 'false',
       DOCUMENTATION_REPOSITORY_ROOT: '..',
     });
     expect(config.nodeEnv).toBe('development');
     expect(config.publicBaseUrl).toBe('http://localhost:3003');
+    expect(config.allowAdminEmailVerification).toBe(false);
+  });
+
+  it('allows local use without a configured public origin, without inventing an email destination', () => {
+    const config = readEjs1Config({
+      UI_ENVIRONMENT: 'development',
+      UI_PORT: '3003',
+      API_BASE_URL: 'http://localhost:3000',
+      AUTH_DELEGATION_SECRET: 'test-delegation-secret',
+      UI_PUBLIC_BASE_URL: '',
+      DOCUMENTATION_REPOSITORY_ROOT: '..',
+    });
+    expect(config.publicBaseUrl).toBeUndefined();
   });
 
   it('refuses to start without the private delegation secret', () => {

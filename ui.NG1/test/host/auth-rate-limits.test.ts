@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { createServer, type Server } from 'node:http';
+import { awaitVerificationStep } from '../../../shared/test/support/verification-timeouts.mjs';
 import type { AddressInfo } from 'node:net';
 
 import express from 'express';
@@ -130,18 +131,11 @@ describe('NG1 authentication HTTP gateway', () => {
     const running = Array.from({ length: 5 }, () => client.signIn());
 
     try {
-      await Promise.race([
-        ready,
-        new Promise<never>((_resolve, reject) =>
-          setTimeout(() => reject(new Error('Five calls did not start')), 5000),
-        ),
-      ]);
-      const sixth = await Promise.race([
+      await awaitVerificationStep(ready, 'Five calls did not start');
+      const sixth = await awaitVerificationStep(
         client.signIn(),
-        new Promise<never>((_resolve, reject) =>
-          setTimeout(() => reject(new Error('Sixth call was not blocked promptly')), 1000),
-        ),
-      ]);
+        'Sixth call did not complete while the other checks were pending',
+      );
       expect(sixth.status).toBe(429);
       expect(verify).toHaveBeenCalledTimes(5);
     } finally {

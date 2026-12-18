@@ -1,9 +1,9 @@
+import { Ctx2, ctx2EvalEnvironment } from '@manatos/shared/context2';
 import {
-  ContextTreeRuntime,
+  evaluateExpressionScoped as evaluateExpression,
   ExpressionEvaluationError,
   ExpressionParseError,
   MANATOS_COMPANY,
-  evaluateExpression,
   resolvePlatform,
   resolveMetadataText,
   type MetadataLanguage,
@@ -11,9 +11,51 @@ import {
   type NavigationMenuEntry,
   type NavigationReference,
   type ExpressionDiagnosticSink,
-  type ManatOSRuntimeRootContext,
   type SysPlatform,
-} from '@manatos/shared';
+} from '@manatos/shared/modern';
+
+/** One navigation policy, with a small source capability instead of legacy CTX branching. */
+export interface UiNavigationSource {
+  readValue(path: string): unknown;
+  entityKeys(): ReadonlySet<string>;
+  evaluateVisible(
+    expression: string,
+    caller: {
+      readonly source: 'navigation';
+      readonly sourcePath: string;
+      readonly purpose: string;
+    },
+    diagnosticSink?: ExpressionDiagnosticSink,
+  ): unknown;
+}
+
+function nativeNavigationSource(context: Ctx2): UiNavigationSource {
+  return {
+    readValue: (path) => context.getNode(path)?.getValue(),
+    entityKeys: () => {
+      const entities = context.getNode('ctx.runtime.entities');
+      if (!entities) throw new Error('CTX runtime.entities is required for navigation projection.');
+      return new Set(
+        entities
+          .getChildren()
+          .map((entity) => entity.getChild('key')?.getValue())
+          .filter((key): key is string => typeof key === 'string' && key.length > 0),
+      );
+    },
+    evaluateVisible: (expression, caller, diagnosticSink) => {
+      const options = diagnosticSink
+        ? {
+            diagnosticSink: (diagnostic: Parameters<ExpressionDiagnosticSink>[0]) =>
+              diagnosticSink({ ...diagnostic, caller: diagnostic.caller ?? caller }),
+          }
+        : {};
+      return evaluateExpression(expression, context.getRoot(), context.getRoot(), caller, {
+        ...options,
+        environment: ctx2EvalEnvironment,
+      });
+    },
+  };
+}
 
 export interface UiNavigationItem {
   id: string;
@@ -28,6 +70,23 @@ export interface UiNavigationItem {
   separatorBefore: boolean;
   dockBottom: boolean;
   children: readonly UiNavigationItem[];
+}
+
+export type UiNavigationDescription = Pick<UiNavigationItem, 'id' | 'label' | 'tooltip'>;
+
+/** Retain only descriptions of an existing hidden item, never its eligibility,
+ * actions, children or other current navigation metadata. */
+export function uiRetainNavigationDescription(
+  item: UiNavigationItem,
+  visible: boolean,
+  previous?: UiNavigationDescription,
+): UiNavigationDescription {
+  const description = !visible && previous?.id === item.id ? previous : item;
+  return {
+    id: item.id,
+    label: description.label,
+    ...(description.tooltip === undefined ? {} : { tooltip: description.tooltip }),
+  };
 }
 
 /**
@@ -117,7 +176,7 @@ function resolveContribution(
 
 function evaluateVisible(
   contribution: NavigationContribution,
-  context: ContextTreeRuntime<ManatOSRuntimeRootContext>,
+  context: UiNavigationSource,
   diagnosticSink?: ExpressionDiagnosticSink,
 ): boolean {
   if (contribution.visible === undefined) {
@@ -135,18 +194,7 @@ function evaluateVisible(
   };
 
   try {
-    const value = evaluateExpression(
-      contribution.visible.expression,
-      context.root(),
-      context.root(),
-      caller,
-      diagnosticSink
-        ? {
-            diagnosticSink: (diagnostic) =>
-              diagnosticSink({ ...diagnostic, caller: diagnostic.caller ?? caller }),
-          }
-        : {},
-    );
+    const value = context.evaluateVisible(contribution.visible.expression, caller, diagnosticSink);
 
     return value === true;
   } catch (error) {
@@ -160,7 +208,7 @@ function evaluateVisible(
 function isAvailable(
   contribution: NavigationContribution,
   effectiveKeys: ReadonlySet<string>,
-  context: ContextTreeRuntime<ManatOSRuntimeRootContext>,
+  context: UiNavigationSource,
   diagnosticSink?: ExpressionDiagnosticSink,
   entityCapabilities: Readonly<Record<string, Readonly<Record<string, boolean>>>> = {},
 ): boolean {
@@ -230,7 +278,7 @@ function projectMenu(
   entries: readonly NavigationMenuEntry[],
   catalogue: ReadonlyMap<string, NavigationContribution>,
   effectiveKeys: ReadonlySet<string>,
-  context: ContextTreeRuntime<ManatOSRuntimeRootContext>,
+  context: UiNavigationSource,
   diagnosticSink?: ExpressionDiagnosticSink,
   entityCapabilities: Readonly<Record<string, Readonly<Record<string, boolean>>>> = {},
 ): readonly UiNavigationItem[] {
@@ -325,28 +373,20 @@ function localizeNavigationItem(
   };
 }
 
-export function createUiNavigationState(
-  context: ContextTreeRuntime<ManatOSRuntimeRootContext>,
+export function createUiNavigationStateFromSource(
+  context: UiNavigationSource,
   diagnosticSink?: ExpressionDiagnosticSink,
   entityCapabilities: Readonly<Record<string, Readonly<Record<string, boolean>>>> = {},
   language: MetadataLanguage = 'EN',
 ): UiNavigationState {
-  const platformId = context.get('ctx.company.currentPlatform');
+  const platformId = context.readValue('ctx.company.currentPlatform');
   if (platformId !== null && typeof platformId !== 'string') {
     throw new Error('CTX company.currentPlatform must be a platform id or null.');
   }
 
   const platform = platformId === null ? null : resolvePlatform(MANATOS_COMPANY, platformId);
   const catalogue = catalogueFor(platform);
-  const runtimeEntities = context.get('ctx.runtime.entities');
-  if (!runtimeEntities || typeof runtimeEntities !== 'object' || Array.isArray(runtimeEntities)) {
-    throw new Error('CTX runtime.entities is required for navigation projection.');
-  }
-  const effectiveKeys = new Set(
-    Object.values(runtimeEntities as Record<string, { key?: unknown }>)
-      .map((entity) => entity?.key)
-      .filter((key): key is string => typeof key === 'string' && key.length > 0),
-  );
+  const effectiveKeys = context.entityKeys();
 
   const platformNavigation =
     platform?.platformNavigation === undefined
@@ -388,4 +428,19 @@ export function createUiNavigationState(
       entityCapabilities,
     ).map((item) => localizeNavigationItem(item, language)),
   };
+}
+
+/** Modern native UI caller: no runtime legacy fallback. */
+export function createUiNavigationState(
+  context: Ctx2,
+  diagnosticSink?: ExpressionDiagnosticSink,
+  entityCapabilities: Readonly<Record<string, Readonly<Record<string, boolean>>>> = {},
+  language: MetadataLanguage = 'EN',
+): UiNavigationState {
+  return createUiNavigationStateFromSource(
+    nativeNavigationSource(context),
+    diagnosticSink,
+    entityCapabilities,
+    language,
+  );
 }

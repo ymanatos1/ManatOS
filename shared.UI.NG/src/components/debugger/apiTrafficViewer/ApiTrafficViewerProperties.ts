@@ -13,6 +13,8 @@ import {
 } from '@angular/core';
 import {
   projectApiTrafficTransactionEntries,
+  projectApiTrafficDiagnosticTabs,
+  type ApiTrafficDiagnosticTabId,
   correlatedUiResourceResponse,
   apiTrafficResponseBody,
   type ApiTrafficEntry,
@@ -26,7 +28,7 @@ import { ApiTrafficLogsTab } from './tabs/ApiTrafficLogsTab';
 import { ApiTrafficTransactionTab } from './tabs/ApiTrafficTransactionTab';
 
 type ApiTrafficDetailsTab =
-  'request' | 'response' | 'apiCtx' | 'storageCtx' | 'logs' | 'transaction';
+  'request' | 'response' | 'apiCtx' | 'logs' | 'transaction' | ApiTrafficDiagnosticTabId;
 
 interface ApiTrafficDetailsTabItem {
   readonly id: ApiTrafficDetailsTab;
@@ -80,6 +82,13 @@ export class ApiTrafficViewerProperties implements AfterViewInit, OnChanges, OnD
       'Started',
       'State',
       'Error',
+      'ApiTrafficCapture',
+      'ApiTrafficDiagnosticsTruncated',
+      'ApiTrafficUpstream',
+      'ApiTrafficBodySource',
+      'ApiTrafficUpstreamBody',
+      'ApiTrafficCorrelatedBody',
+      'ApiTrafficUpstreamUnavailable',
     ] as const),
   );
 
@@ -94,6 +103,13 @@ export class ApiTrafficViewerProperties implements AfterViewInit, OnChanges, OnD
   protected readonly activeTab = signal<ApiTrafficDetailsTab>('request');
   protected readonly tabsOverflowing = signal(false);
   protected readonly overflowOpen = signal(false);
+
+  protected readonly diagnosticTabs = computed(() =>
+    projectApiTrafficDiagnosticTabs(this.entry(), this.multilingual().StorageCtxTab),
+  );
+  protected readonly diagnosticTab = computed(() =>
+    this.diagnosticTabs().find((tab) => tab.id === this.effectiveTab()),
+  );
 
   protected readonly availableTabs = computed<readonly ApiTrafficDetailsTabItem[]>(() => {
     const entry = this.entry();
@@ -117,15 +133,14 @@ export class ApiTrafficViewerProperties implements AfterViewInit, OnChanges, OnD
             },
           ]
         : []),
-      ...(entry.diagnostics?.storageContexts?.length
-        ? [
-            {
-              id: 'storageCtx' as const,
-              label: this.multilingual().StorageCtxTab,
-              detail: this.multilingual().StorageCtxDescription,
-            },
-          ]
-        : []),
+      ...this.diagnosticTabs().map((tab) => ({
+        id: tab.id,
+        label: tab.label,
+        detail:
+          tab.kind === 'storage'
+            ? this.multilingual().StorageCtxDescription
+            : this.multilingual().LogsDescription,
+      })),
       ...(entry.diagnostics?.logs?.length
         ? [
             {
@@ -164,7 +179,12 @@ export class ApiTrafficViewerProperties implements AfterViewInit, OnChanges, OnD
       { label: this.multilingual().Path, value: entry.path },
       { label: this.multilingual().Started, value: entry.startedAt },
       ...(entry.source === 'surface-upstream'
-        ? [{ label: 'Capture', value: 'UI server → API (upstream summary)' }]
+        ? [
+            {
+              label: this.multilingual().ApiTrafficCapture,
+              value: this.multilingual().ApiTrafficUpstream,
+            },
+          ]
         : []),
       ...(entry.transactionId
         ? [{ label: this.multilingual().Transaction, value: entry.transactionId }]
@@ -187,13 +207,29 @@ export class ApiTrafficViewerProperties implements AfterViewInit, OnChanges, OnD
       ...(this.entry().responseBody === undefined && this.correlatedResponse()
         ? [
             {
-              label: 'Body source',
-              value: 'Correlated UI resource response (not raw upstream API)',
+              label: this.multilingual().ApiTrafficBodySource,
+              value: this.multilingual().ApiTrafficCorrelatedBody,
             },
           ]
         : entry.source === 'surface-upstream'
-          ? [{ label: 'Body source', value: 'Upstream body not captured' }]
+          ? [
+              {
+                label: this.multilingual().ApiTrafficBodySource,
+                value:
+                  entry.responseBody === undefined
+                    ? this.multilingual().ApiTrafficUpstreamUnavailable
+                    : this.multilingual().ApiTrafficUpstreamBody,
+              },
+            ]
           : []),
+      ...(entry.diagnostics?.truncated
+        ? [
+            {
+              label: this.multilingual().ApiTrafficCapture,
+              value: this.multilingual().ApiTrafficDiagnosticsTruncated,
+            },
+          ]
+        : []),
       ...(entry.error ? [{ label: this.multilingual().Error, value: entry.error }] : []),
     ];
   });
@@ -216,7 +252,7 @@ export class ApiTrafficViewerProperties implements AfterViewInit, OnChanges, OnD
     if (entryChange && !entryChange.firstChange) {
       const previous = entryChange.previousValue as ApiTrafficEntry | undefined;
       const current = entryChange.currentValue as ApiTrafficEntry | undefined;
-      if (previous?.requestId !== current?.requestId) {
+      if (previous?.id !== current?.id) {
         this.activeTab.set('request');
         this.overflowOpen.set(false);
       }

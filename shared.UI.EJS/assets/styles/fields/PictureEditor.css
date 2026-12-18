@@ -35,8 +35,7 @@
   font-size: 26px;
   color: #8393a8;
 }
-.manatos-picture-history-actions button,
-.manatos-pictures-item button {
+.manatos-picture-history-actions button {
   border: 1px solid #cad6e5;
   background: #fff;
   border-radius: 4px;
@@ -112,28 +111,58 @@
   gap: 8px;
 }
 .manatos-pictures-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+  position: relative;
+  width: 6rem;
+  height: 6rem;
+  flex: 0 0 6rem;
+  overflow: hidden;
   border: 1px solid #cbd6e4;
-  background: #f7f9fc;
-  padding: 4px;
-  border-radius: 5px;
+  border-radius: 0.55rem;
+  background: #f8fafc;
+  cursor: grab;
+}
+.manatos-pictures-item:active {
+  cursor: grabbing;
 }
 .manatos-pictures-item img {
-  width: 78px;
-  height: 78px;
+  width: 100%;
+  height: 100%;
   object-fit: cover;
+}
+.manatos-pictures-item button {
+  position: absolute;
+  top: 0.25rem;
+  right: 0.25rem;
+  z-index: 1;
+  border: 0;
+  border-radius: 4px;
+  padding: 0.15rem 0.35rem;
+  background: #dc3545;
+  color: #fff;
+  line-height: 1.25;
+  cursor: pointer;
+}
+.manatos-pictures-item button:hover {
+  background: #b42330;
 }
 .manatos-pictures-add {
   position: relative;
-  min-width: 75px;
-  min-height: 80px;
+  width: 6rem;
+  height: 6rem;
   padding: 6px 12px;
   background: #fff;
   border: 1px dashed #9aafc9;
   border-radius: 5px;
   cursor: pointer;
+}
+.manatos-pictures-help {
+  display: block;
+  flex-basis: 100%;
+  width: 100%;
+  margin-top: 0.25rem;
+  color: #64748b;
+  font-size: 0.875em;
+  line-height: 1.45;
 }
 .ejs-picture-editor-backdrop {
   position: fixed;

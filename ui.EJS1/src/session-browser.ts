@@ -1,13 +1,16 @@
 import {
   UiBrowserAuthClient,
   UiBrowserAuthError,
-  runtimeUserWithoutPlatform,
-  type ApplicationState,
+  loadUiPlatformAuthorization,
+  verifyUiReSignIn,
+  recoverUiRetainedSession,
+  uiTransportSessionSuspension,
+  type UiBrowserSessionStatus,
+  type Ctx2ApplicationState,
 } from '@manatos/shared-ui';
-import type { RuntimeUserIdentity } from '@manatos/shared';
+import type { RuntimeUserIdentity, UiAuthenticationMethod } from '@manatos/shared/modern';
 
-export type Ejs1SessionStatus =
-  'anonymous' | 'restoring' | 'authenticated' | 'unverified' | 'signing-out';
+export type Ejs1SessionStatus = UiBrowserSessionStatus;
 
 export interface Ejs1SessionNotice {
   readonly severity: 'warning' | 'danger';
@@ -61,21 +64,34 @@ export class Ejs1BrowserSession {
   private signingOut: Promise<void> | null = null;
   private retryTimer: ReturnType<typeof setInterval> | null = null;
   private outage = false;
+  private outageReSignInRequired = false;
   private pendingLogout = false;
+  private pendingFreshSignIn = false;
   private sessionStatus: Ejs1SessionStatus = 'restoring';
   private authNotice: Ejs1SessionNotice | null = null;
   /** Incremented only when a host session has been confirmed authenticated. */
   private acceptedSessionRevision = 0;
 
   constructor(
-    private readonly state: ApplicationState,
+    private readonly state: Ctx2ApplicationState,
     private readonly changed: (
       user: RuntimeUserIdentity | null,
       pending: boolean,
       notice: Ejs1SessionNotice | null,
+      retireDiagnostics?: boolean,
     ) => void,
     private readonly auth: Ejs1TrackedBrowserAuthClient = new Ejs1TrackedBrowserAuthClient(),
-  ) {}
+    private readonly connectivityVerified: () => boolean = () => true,
+  ) {
+    state.configureAccountRefresh(
+      () => this.auth.session(),
+      () => this.interrupt(),
+      () => {
+        this.acceptedSessionRevision++;
+        this.refreshPresentation();
+      },
+    );
+  }
 
   get logoutPending(): boolean {
     return this.pendingLogout;
@@ -83,6 +99,11 @@ export class Ejs1BrowserSession {
 
   get authenticated(): boolean {
     return this.sessionStatus === 'authenticated' && this.user !== null;
+  }
+
+  /** A navigation verification belongs to one authentication lifecycle. */
+  get verificationGeneration(): number {
+    return this.generation;
   }
 
   /** Header photos must refresh after session restoration even for the same user. */
@@ -94,6 +115,75 @@ export class Ejs1BrowserSession {
     return this.sessionStatus;
   }
 
+  get preservesWorkspace(): boolean {
+    return (
+      this.user !== null &&
+      (this.sessionStatus === 'restoring' ||
+        this.sessionStatus === 'interrupted' ||
+        this.sessionStatus === 'unverified')
+    );
+  }
+
+  get reSignInIdentity(): {
+    user: RuntimeUserIdentity;
+    method: UiAuthenticationMethod | null;
+  } | null {
+    return this.sessionStatus === 'interrupted' && this.user
+      ? { user: this.user, method: this.state.authenticationMethod }
+      : null;
+  }
+
+  /** Confirmed expiry suspends only the existing owner's access, not its CTX2 tree. */
+  interrupt(): void {
+    if (this.sessionStatus === 'interrupted' || !this.user || this.outage || this.pendingLogout)
+      return;
+    ++this.generation;
+    this.sessionStatus = 'interrupted';
+    this.authNotice = null;
+    this.stopRecovery();
+    this.refreshPresentation(true);
+  }
+
+  /** Commit the original workspace only after trusted same-user/session/grant verification. */
+  async verifyReSignIn(
+    checkedSession?: Awaited<ReturnType<UiBrowserAuthClient['session']>>,
+    isCurrent: () => boolean = () => true,
+    expectedStatus: 'interrupted' | 'unverified' | 'restoring' = 'interrupted',
+  ): Promise<void> {
+    const owner = this.user;
+    if (!owner || this.sessionStatus !== expectedStatus || !this.connectivityVerified())
+      throw new Error('No interrupted workspace ready for verification.');
+    if (expectedStatus === 'interrupted') ++this.generation;
+    await verifyUiReSignIn({
+      expectedStatus,
+      auth: this.auth,
+      state: this.state,
+      owner,
+      method: this.state.authenticationMethod,
+      lifecycle: () => ({
+        generation: this.generation,
+        status: this.sessionStatus,
+        logoutPending: this.pendingLogout,
+        connectivityVerified:
+          (expectedStatus === 'unverified' || !this.outage) && this.connectivityVerified(),
+      }),
+      isCurrent,
+      commit: (authorization) => {
+        this.state.applyPlatformAuthorization(authorization);
+        const { user } = authorization.session;
+        this.user = { id: user.id, name: user.name, role: user.role };
+        this.outage = false;
+        this.outageReSignInRequired = false;
+        this.sessionStatus = 'authenticated';
+        ++this.acceptedSessionRevision;
+        this.authNotice = null;
+        this.stopRecovery();
+        this.refreshPresentation();
+      },
+      checkedSession,
+    });
+  }
+
   get notice(): Ejs1SessionNotice | null {
     return this.authNotice;
   }
@@ -102,8 +192,20 @@ export class Ejs1BrowserSession {
     return this.authenticated ? this.user : null;
   }
 
-  refreshPresentation(): void {
-    this.changed(this.identity, this.sessionStatus === 'restoring', this.authNotice);
+  refreshPresentation(retireDiagnostics = false): void {
+    this.state.setUserSession(
+      this.sessionStatus === 'authenticated'
+        ? 'active'
+        : this.sessionStatus === 'interrupted'
+          ? 'expired'
+          : 'unverified',
+    );
+    this.changed(
+      this.identity,
+      this.sessionStatus === 'restoring',
+      this.authNotice,
+      retireDiagnostics,
+    );
   }
 
   dismissNotice(): void {
@@ -118,33 +220,76 @@ export class Ejs1BrowserSession {
     this.refreshPresentation();
   }
 
-  /** Transient API failure also revokes verified platform grants until revalidation. */
-  blockForTransportFailure(): void {
-    if (this.outage || this.sessionStatus !== 'authenticated') return;
+  /** Uncertain connectivity or session verification suspends the same retained owner. */
+  blockForTransportFailure(error?: unknown): void {
+    const suspension = uiTransportSessionSuspension(
+      this.sessionStatus,
+      this.outage,
+      this.pendingLogout,
+    );
+    if (!suspension) return;
     ++this.generation;
-    this.clear('unverified', {
-      severity: 'warning',
-      message: 'The API authentication service is unavailable. Reconnecting…',
-      retry: true,
-    });
+    if (suspension === 'invalidate') return;
+    this.sessionStatus = 'unverified';
+    this.authNotice =
+      error === undefined
+        ? {
+            severity: 'warning',
+            message: 'Session verification is temporarily unavailable. Reconnecting…',
+            retry: true,
+          }
+        : this.failureNotice(error);
+    // Preserve the suspended owner; uncertain verification is not Logout.
+    this.refreshPresentation();
     this.startRecovery();
   }
 
-  /** A latched API outage must not restore an old identity on a successful heartbeat. */
+  /** Suspend the live owner; a prolonged transport failure is not Sign Out. */
   blockForOutage(): void {
+    this.outageReSignInRequired ||= this.sessionStatus === 'interrupted';
     this.outage = true;
     ++this.generation;
     this.stopRecovery();
-    this.user = null;
-    this.state.setRuntimeUser(null);
     this.sessionStatus = 'unverified';
     this.authNotice = null;
     this.refreshPresentation();
   }
 
-  /** Called only after an explicit API Retry AND a confirmed host logout. */
+  /** Recover a fresh same-owner session, or retain it for explicit ReSignIn. */
+  async resumeWorkspaceAfterOutage(): Promise<boolean> {
+    if (!this.user || this.pendingLogout) return false;
+    if (!this.outage && this.sessionStatus !== 'interrupted')
+      throw new Error('No suspended outage workspace.');
+    const generation = this.generation;
+    await this.auth.settlePendingSignIn();
+    if (this.restoring) await this.restoring;
+    if (generation !== this.generation || !this.connectivityVerified())
+      throw new Error('Outage recovery was superseded.');
+    if (!this.user || this.pendingLogout) return false;
+    const isCurrent = () =>
+      generation === this.generation &&
+      (this.outage || this.sessionStatus === 'interrupted') &&
+      !this.pendingLogout &&
+      this.connectivityVerified();
+    await recoverUiRetainedSession(
+      () => this.verifyReSignIn(undefined, isCurrent, 'unverified'),
+      isCurrent,
+      () => {
+        this.outageReSignInRequired = true;
+        this.outage = false;
+        this.sessionStatus = 'interrupted';
+        this.authNotice = null;
+        this.refreshPresentation(true);
+      },
+      this.outageReSignInRequired,
+    );
+    return true;
+  }
+
+  /** Called only after verified connectivity AND a confirmed host logout. */
   unblockAfterRecovery(): void {
     this.outage = false;
+    this.outageReSignInRequired = false;
     this.pendingLogout = false;
     this.user = null;
     this.sessionStatus = 'anonymous';
@@ -154,13 +299,31 @@ export class Ejs1BrowserSession {
   }
 
   async revokeAfterOutage(): Promise<void> {
+    const generation = this.generation;
     await this.auth.settlePendingSignIn();
+    const signingOut = this.signingOut;
+    if (signingOut) await signingOut;
+    if (!this.outage || this.user || generation !== this.generation || !this.connectivityVerified())
+      throw new Error('Outage recovery was superseded.');
+    if (signingOut && !this.pendingLogout && this.sessionStatus === 'anonymous') return;
     await this.auth.signOut();
+    if (generation !== this.generation || !this.connectivityVerified())
+      throw new Error('Outage recovery was superseded.');
   }
 
-  restore(): Promise<void> {
+  /** Consume a callback redirect only after the new session is verified. */
+  consumeFreshSignIn(): boolean {
+    if (!this.authenticated || !this.pendingFreshSignIn) return false;
+    this.pendingFreshSignIn = false;
+    return true;
+  }
+
+  restore(freshSignIn = false): Promise<void> {
+    if (freshSignIn && !this.user && !this.pendingLogout) this.pendingFreshSignIn = true;
     if (this.outage) return Promise.resolve();
     if (this.pendingLogout) return this.signOut();
+    if (!this.connectivityVerified() || this.sessionStatus === 'interrupted')
+      return Promise.resolve();
     if (this.restoring) return this.restoring;
     if (this.auth.signInInFlight) return Promise.resolve();
     const generation = ++this.generation;
@@ -173,12 +336,42 @@ export class Ejs1BrowserSession {
       try {
         const session = await this.auth.session();
         if (generation !== this.generation || this.outage) return;
-        if (session.status === 'authenticated') await this.accept(session.user, generation);
+        if (session.status === 'authenticated') {
+          if (this.user) {
+            const isCurrent = () =>
+              generation === this.generation &&
+              !this.outage &&
+              !this.pendingLogout &&
+              this.connectivityVerified();
+            await recoverUiRetainedSession(
+              () => this.verifyReSignIn(session, isCurrent, 'restoring'),
+              isCurrent,
+              () => this.interrupt(),
+            );
+          } else {
+            await this.accept(
+              session.user,
+              generation,
+              session.authMethod,
+              session,
+              !this.pendingFreshSignIn,
+            );
+          }
+        } else if (this.user) this.interrupt();
         else this.clear('anonymous');
       } catch (error) {
         if (generation !== this.generation || this.outage) return;
-        this.clear('unverified', this.failureNotice(error));
-        this.startRecovery();
+        if (this.user) {
+          // An uncertain session check is not Sign Out or confirmed expiry.
+          // Retain the physical owner, keep access blocked, and check again.
+          if (this.sessionStatus !== 'interrupted') this.sessionStatus = 'unverified';
+          this.authNotice = this.failureNotice(error);
+          this.refreshPresentation();
+          if (this.sessionStatus === 'unverified') this.startRecovery();
+        } else {
+          this.clear('unverified', this.failureNotice(error));
+          this.startRecovery();
+        }
       }
     })();
     this.restoring = operation;
@@ -188,26 +381,23 @@ export class Ejs1BrowserSession {
     return operation;
   }
 
-  async signedIn(user: RuntimeUserIdentity): Promise<void> {
-    if (this.outage || this.pendingLogout) {
+  async signedIn(
+    user: RuntimeUserIdentity,
+    method: UiAuthenticationMethod | null = 'password',
+  ): Promise<void> {
+    if (this.outage || this.pendingLogout || this.sessionStatus === 'interrupted') {
       throw new Error('Sign In is unavailable until the session is verified.');
     }
+    this.pendingFreshSignIn = false;
     const generation = ++this.generation;
-    await this.accept(user, generation);
-  }
-
-  async platformChanged(): Promise<void> {
-    if (!this.authenticated || !this.user || this.outage) return;
-    const generation = ++this.generation;
-    // Revoke capabilities from the previous platform synchronously.
-    this.state.setRuntimeUser(runtimeUserWithoutPlatform(this.user, this.state.currentPlatformId));
-    await this.refreshAuthorization(this.user, generation);
+    await this.accept(user, generation, method);
   }
 
   signOut(): Promise<void> {
     if (this.signingOut) return this.signingOut;
     ++this.generation;
     this.pendingLogout = true;
+    this.pendingFreshSignIn = false;
     this.clear('signing-out', {
       severity: 'warning',
       message: 'Signing out…',
@@ -223,7 +413,7 @@ export class Ejs1BrowserSession {
       } catch {
         // The response may have been interrupted after the host revoked the cookie.
         try {
-          const session = await this.auth.session();
+          const session = await this.auth.verifySession();
           if (session.status === 'anonymous') {
             this.pendingLogout = false;
             this.clear('anonymous');
@@ -259,52 +449,44 @@ export class Ejs1BrowserSession {
     this.stopRecovery();
   }
 
-  private async accept(user: RuntimeUserIdentity, generation: number): Promise<void> {
-    if (generation !== this.generation || this.outage || this.pendingLogout) return;
-    this.user = user;
+  private async accept(
+    user: RuntimeUserIdentity,
+    generation: number,
+    method: UiAuthenticationMethod | null,
+    checkedSession?: Awaited<ReturnType<UiBrowserAuthClient['session']>>,
+    preservePlatform = checkedSession !== undefined,
+  ): Promise<void> {
+    const platformId = this.state.currentPlatformId;
+    const authorizationGeneration = this.state.nativeRoot.authorizationGeneration;
+    const authorization = await loadUiPlatformAuthorization(
+      this.auth,
+      user,
+      method,
+      preservePlatform ? platformId : undefined,
+      checkedSession,
+    );
+    if (
+      generation !== this.generation ||
+      this.outage ||
+      this.pendingLogout ||
+      this.state.currentPlatformId !== platformId ||
+      this.state.nativeRoot.authorizationGeneration !== authorizationGeneration
+    )
+      throw new Error('The authentication session has changed.');
+    if (!this.connectivityVerified()) {
+      this.sessionStatus = 'unverified';
+      this.refreshPresentation();
+      this.startRecovery();
+      throw new Error('Connectivity must be verified before accepting the session.');
+    }
+    this.state.applyPlatformAuthorization(authorization);
+    const identity = authorization.session.user;
+    this.user = { id: identity.id, name: identity.name, role: identity.role };
     this.sessionStatus = 'authenticated';
     ++this.acceptedSessionRevision;
     this.authNotice = null;
     this.stopRecovery();
-    this.state.setRuntimeUser(runtimeUserWithoutPlatform(user, this.state.currentPlatformId));
     this.refreshPresentation();
-    await this.refreshAuthorization(user, generation);
-  }
-
-  private async refreshAuthorization(user: RuntimeUserIdentity, generation: number): Promise<void> {
-    const platformId = this.state.currentPlatformId;
-    if (!platformId) return;
-    try {
-      const projection = await this.auth.authorization(platformId);
-      if (
-        generation !== this.generation ||
-        this.outage ||
-        this.state.currentPlatformId !== platformId
-      )
-        return;
-      if (projection.user.id !== user.id) throw new Error('Session identity mismatch.');
-      this.state.applyAuthorizationContext(projection);
-      this.authNotice = null;
-      this.stopRecovery();
-      this.refreshPresentation();
-    } catch (error) {
-      if (generation !== this.generation || this.outage) return;
-      if (error instanceof UiBrowserAuthError && error.status === 401) {
-        this.clear('anonymous', {
-          severity: 'warning',
-          message: 'Your session has expired. Please sign in again.',
-          retry: false,
-        });
-      } else {
-        this.authNotice = {
-          severity: 'warning',
-          message: 'Platform permissions are temporarily unavailable.',
-          retry: true,
-        };
-        this.refreshPresentation();
-        this.startRecovery();
-      }
-    }
   }
 
   private failureNotice(error: unknown): Ejs1SessionNotice {
@@ -340,7 +522,10 @@ export class Ejs1BrowserSession {
     this.sessionStatus = status;
     this.authNotice = notice;
     this.state.setRuntimeUser(null);
-    if (status === 'anonymous') this.stopRecovery();
+    if (status === 'anonymous') {
+      this.pendingFreshSignIn = false;
+      this.stopRecovery();
+    }
     this.refreshPresentation();
   }
 

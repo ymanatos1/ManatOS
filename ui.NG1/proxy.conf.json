@@ -1,4 +1,9 @@
 {
+  "/debug/ui-runtime/diagnostic": {
+    "target": "http://localhost:3004",
+    "secure": false,
+    "changeOrigin": false
+  },
   "/_manatos/pages": {
     "target": "http://localhost:3004",
     "secure": false,
@@ -15,6 +20,11 @@
     "changeOrigin": false
   },
   "/auth/oauth": {
+    "target": "http://localhost:3004",
+    "secure": false,
+    "changeOrigin": false
+  },
+  "/_manatos/rich-text": {
     "target": "http://localhost:3004",
     "secure": false,
     "changeOrigin": false

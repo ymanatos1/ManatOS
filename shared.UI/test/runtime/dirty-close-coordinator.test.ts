@@ -15,6 +15,7 @@ describe('UIS dirty-close transaction', () => {
     let reports = 0;
     let closed = 0;
     let decisionOpen = false;
+    let lastParams: Record<string, unknown> = {};
     const surfaces = {
       open(
         name: string,
@@ -34,6 +35,7 @@ describe('UIS dirty-close transaction', () => {
           };
         }
         expect(name).toBe('semantic.unsavedChanges');
+        lastParams = invocation.params ?? {};
         expect(invocation.events?.discard).toBe('dirty-close-discard');
         expect(invocation.events?.review).toBe('dirty-close-review');
         opened++;
@@ -42,6 +44,7 @@ describe('UIS dirty-close transaction', () => {
           isOpen() {
             return decisionOpen;
           },
+          setBusy() {},
           close() {
             closed++;
             decisionOpen = false;
@@ -62,6 +65,9 @@ describe('UIS dirty-close transaction', () => {
       emit: (event: string) => {
         if (event === 'disposing') decisionOpen = false;
         listener.callback?.(event, 'ctx.ui.level.level', {} as UiPopupLevel);
+      },
+      get params() {
+        return lastParams;
       },
       get opened() {
         return opened;
@@ -167,7 +173,7 @@ describe('UIS dirty-close transaction', () => {
     expect(h.closed).toBe(0);
   });
 
-  it('Save is visible but disabled and standard popup tools are enabled', () => {
+  it('Save is driven by the fixed opening-time allowSaving argument', () => {
     const tab = UNSAVED_CHANGES_POPUP.view;
     expect(tab?.actions.map((action) => action.id)).toEqual([
       'review',
@@ -178,9 +184,51 @@ describe('UIS dirty-close transaction', () => {
     // EJS0's short warning belongs directly in the decision body, not an
     // Auth methods grid or an extra section/card within the modal.
     expect(tab?.content.map((item) => item.kind)).toEqual(['note']);
-    expect(tab?.actions.find((action) => action.id === 'save')?.enabledWhen).toBe('false');
+    expect(tab?.actions.find((action) => action.id === 'save')?.enabledWhen).toBe(
+      '#control.invocation.params.allowSaving',
+    );
     expect(UNSAVED_CHANGES_POPUP.showLanguageSelection).toBe(true);
     expect(UNSAVED_CHANGES_POPUP.allowDebugger).toBe(true);
     expect(UNSAVED_CHANGES_POPUP.allowFontScale).toBe(true);
+  });
+
+  it('snapshots Save eligibility and never enables Save without persistence', () => {
+    const h = setup();
+    h.coordinator.requestExit(
+      () => true,
+      () => {},
+      h.surfaces,
+      { allowSaving: true },
+    );
+    expect(h.params['allowSaving']).toBe(false);
+    h.emit('dirty-close-save');
+    expect(h.closed).toBe(0);
+  });
+
+  it('honors Save eligibility at opening and checks runtime authority again on activation', async () => {
+    const h = setup();
+    const events: string[] = [];
+    let eligible = false;
+    h.coordinator.requestExit(
+      () => true,
+      () => events.push('exit'),
+      h.surfaces,
+      {
+        allowSaving: true,
+        canSave: () => eligible,
+        save: async () => {
+          events.push('persist');
+          return true;
+        },
+      },
+    );
+    expect(h.params['allowSaving']).toBe(true);
+    h.emit('dirty-close-save');
+    expect(events).toEqual([]);
+    eligible = true;
+    h.emit('dirty-close-save');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(events).toEqual(['persist', 'exit']);
+    expect(h.closed).toBe(1);
   });
 });

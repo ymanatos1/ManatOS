@@ -257,7 +257,9 @@ class Parser {
     if (
       identifier.startsWith('#') &&
       identifier !== '#' &&
-      !['#level', '#control', '#data', '#layout', '#state', '#flowstep'].includes(identifier)
+      !['#level', '#control', '#data', '#layout', '#state', '#flow', '#flowstep', '#api'].includes(
+        identifier,
+      )
     ) {
       throw new ExpressionParseError(
         `Unknown CTX relative selector ${identifier}`,

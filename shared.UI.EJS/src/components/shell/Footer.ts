@@ -1,3 +1,4 @@
+import { resolveMetadataText } from '@manatos/shared/modern';
 import { escapeHtml } from '../../rendering/html.js';
 
 export interface FooterOptions {
@@ -20,7 +21,7 @@ export function renderFooter(options: FooterOptions): string {
         ${
           options.interactive === false
             ? ''
-            : `<a href="/company">${options.language === 'EL' ? 'Εταιρεία' : 'Company'}</a><a href="/privacy">${options.language === 'EL' ? 'Απόρρητο' : 'Privacy'}</a><a href="/terms">${options.language === 'EL' ? 'Όροι χρήσης' : 'Terms'}</a><a href="#">${options.language === 'EL' ? 'Επικοινωνία' : 'Contact'}</a>`
+            : `<a href="/company">${resolveMetadataText('@UIS.ShellCompany', options.language ?? 'EN')}</a><a href="/privacy">${resolveMetadataText('@UIS.ShellPrivacy', options.language ?? 'EN')}</a><a href="/terms">${resolveMetadataText('@UIS.ShellTerms', options.language ?? 'EN')}</a><a href="#">${resolveMetadataText('@UIS.ShellContact', options.language ?? 'EN')}</a>`
         }
         <span class="footer-version">${escapeHtml(options.versionLabel)}</span>
       </div>

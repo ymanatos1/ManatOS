@@ -18,6 +18,7 @@ export class CtxDiagnostics implements OnInit, OnDestroy {
 
   private readonly revision = signal(0);
   private unsubscribeRuntime: (() => void) | null = null;
+  private notificationQueued = false;
 
   protected readonly entries = computed(() => {
     this.revision();
@@ -31,7 +32,14 @@ export class CtxDiagnostics implements OnInit, OnDestroy {
 
   ngOnInit(): void {
     this.unsubscribeRuntime = this.runtime().subscribe(() => {
-      this.revision.update((value) => value + 1);
+      // Navigation evaluation can report an expression diagnostic while Angular
+      // is reading a computed value. Never write another signal in that context.
+      if (this.notificationQueued) return;
+      this.notificationQueued = true;
+      queueMicrotask(() => {
+        this.notificationQueued = false;
+        if (this.unsubscribeRuntime !== null) this.revision.update((value) => value + 1);
+      });
     });
   }
 

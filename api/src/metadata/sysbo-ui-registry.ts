@@ -1,37 +1,23 @@
 import {
-  sysBOUsersUIMetadata,
-  sysBOPrincipalsUIMetadata,
-  sysBOApplicationsUIMetadata,
-  sysBOGuardsUIMetadata,
-  sysBOProjectsUIMetadata,
-  sysBOPostsUIMetadata,
-  sysBOLicensesUIMetadata,
-  sysBOExtAuthProvidersUIMetadata,
+  allManatOSEntityDeclarations,
   type SysBOMetadata,
   type SysBOUIMetadata,
-} from '@manatos/shared';
+} from '@manatos/shared/modern';
 
-/** Authoritative framework-neutral UI metadata registry for generic SysBO pages. */
-export const allSysBOUIMetadata: Readonly<Record<string, SysBOUIMetadata>> = {
-  [sysBOUsersUIMetadata.key]: sysBOUsersUIMetadata,
-  [sysBOPrincipalsUIMetadata.key]: sysBOPrincipalsUIMetadata,
-  [sysBOApplicationsUIMetadata.key]: sysBOApplicationsUIMetadata,
-  [sysBOGuardsUIMetadata.key]: sysBOGuardsUIMetadata,
-  [sysBOProjectsUIMetadata.key]: sysBOProjectsUIMetadata,
-  [sysBOPostsUIMetadata.key]: sysBOPostsUIMetadata,
-  [sysBOLicensesUIMetadata.key]: sysBOLicensesUIMetadata,
-  [sysBOExtAuthProvidersUIMetadata.key]: sysBOExtAuthProvidersUIMetadata,
-};
+/** Legacy/bootstrap API presentation lookup, derived from canonical public entity declarations. */
+export const allSysBOUIMetadata: Readonly<Record<string, SysBOUIMetadata>> = Object.freeze(
+  Object.fromEntries(
+    Object.values(allManatOSEntityDeclarations)
+      .filter((entry) => entry.metadata.exposure !== 'internal' && entry.uiMetadata)
+      .map((entry) => [entry.key, entry.uiMetadata!]),
+  ),
+);
 
 export function getSysBOUIMetadata(key: string): SysBOUIMetadata | undefined {
   return allSysBOUIMetadata[key];
 }
 
-/**
- * Return the framework-neutral UI contract exposed by API surfaces.
- * Canonical calculations remain part of canonical fieldDefinition metadata;
- * UI-only calculated context values, when present, remain UI metadata only.
- */
+/** Compatibility for bootstrap-time reader validation; HTTP requests use their effective CTX2 runtime. */
 export function getEffectiveSysBOUIMetadata<T>(
   metadata: SysBOMetadata<T>,
 ): SysBOUIMetadata | undefined {

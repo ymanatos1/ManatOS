@@ -1,9 +1,9 @@
+import type { PopupPresentationRuntime } from '../../surfaces/PopupPresentationContracts.js';
 import { createNativeElement } from '../../native-template.js';
 import { escapeHtml } from '../../../rendering/html.js';
 import {
   multilingual,
   type UiPopupContentDefinition,
-  type UiPopupRuntime,
   type UiPopupSectionDefinition,
   type UiPopupTabDefinition,
   type UiPopupText,
@@ -21,7 +21,7 @@ export class SectionContent {
     private readonly appendChild: (
       child: UiPopupContentDefinition,
       parent: HTMLElement,
-      popup: UiPopupRuntime,
+      popup: PopupPresentationRuntime,
       inputs: Map<string, HTMLInputElement>,
       render: () => void,
       reconcile: () => void,
@@ -36,7 +36,7 @@ export class SectionContent {
   append(
     item: UiPopupSectionDefinition,
     parent: HTMLElement,
-    popup: UiPopupRuntime,
+    popup: PopupPresentationRuntime,
     inputs: Map<string, HTMLInputElement>,
     render: () => void,
     reconcile: () => void,
@@ -72,7 +72,7 @@ export class SectionContent {
     parent.append(section);
   }
 
-  refresh(element: HTMLElement, runtime: UiPopupRuntime): void {
+  refresh(element: HTMLElement, runtime: PopupPresentationRuntime): void {
     for (const node of element.querySelectorAll<HTMLElement>(
       '[data-ejs-section-heading], [data-ejs-section-description]',
     )) {

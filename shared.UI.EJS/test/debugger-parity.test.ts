@@ -1,49 +1,26 @@
 // @vitest-environment happy-dom
 
+import type { ExpressionDiagnostic } from '@manatos/shared/modern';
 import {
-  ContextTreeRuntime,
-  type ExpressionDiagnostic,
-  type ManatOSRuntimeRootContext,
-} from '@manatos/shared';
-import {
-  ApplicationState,
   apiTrafficHistory,
+  Ctx2ApplicationState,
   createMemoryUiStateRuntime,
 } from '@manatos/shared-ui';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { DebuggerHost, mountCtxDiagnostics, mountDebugger } from '../src/index.js';
 
-function createContext(
-  source: ManatOSRuntimeRootContext,
-): ContextTreeRuntime<ManatOSRuntimeRootContext> {
-  const company = Object.seal({
-    ...source.company,
+const liveStates = new Set<Ctx2ApplicationState>();
+
+function createState(): Ctx2ApplicationState {
+  const state = new Ctx2ApplicationState('EJS', '1', createMemoryUiStateRuntime());
+  // Add only synthetic probe nodes; preserve the physical native application owner.
+  state.context.getNode('ctx.company')!.populate({
     nested: { alpha: 'Parity-Ada', beta: 'parity-match-one', gamma: 'parity-match-two' },
     'odd-key': { 'space key': 42 },
   });
-  const system = { ...source.system, marker: 'system' };
-  const enums = {
-    ...source.runtime.enums,
-    DebugAliasRole: {
-      key: 'DebugAliasRole',
-      name: 'DebugAliasRole',
-      subsystem: 'test',
-      label: 'Debug alias role',
-      values: { Probe: { key: 'Probe' } },
-    },
-  };
-  return new ContextTreeRuntime<ManatOSRuntimeRootContext>({
-    ...source,
-    company,
-    system,
-    runtime: { ...source.runtime, enums },
-  } as unknown as ManatOSRuntimeRootContext);
-}
-
-function createState(): ApplicationState {
-  const state = new ApplicationState('EJS', '1', createMemoryUiStateRuntime());
-  Object.defineProperty(state, 'context', { value: createContext(state.context.root()) });
+  state.context.getNode('ctx.system')!.addChild('marker', 'system');
+  liveStates.add(state);
   return state;
 }
 
@@ -204,6 +181,8 @@ function createPopupWindowMock(): PopupWindowMock {
 }
 
 afterEach(() => {
+  for (const state of liveStates) state.destroy();
+  liveStates.clear();
   apiTrafficHistory.clear();
   document.body.replaceChildren();
 });
@@ -219,6 +198,8 @@ describe('@manatos/shared-ui-ejs EJS0 debugger behavior parity', () => {
     const paths = [...host.querySelectorAll<HTMLElement>('.ctx-debug-row')].map(
       (row) => row.dataset.ctxPath,
     );
+    // The debugger's established presentation order is company before system,
+    // independently of CTX2's physical insertion order.
     expect(paths.indexOf('ctx.company')).toBeGreaterThan(-1);
     expect(paths.indexOf('ctx.system')).toBeGreaterThan(paths.indexOf('ctx.company'));
 
@@ -249,11 +230,13 @@ describe('@manatos/shared-ui-ejs EJS0 debugger behavior parity', () => {
 
     click(host, '[data-ctx-path="ctx.runtime"] [data-ctx-toggle]');
     click(host, '[data-ctx-path="ctx.runtime.enums"] [data-ctx-toggle]');
-    expect(host.querySelector('[data-ctx-path="ctx.runtime.enums.DebugAliasRole"]')).not.toBeNull();
+    const realEnum = state.context.getNode('ctx.runtime.enums')!.getChildren()[0];
+    expect(realEnum).toBeDefined();
+    const enumPath = realEnum!.getPath();
+    expect(host.querySelector(`[data-ctx-path="${enumPath}"]`)).not.toBeNull();
 
     expect(host.querySelector('[data-ctx-path="ctx.enums"]')).toBeNull();
-    expect(state.context.get('$enums.DebugAliasRole')).toBeDefined();
-    expect(host.querySelector('[data-ctx-path="ctx.runtime.enums.DebugAliasRole"]')).not.toBeNull();
+    expect(state.context.getNode(`$enums.${String(realEnum!.getName())}`)).toBe(realEnum);
 
     debuggerHost.destroy();
   });
@@ -376,7 +359,7 @@ describe('@manatos/shared-ui-ejs EJS0 debugger behavior parity', () => {
     const companyPanel = host.querySelector<HTMLElement>(`#${companyPanelId}`)!;
     const nested = companyPanel.querySelector<HTMLElement>('[data-ctx-path="ctx.company.nested"]')!;
     (nested.querySelector('[data-ctx-toggle]') as HTMLButtonElement).click();
-    state.context.set('ctx.company.nested.alpha', 'Changed');
+    state.context.getNode('ctx.company.nested.alpha')!.setValue('Changed');
     expect(companyPanel.textContent).toContain('Changed');
 
     click(host, '[data-debugger-close-target="ctx:ctx.company"]');
@@ -552,6 +535,40 @@ describe('@manatos/shared-ui-ejs EJS0 debugger behavior parity', () => {
     expect(host.textContent).toContain('/api/v1/pause-3');
 
     debuggerHost.destroy();
+  });
+
+  it('Q2 releases paused traffic details when the original diagnostic scope is retired', () => {
+    const state = createState();
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const debuggerHost = mountDebugger(host, { state });
+    try {
+      beginTraffic({
+        requestId: 'owner-scope',
+        method: 'GET',
+        path: '/api/v1/owner-scope',
+        status: 200,
+        ok: true,
+      });
+      debuggerHost.show();
+      click(host, '[data-debugger-tab="apiTraffic"]');
+      click(host, '.api-traffic-row');
+      click(host, '[data-api-traffic-action="pause"]');
+      expect(host.querySelector('.api-traffic-caption')).not.toBeNull();
+      apiTrafficHistory.clear();
+      expect(host.querySelector('.api-traffic-caption')).toBeNull();
+      expect(host.querySelectorAll('.api-traffic-row')).toHaveLength(0);
+      beginTraffic({
+        requestId: 'new-owner-scope',
+        method: 'GET',
+        path: '/api/v1/new-owner-scope',
+        status: 200,
+        ok: true,
+      });
+      expect(host.querySelectorAll('.api-traffic-row')).toHaveLength(1);
+    } finally {
+      debuggerHost.destroy();
+    }
   });
 
   it('keeps one outer Debugging Tools resize boundary and all debugger tools inside one dock body', () => {

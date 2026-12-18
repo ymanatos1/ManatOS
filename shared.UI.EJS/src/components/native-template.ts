@@ -14,10 +14,19 @@ export function renderNativeComponent(
     `template[data-uis-component-template="${name}"]`,
   );
   if (!template) throw new Error(`Missing EJS UIS component template: ${name}`);
+  // HTML parses standalone template tokens in attribute-name position as lowercase.
+  // Match the declared slot case-insensitively without changing its escaped value.
+  const slots = new Map<string, string>();
+  for (const key of Object.keys(data)) {
+    const canonical = key.toLowerCase();
+    if (slots.has(canonical)) throw new Error(`Ambiguous ${name} data slot: ${key}`);
+    slots.set(canonical, key);
+  }
   return template.innerHTML
-    .replace(/__UIS_([A-Za-z][A-Za-z0-9]*)__/g, (_match, slot: string) => {
-      if (!Object.hasOwn(data, slot)) throw new Error(`Missing ${name} data: ${slot}`);
-      return escapeHtml(data[slot]);
+    .replace(/__uis_([a-z][a-z0-9]*)__/gi, (_match, slot: string) => {
+      const key = slots.get(slot.toLowerCase());
+      if (!key) throw new Error(`Missing ${name} data: ${slot}`);
+      return escapeHtml(data[key]);
     })
     .replace(/<!--\s*UIS:([A-Za-z][A-Za-z0-9]*)\s*-->/g, (_match, slot: string) => {
       if (!Object.hasOwn(children, slot)) throw new Error(`Missing ${name} child: ${slot}`);

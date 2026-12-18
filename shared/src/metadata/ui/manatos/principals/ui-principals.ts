@@ -1,6 +1,10 @@
 import type { SysBOUIMetadata } from '../../types.js';
+import { sysBOPrincipalEmailAddressesMetadata } from '../../../bo/manatos/principals/bo-principal-email-addresses.js';
+import { sysBOPrincipalTelephoneNumbersMetadata } from '../../../bo/manatos/principals/bo-principal-telephone-numbers.js';
+import { sysBOPrincipalAddressesMetadata } from '../../../bo/manatos/principals/bo-principal-addresses.js';
 import {
   relatedLicensesCollection,
+  relatedCollectionSource,
   standardAddAction,
   standardEntryActions,
   standardQuickViewAction,
@@ -12,6 +16,10 @@ import { addressCountryOptions, telephoneCountryOptions } from '../contacts/comm
 
 export const sysBOPrincipalsUIMetadata: SysBOUIMetadata = {
   key: 'sys-principals',
+  superFilters: [
+    'principalType',
+    { field: 'companyRole', activeWhen: { field: 'principalType', value: 'Company' } },
+  ],
 
   // ---------------------------------------------------------------------------
   // COMMON ENTITY UI — shared by every SysPrincipals uiView unless overridden.
@@ -19,9 +27,8 @@ export const sysBOPrincipalsUIMetadata: SysBOUIMetadata = {
   // ---------------------------------------------------------------------------
   list: {
     common: {
-      // Root/Parent are shown first for hierarchy scanning; `name` remains the
-      // canonical primary/clickable field in the generic list renderer.
-      visibleFields: ['parentId', 'rootId', 'name', 'principalType', 'enabled'],
+      // The primary/clickable name precedes its hierarchy references.
+      visibleFields: ['name', 'parentId', 'rootId', 'principalType', 'enabled'],
       filterFields: ['name', 'principalType', 'parentId', 'rootId'],
       sortableFields: ['parentId', 'rootId', 'name', 'principalType', 'enabled'],
       addAction: standardAddAction(),
@@ -186,6 +193,7 @@ export const sysBOPrincipalsUIMetadata: SysBOUIMetadata = {
           { kind: 'field', field: 'firstName', span: 6 },
           { kind: 'field', field: 'lastName', span: 6 },
           { kind: 'field', field: 'name', span: 6 },
+          { kind: 'field', field: 'companyRole', span: 6, optional: true },
           { kind: 'field', field: 'userId', span: 6 },
           { kind: 'field', field: 'description', span: 12 },
           { kind: 'field', field: 'parentId', span: 6 },
@@ -411,7 +419,7 @@ export const sysBOPrincipalsUIMetadata: SysBOUIMetadata = {
           },
         },
       }),
-      tab('licenses', 'Licenses', 800, {
+      tab('licenses', '@EN.manatos.licensing.licenses.pluralLabel.Licenses', 800, {
         icon: 'key',
         layout: 'summary',
         visible: { expression: "mode !== 'create'" },
@@ -449,6 +457,9 @@ export const sysBOPrincipalsUIMetadata: SysBOUIMetadata = {
         visible: { expression: "principalType === 'Person'" },
         editable: { expression: "$user.permissions.userRole === 'Admin'" },
       },
+      companyRole: {
+        visible: { expression: "principalType === 'Company'" },
+      },
       parentId: {
         // Parentability is a separate declarative enum trait from containment: a
         // Company can contain children yet acts as a root here, while Person,
@@ -481,12 +492,7 @@ export const sysBOPrincipalsUIMetadata: SysBOUIMetadata = {
         relatedEntityKey: 'sys-email-addresses',
         relatedListView: 'compact',
         sourceKey: 'emailAddresses',
-        source: {
-          kind: 'entity-query',
-          filterField: 'principalId',
-          currentField: 'id',
-          pageSize: 100,
-        },
+        source: relatedCollectionSource(sysBOPrincipalEmailAddressesMetadata, 'principal'),
       },
       telephoneNumbers: {
         label:
@@ -496,12 +502,7 @@ export const sysBOPrincipalsUIMetadata: SysBOUIMetadata = {
         relatedEntityKey: 'sys-telephone-numbers',
         relatedListView: 'compact',
         sourceKey: 'telephoneNumbers',
-        source: {
-          kind: 'entity-query',
-          filterField: 'principalId',
-          currentField: 'id',
-          pageSize: 100,
-        },
+        source: relatedCollectionSource(sysBOPrincipalTelephoneNumbersMetadata, 'principal'),
       },
       addresses: {
         label: '@EN.manatos.contacts.addresses.pluralLabel.Addresses' /* Addresses */,
@@ -510,12 +511,7 @@ export const sysBOPrincipalsUIMetadata: SysBOUIMetadata = {
         relatedEntityKey: 'sys-addresses',
         relatedListView: 'compact',
         sourceKey: 'addresses',
-        source: {
-          kind: 'entity-query',
-          filterField: 'principalId',
-          currentField: 'id',
-          pageSize: 100,
-        },
+        source: relatedCollectionSource(sysBOPrincipalAddressesMetadata, 'principal'),
       },
     },
   },

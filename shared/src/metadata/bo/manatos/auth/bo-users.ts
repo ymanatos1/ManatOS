@@ -26,8 +26,7 @@ export const sysBOUsersMetadata: SysBOMetadata<SysBOUser> = {
       order: 90,
       readOnly: true,
       calculation: {
-        expression:
-          "firstName !== '' && lastName !== '' ? firstName + ' ' + lastName : firstName !== '' ? firstName : lastName",
+        expression: "Concatenate([firstName, lastName], ' ')",
       },
     },
     emailVerificationStatus: {
@@ -171,6 +170,16 @@ export const sysBOUsersMetadata: SysBOMetadata<SysBOUser> = {
 
       nullable: true,
       sensitive: true,
+      readOnly: true,
+    },
+
+    /** Public API-derived fact; no password or hash is exposed or persisted here. */
+    hasPassword: {
+      key: 'hasPassword',
+      label: '@EN.manatos.auth.users.label.LocalPassword' /* Local password configured */,
+      type: 'boolean',
+      order: 49,
+      generated: true,
       readOnly: true,
     },
 

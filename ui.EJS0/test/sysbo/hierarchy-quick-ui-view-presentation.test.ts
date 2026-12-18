@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 import {
+  allManatOSObjectMetadata,
   entryRepresentationRuntime,
   resolveEntryRepresentation,
   sysBOPrincipalsMetadata,
@@ -459,11 +460,16 @@ describe('hierarchy draft persistence and relation selection', () => {
     const metadata = await sharedSource('src/metadata/bo/registry.ts');
     expect(pageContext).toContain('allManatOSObjectMetadata');
     expect(pageContext).toContain('Object.values(allManatOSObjectMetadata)');
-    expect(metadata).toContain('[sysBOEmailAddressesMetadata.key]');
-    expect(metadata).toContain('[sysBOPrincipalEmailAddressesMetadata.key]');
-    expect(metadata).toContain('[sysBOTelephoneNumbersMetadata.key]');
-    expect(metadata).toContain('[sysBOPrincipalTelephoneNumbersMetadata.key]');
-    expect(metadata).toContain('[sysBOAddressesMetadata.key]');
-    expect(metadata).toContain('[sysBOPrincipalAddressesMetadata.key]');
+    expect(metadata).toContain('allManatOSObjectDeclarations');
+    for (const key of [
+      'sys-email-addresses',
+      'sys-principal-email-addresses',
+      'sys-telephone-numbers',
+      'sys-principal-telephone-numbers',
+      'sys-addresses',
+      'sys-principal-addresses',
+    ]) {
+      expect(allManatOSObjectMetadata[key]).toBeDefined();
+    }
   });
 });

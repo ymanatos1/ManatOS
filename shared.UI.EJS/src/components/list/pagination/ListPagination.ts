@@ -1,5 +1,6 @@
+import { resolveMetadataText } from '@manatos/shared/modern';
 import type { ListNativeRoute } from '../ListNativeInteractions.js';
-import type { MetadataLanguage } from '@manatos/shared';
+import type { MetadataLanguage } from '@manatos/shared/modern';
 import { renderNativeComponent } from '../../native-template.js';
 
 /** EJS Pagination owns page button bounds, indicators and metadata-backed
@@ -8,15 +9,14 @@ import { renderNativeComponent } from '../../native-template.js';
  * click/value route tables below.
  */
 export function renderListPagination(language: MetadataLanguage = 'EN'): string {
-  const greek = language === 'EL';
   return renderNativeComponent('ListPagination', {
-    Indicator: greek ? 'Σελίδα 1 από 1' : 'Page 1 of 1',
-    NavigationLabel: greek ? 'Σελίδες αποτελεσμάτων' : 'Result pages',
-    FirstLabel: greek ? 'Πρώτη σελίδα' : 'First page',
-    PreviousLabel: greek ? 'Προηγούμενη σελίδα' : 'Previous page',
-    NextLabel: greek ? 'Επόμενη σελίδα' : 'Next page',
-    LastLabel: greek ? 'Τελευταία σελίδα' : 'Last page',
-    RowsLabel: greek ? 'Σειρές' : 'Rows',
+    Indicator: `${resolveMetadataText('@UIS.ListPage', language)} 1 ${resolveMetadataText('@UIS.ListText', language)} 1`,
+    NavigationLabel: resolveMetadataText('@UIS.ListResultPages', language),
+    FirstLabel: resolveMetadataText('@UIS.ListFirstPage', language),
+    PreviousLabel: resolveMetadataText('@UIS.ListPreviousPage', language),
+    NextLabel: resolveMetadataText('@UIS.ListNextPage', language),
+    LastLabel: resolveMetadataText('@UIS.ListLastPage', language),
+    RowsLabel: resolveMetadataText('@UIS.ListRows', language),
   });
 }
 
@@ -54,15 +54,32 @@ export function updateListPagination(
   if (pagingFooter) pagingFooter.hidden = level.state.list.total < minimum;
   const navigation = host.querySelector<HTMLElement>('[data-list-pagination-nav]');
   if (navigation) navigation.hidden = level.state.list.totalPages <= 1;
+  navigation?.setAttribute('aria-label', resolveMetadataText('@UIS.ListResultPages', language));
+  const pageLabels = {
+    first: '@UIS.ListFirstPage',
+    previous: '@UIS.ListPreviousPage',
+    next: '@UIS.ListNextPage',
+    last: '@UIS.ListLastPage',
+  } as const;
+  for (const [action, key] of Object.entries(pageLabels)) {
+    const button = host.querySelector<HTMLButtonElement>(`[data-list-page-action="${action}"]`);
+    const label = resolveMetadataText(key, language);
+    button?.setAttribute('aria-label', label);
+    button?.setAttribute('title', label);
+  }
+  const rows = host.querySelector<HTMLElement>('[data-list-layout="ListPagination"] label');
+  if (rows?.firstChild?.nodeType === 3)
+    rows.firstChild.textContent = resolveMetadataText('@UIS.ListRows', language);
   const currentPage = host.querySelector<HTMLElement>('[data-list-page-current]');
   if (currentPage) currentPage.textContent = String(level.state.list.page);
   const indicator = host.querySelector<HTMLElement>('[data-list-page-indicator]');
   if (indicator) {
     indicator.hidden = level.state.list.totalPages <= 1;
-    indicator.textContent = `${language === 'EL' ? 'Σελίδα' : 'Page'} ${level.state.list.page} ${language === 'EL' ? 'από' : 'of'} ${Math.max(1, level.state.list.totalPages)}`;
+    indicator.textContent = `${resolveMetadataText('@UIS.ListPage', language)} ${level.state.list.page} ${resolveMetadataText('@UIS.ListText', language)} ${Math.max(1, level.state.list.totalPages)}`;
   }
   const pageSize = host.querySelector<HTMLSelectElement>('[data-list-rows-per-page]');
   if (pageSize) {
+    pageSize.setAttribute('aria-label', resolveMetadataText('@UIS.ListRowsPerPage', language));
     const options = level.state.list.pageSizeOptions;
     const signature = options.join(',');
     if (pageSize.dataset['options'] !== signature) {
@@ -83,5 +100,57 @@ export function updateListPagination(
         (['first', 'previous'].includes(action)
           ? level.state.list.page <= 1
           : level.state.list.page >= level.state.list.totalPages);
+  }
+}
+
+/** Related Pagination owns all bounds, labels and page-size native controls. */
+export function configureRelatedPagination(
+  host: HTMLElement,
+  paging: Readonly<{ page: number; pageSize: number; total: number; totalPages: number }>,
+  language: MetadataLanguage,
+  loading = false,
+): void {
+  const footer = host.querySelector<HTMLElement>('[data-list-layout="ListPagination"]');
+  if (!footer) throw new Error('List template missing its Pagination slot.');
+  footer.hidden = paging.total < 2;
+  const navigation = footer.querySelector<HTMLElement>('[data-list-pagination-nav]');
+  if (navigation) {
+    navigation.hidden = paging.totalPages <= 1;
+    navigation.setAttribute('aria-label', resolveMetadataText('@UIS.ListResultPages', language));
+  }
+  const indicator = footer.querySelector<HTMLElement>('[data-list-page-indicator]');
+  if (indicator) {
+    indicator.hidden = paging.totalPages <= 1;
+    indicator.textContent = `${resolveMetadataText('@CM.Page', language)} ${paging.page} ${resolveMetadataText('@CM.Of', language)} ${paging.totalPages}`;
+  }
+  const current = footer.querySelector<HTMLElement>('[data-list-page-current]');
+  if (current) current.textContent = String(paging.page);
+  const labels = {
+    first: '@UIS.ListFirstPage',
+    previous: '@UIS.ListPreviousPage',
+    next: '@UIS.ListNextPage',
+    last: '@UIS.ListLastPage',
+  } as const;
+  for (const button of footer.querySelectorAll<HTMLButtonElement>('[data-list-page-action]')) {
+    const action = button.dataset['listPageAction'];
+    if (action && Object.hasOwn(labels, action)) {
+      const label = resolveMetadataText(labels[action as keyof typeof labels], language);
+      button.setAttribute('aria-label', label);
+      button.title = label;
+    }
+    button.disabled =
+      loading ||
+      (action === 'first' || action === 'previous'
+        ? paging.page <= 1
+        : paging.page >= paging.totalPages);
+  }
+  const selector = footer.querySelector<HTMLSelectElement>('[data-list-rows-per-page]');
+  if (selector) {
+    selector.disabled = loading;
+    selector.value = String(paging.pageSize);
+    selector.setAttribute('aria-label', resolveMetadataText('@UIS.ListRowsPerPage', language));
+    const label = selector.closest('label');
+    if (label?.firstChild?.nodeType === Node.TEXT_NODE)
+      label.firstChild.nodeValue = resolveMetadataText('@UIS.ListRows', language) + ' ';
   }
 }

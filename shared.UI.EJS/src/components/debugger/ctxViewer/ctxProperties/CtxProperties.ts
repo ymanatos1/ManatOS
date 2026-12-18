@@ -1,4 +1,4 @@
-import { formatCtxPath, projectCtxNodeProperties, type ApplicationState } from '@manatos/shared-ui';
+import { formatCtxPath, projectCtxNodeProperties, type CtxTreeSource } from '@manatos/shared-ui';
 
 import { renderCtxPropertiesAttrs } from './CtxPropertiesAttrs.js';
 import { renderCtxPropertiesMain } from './CtxPropertiesMain.js';
@@ -15,7 +15,7 @@ export interface CtxPropertiesController {
 
 export function createCtxProperties(
   document: Document,
-  context: ApplicationState['context'],
+  context: CtxTreeSource,
   path: string,
   revision: number,
   closeRequested: () => void,

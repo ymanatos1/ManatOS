@@ -44,8 +44,14 @@ describe('Account V2 SysUser surface', () => {
     expect(accountView?.record?.tabs?.map((tab) => resolveMetadataText(tab.label, 'EN'))).toEqual([
       'General',
       'Authentication',
+      'Permissions',
       'System details',
     ]);
+    expect(accountView?.record?.tabs?.[2]).toMatchObject({
+      id: 'permissions',
+      readOnly: true,
+      content: [{ kind: 'collection', collection: 'platformPermissions' }],
+    });
     expect(accountView?.record?.tabs?.[0]?.layout).toBe('details');
     expect(accountView?.record?.tabs?.[0]?.representation).toBe('summary');
     expect(accountView?.record?.readOnly).toBe(true);

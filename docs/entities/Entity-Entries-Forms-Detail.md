@@ -52,19 +52,16 @@ A mutation invalidates dependent expression-backed values/state. Recalculation i
 
 ## Create, editing and persistence boundary
 
-The generic UIS Entry **supports a real API-backed create operation**. `UiEntryContentRuntime.create()` requires a `recordId` of `new`, create mode, a resource port and `#state.entry.saveReady`; it submits canonical fields through `sysbo.entry-create`. A valid created GUID and server-authoritative returned record are required before it updates `#data.original` and `#data.current`, marks the record clean and moves to view mode.
-
-**Existing-record editing is not an equivalent implemented Save workflow in this source baseline.** The Entry can load an existing record, present/edit working values and derive dirty/validation state, but `load()` explicitly sets `saveReady: false`; `publishEdited()` only enables save readiness in create mode. Do not infer that pressing Save performs an API update transaction for an existing record in the modern UIS host.
-
-The API and the established EJS0 application have broader create/update and aggregate operation capabilities. Their existence does not change the specific modern UIS Entry execution contract. The architecture requires successful authoritative persistence before reconciling a record baseline; that principle is implemented for modern UIS create, and is the required contract for any supported update caller.
+The generic modern UIS Entry uses one independent Record Saving contract for both new and existing records. When the Entry is save-ready, the shared CTX2 owner submits `sysbo.entry-save`, including the record identity, loaded revision (for Update), submission identity and intended changes. The API makes the persistence decisions from effective metadata and returns the authoritative record. Create adopts the permanent identity; either operation reconciles `#data.original` and `#data.current` on confirmed success.
 
 ```text
 Modern UIS Entry
-  ├─ load existing → working record + derived field state
-  │                   └─ no general existing-record Save submission
-  └─ new record    → validation/capability → API create
-                                          → returned durable GUID/record
-                                          → new #data.original / #data.current
+  ├─ existing record → loaded revision + edited values
+  └─ new record      → initial values
+                     → canonical Record Saving Payload
+                     → API Save
+                     → authoritative record + revision
+                     → reconcile #data.original / #data.current
 ```
 
 Persisted calculations, audit values and application-managed fields may change the API's returned value. Browser components must use that authoritative result instead of assuming the draft exactly matches the stored record.
@@ -93,7 +90,7 @@ Generic entry changes should cover:
 - direct DOM and programmatic CTX mutation;
 - calculated/defaulted fields;
 - create submission and baseline reconciliation;
-- absence of unsupported existing-record Save submission;
+- existing-record Save and revision reconciliation;
 - nested selectors/popups;
 - aggregate dirty contributors;
 - authorization-driven actions;

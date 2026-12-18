@@ -1,3 +1,5 @@
+import type { ContextNavigation, IEvalEnvironment } from './eval-environment.js';
+
 /** Scalar literal types supported directly by the ManatOS expression grammar. */
 export type ExpressionLiteralValue = string | number | boolean | null;
 
@@ -176,6 +178,8 @@ export interface ExpressionFunctionEvaluationContext {
   root?: unknown;
   scope?: unknown;
   entityResolver?: EntityResolver;
+  /** Present only for an environment with native contextual children. */
+  navigation?: ContextNavigation;
 }
 
 export interface ExpressionFunctionDefinition {
@@ -183,6 +187,12 @@ export interface ExpressionFunctionDefinition {
   signature: ExpressionFunctionSignature;
   /** Execution capability needed by this function. `pure` is available everywhere. */
   capability: ExpressionCapability;
+  /** Implicit canonical CTX-root paths read by a ctx function, beyond its arguments.
+   * [] means arguments only; missing declarations are rejected, not treated as a root dependency.
+   */
+  rootDependencies?: readonly string[];
+  /** Positions of structural CTX arguments; others remain ordinary values. */
+  ctxCollectionArguments?: readonly number[];
   evaluate: (args: readonly unknown[], context: ExpressionFunctionEvaluationContext) => unknown;
   /** Optional asynchronous implementation for capability-backed functions such as database/entity traversal. */
   evaluateAsync?: (
@@ -243,8 +253,23 @@ export interface ExpressionDiagnostic {
 export type ExpressionDiagnosticSink = (diagnostic: ExpressionDiagnostic) => void;
 
 export interface ExpressionEvaluationOptions {
+  /** Explicit resolution environment. Legacy low-level calls retain ownerless CTX lookup for compatibility; record owners must supply recordEvalEnvironment explicitly. */
+  environment?: IEvalEnvironment;
   /** Optional diagnostics consumer. Errors are still thrown to the caller. */
   diagnosticSink?: ExpressionDiagnosticSink;
+  /** Calculated Field expressions resolve relative names ONLY in their local scope;
+   * explicit absolute CTX variables retain their normal root semantics.
+   */
+  relativeScopeOnly?: boolean;
   /** Clock injection makes GetTime() deterministic in tests. */
   now?: () => Date;
 }
+
+/** Options for an expression whose owning runtime supplies its environment.
+ * Callers cannot override request/UI authorization by injecting another one. */
+export type ScopedExpressionEvaluationOptions = Omit<ExpressionEvaluationOptions, 'environment'>;
+
+/** Modern owner-bound evaluation: failure to provide the environment is an error. */
+export type ExplicitExpressionEvaluationOptions = ExpressionEvaluationOptions & {
+  readonly environment: IEvalEnvironment;
+};

@@ -39,9 +39,47 @@ describe('API integration - server and generic SysBO behavior', () => {
     await seedAdmin(context.services.users);
   });
 
+  describe('generic Entry draft preview', () => {
+    it('materializes absent Field values from the effective platform schema without persisting', async () => {
+      const token = await loginAdmin(context.app);
+      const panoptes = await request(context.app)
+        .get('/api/v1/SysPrincipals/$draft')
+        .set('Authorization', bearer(token))
+        .set('x-manatos-platform-id', 'panoptes');
+      expect(panoptes.status).toBe(200);
+      expectQuerySuccess(panoptes.body);
+      expect(panoptes.body.data.record).toMatchObject({
+        principalType: 'Person',
+        enabled: true,
+        name: null,
+        firstName: null,
+        lastName: null,
+        parentId: null,
+        rootId: null,
+        companyRole: null,
+      });
+      expect(panoptes.body.data.record).not.toHaveProperty('photo');
+
+      const protoCRM = await request(context.app)
+        .get('/api/v1/SysPrincipals/$draft')
+        .set('Authorization', bearer(token))
+        .set('x-manatos-platform-id', 'protocrm');
+      expect(protoCRM.status).toBe(200);
+      expectQuerySuccess(protoCRM.body);
+      expect(protoCRM.body.data.record).toMatchObject({
+        principalType: 'Person',
+        firstName: null,
+        lastName: null,
+        parentId: null,
+      });
+      expect(protoCRM.body.data.record).not.toHaveProperty('companyRole');
+    });
+  });
+
   describe('server endpoints', () => {
     it('returns public liveness and readiness using query envelopes', async () => {
       const health = await request(context.app).get('/health');
+      expect(health.headers['cache-control']).toBe('no-store');
 
       expect(health.status).toBe(200);
       expectQuerySuccess(health.body);
@@ -433,6 +471,9 @@ describe('API integration - server and generic SysBO behavior', () => {
         'SysBO / Applications',
       ]);
       expect(response.body.paths['/api/v1/SysLicenses'].get.tags).toEqual(['SysBO / Licenses']);
+      expect(response.body.paths['/api/v1/SysGuards'].get.tags).toEqual([
+        'SysBO / Panoptes Surveillance',
+      ]);
 
       expect(response.body.paths['/api/v1/SysEmailAddresses'].get.tags).toEqual([
         'SysBO Aux / Email Addresses',

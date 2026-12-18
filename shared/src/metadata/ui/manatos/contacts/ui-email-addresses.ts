@@ -1,5 +1,5 @@
 import type { SysBOUIMetadata } from '../../types.js';
-import { standardAddAction, tab } from '../../common.js';
+import { standardAddAction, systemFieldOverrides, systemTab, tab } from '../../common.js';
 
 export const sysBOEmailAddressesUIMetadata: SysBOUIMetadata = {
   key: 'sys-email-addresses',
@@ -48,7 +48,8 @@ export const sysBOEmailAddressesUIMetadata: SysBOUIMetadata = {
         layout: 'form',
         content: [{ kind: 'field', field: 'address', span: 12 }],
       }),
+      systemTab(),
     ],
-    fieldOverrides: {},
+    fieldOverrides: { ...systemFieldOverrides },
   },
 };

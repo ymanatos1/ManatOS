@@ -34,6 +34,7 @@ export function createServerRouter(store: InMemoryDataStore): Router {
     '/health',
 
     async (_req, res) => {
+      res.set('Cache-Control', 'no-store');
       const health = await healthService.checkHealth();
 
       sendQuery(res, health);

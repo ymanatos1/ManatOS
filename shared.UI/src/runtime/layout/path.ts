@@ -1,4 +1,4 @@
-import { appendContextPathMember } from '@manatos/shared';
+import { appendContextPathMember } from '@manatos/shared/modern';
 import { validateUiSemanticLayoutMember } from './node.js';
 
 /**

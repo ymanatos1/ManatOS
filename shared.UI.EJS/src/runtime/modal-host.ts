@@ -1,3 +1,4 @@
+import { uiNativeElementInteractive } from '@manatos/shared-ui';
 import { EjsTransientMenus } from './transient-menu.js';
 
 /**
@@ -33,12 +34,7 @@ const focusable =
   'button:not([disabled]):not([hidden]), input:not([disabled]):not([hidden]), select:not([disabled]):not([hidden]), textarea:not([disabled]):not([hidden]), a[href], [tabindex]:not([tabindex="-1"])';
 
 function tryFocus(element: HTMLElement | null, doc: Document): boolean {
-  if (
-    !element?.isConnected ||
-    element.closest('[hidden], [inert]') ||
-    element.getClientRects().length === 0
-  )
-    return false;
+  if (!uiNativeElementInteractive(element)) return false;
   element.focus();
   return doc.activeElement === element;
 }
@@ -48,7 +44,7 @@ function restoreFocus(
   boundary: HTMLElement | null,
   preferred: HTMLElement | null,
 ): boolean {
-  if (!boundary?.isConnected || boundary.closest('[hidden], [inert]')) return false;
+  if (!uiNativeElementInteractive(boundary)) return false;
   if (preferred && boundary.contains(preferred) && tryFocus(preferred, doc)) return true;
   for (const child of boundary.querySelectorAll<HTMLElement>(focusable)) {
     if (tryFocus(child, doc)) return true;
@@ -78,7 +74,12 @@ export function acquireEjsModal(
         const inOwnedOverlay =
           limit?.isConnected &&
           EjsTransientMenus.forDocument(doc).owns(limit, event.target as Node);
-        if (!limit?.isConnected || limit.contains(event.target as Node) || inOwnedOverlay) return;
+        if (
+          !uiNativeElementInteractive(limit) ||
+          limit.contains(event.target as Node) ||
+          inOwnedOverlay
+        )
+          return;
         next.redirecting = true;
         try {
           restoreFocus(doc, limit, null);
@@ -104,7 +105,8 @@ export function acquireEjsModal(
   const current = owner;
   let released = false;
   return {
-    isTopmost: () => !released && current.entries.at(-1)?.id === id,
+    isTopmost: () =>
+      !released && current.entries.at(-1)?.id === id && uiNativeElementInteractive(boundary()),
     release: () => {
       if (released) return;
       released = true;

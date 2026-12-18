@@ -1,5 +1,8 @@
 import type { SysBOUIMetadata } from '../../types.js';
+import { sysBOExternalIdentityMetadata } from '../../../bo/manatos/auth/bo-external-identities.js';
+import { sysBOUserPlatformPermissionMetadata } from '../../../bo/manatos/auth/bo-user-platform-permissions.js';
 import {
+  relatedCollectionSource,
   standardAddAction,
   standardEntryActions,
   standardQuickViewAction,
@@ -8,8 +11,30 @@ import {
   tab,
 } from '../../common.js';
 
+const permissionNotApplicable = {
+  nullBadge: { label: '@CM.PermissionNotApplicable', title: '@CM.PermissionCommonNotApplicable' },
+};
+
+const permissionEntityFields = {
+  entityName: { localize: true },
+  read: {},
+  create: {},
+  update: {},
+  delete: {},
+};
+
+const permissionsTab = () =>
+  tab('permissions', '@CM.PlatformPermissions', 30, {
+    icon: 'shield-check',
+    layout: 'summary',
+    readOnly: true,
+    visible: { expression: "mode !== 'create'" },
+    content: [{ kind: 'collection', collection: 'platformPermissions' }],
+  });
+
 export const sysBOUsersUIMetadata: SysBOUIMetadata = {
   key: 'sys-users',
+  superFilters: ['role'],
 
   // ---------------------------------------------------------------------------
   // UI VIEWS — declarations that are specific to one named entry presentation.
@@ -22,6 +47,15 @@ export const sysBOUsersUIMetadata: SysBOUIMetadata = {
     main: {
       viewType: 'full',
       label: '@EN.manatos.auth.extAuthProviders.label.Standard' /* Standard */,
+      record: {
+        // The editable inverse Principal link belongs only to the full edit view;
+        // the shared read-only quickView must not inherit this permission.
+        fieldOverrides: {
+          principalId: {
+            editable: { expression: "$user.permissions.userRole === 'Admin'" },
+          },
+        },
+      },
     },
     quickView: {
       viewType: 'quick',
@@ -50,7 +84,7 @@ export const sysBOUsersUIMetadata: SysBOUIMetadata = {
                 span: 6,
                 content: [
                   { kind: 'field', field: 'name', representation: 'entry-link' },
-                  { kind: 'field', field: 'email' },
+                  { kind: 'field', field: 'email', representation: 'badge' },
                   { kind: 'field', field: 'role', representation: 'badge' },
                   { kind: 'field', field: 'fullName' },
                   { kind: 'field', field: 'firstName' },
@@ -90,6 +124,7 @@ export const sysBOUsersUIMetadata: SysBOUIMetadata = {
               },
             ],
           }),
+          permissionsTab(),
           systemTab(),
         ],
         fieldOverrides: {
@@ -163,7 +198,7 @@ export const sysBOUsersUIMetadata: SysBOUIMetadata = {
           expression: "mode !== 'create' && permissions.update === true",
         },
         content: [
-          { kind: 'field', field: 'principalId' },
+          { kind: 'field', field: 'principalId', span: 6 },
           { kind: 'field', field: 'emailVerificationStatus' },
           { kind: 'field', field: 'emailVerificationSource' },
           { kind: 'field', field: 'emailVerifiedAt' },
@@ -171,6 +206,7 @@ export const sysBOUsersUIMetadata: SysBOUIMetadata = {
           { kind: 'collection', collection: 'externalIdentities' },
         ],
       }),
+      permissionsTab(),
       systemTab(),
     ],
     fieldOverrides: {
@@ -237,6 +273,82 @@ export const sysBOUsersUIMetadata: SysBOUIMetadata = {
 
     // Related data shown on the User entry
     relatedCollections: {
+      platformPermissions: {
+        label: '@CM.PlatformPermissions',
+        icon: 'shield-check',
+        entityKey: 'user-platform-permissions',
+        rowViewVisible: false,
+        source: {
+          ...relatedCollectionSource(
+            sysBOUserPlatformPermissionMetadata,
+            'user',
+            100,
+            'value-object-query',
+          ),
+          sort: 'platformOrder',
+        },
+        layout: 'table-list',
+        sortable: false,
+        multiView: {
+          label: '@CM.PermissionView',
+          defaultMode: 'ownership',
+          modes: {
+            context: {
+              label: '@CM.PermissionByContext',
+              projection: 'permissions-context',
+              view: 'default',
+            },
+            ownership: {
+              label: '@CM.PermissionByOwnership',
+              projection: 'permissions-ownership',
+              view: 'default',
+            },
+          },
+        },
+        emptyText: '@CM.NoAuthorizedPlatforms',
+        nestedRows: {
+          sourceKey: 'entities',
+          sortable: false,
+          entityKey: 'user-entity-permissions',
+          fields: permissionEntityFields,
+          nestedRows: {
+            sourceKey: '__permissionPaths',
+            sortable: false,
+            entityKey: 'user-entity-permissions',
+            fields: permissionEntityFields,
+          },
+          grouping: {
+            keyField: 'id',
+            labelField: 'entityName',
+            groups: {
+              contacts: {
+                label: '@CM.PermissionContacts',
+                members: ['sys-email-addresses', 'sys-telephone-numbers', 'sys-addresses'],
+              },
+              principalContacts: {
+                label: '@CM.PermissionPrincipalContacts',
+                members: [
+                  'sys-principal-email-addresses',
+                  'sys-principal-telephone-numbers',
+                  'sys-principal-addresses',
+                ],
+              },
+              internals: {
+                label: '@CM.PermissionInternals',
+                members: ['sys-ext-auth-providers', 'sys-configurations'],
+              },
+            },
+          },
+        },
+        fields: {
+          platformName: {},
+          execution: permissionNotApplicable,
+          inspection: permissionNotApplicable,
+          modification: permissionNotApplicable,
+          administration: {},
+          principalsAndLicenses: {},
+        },
+      },
       externalIdentities: {
         /*
          * Related-collection contract:
@@ -257,27 +369,33 @@ export const sysBOUsersUIMetadata: SysBOUIMetadata = {
           '@EN.manatos.auth.externalIdentities.pluralLabel.ExternalIdentities' /* External identities */,
         icon: 'person-badge',
         entityKey: 'external-identities',
+        source: relatedCollectionSource(
+          sysBOExternalIdentityMetadata,
+          'user',
+          100,
+          'value-object-query',
+        ),
         relatedListView: 'default',
       },
     },
     entryActions: {
       setPassword: {
-        kind: 'navigate',
+        kind: 'flow',
         visible: false,
         label: '@EN.manatos.auth.users.label.SetPassword' /* Set password */,
         icon: 'key',
         tone: 'primary',
         emphasis: 'outline',
-        href: '/account/password',
+        flow: 'auth.changePassword',
       },
       changePassword: {
-        kind: 'navigate',
+        kind: 'flow',
         visible: false,
         label: '@EN.manatos.auth.users.label.ChangePassword' /* Change password */,
         icon: 'key',
         tone: 'primary',
         emphasis: 'outline',
-        href: '/account/password',
+        flow: 'auth.changePassword',
       },
       verifyEmail: {
         kind: 'command',
@@ -294,7 +412,7 @@ export const sysBOUsersUIMetadata: SysBOUIMetadata = {
         label: '@EN.manatos.auth.users.label.VerifyEmail' /* Verify email */,
         icon: 'envelope-check',
         tone: 'success',
-        emphasis: 'outline',
+        emphasis: 'solid',
       },
       ...standardEntryActions,
       delete: {

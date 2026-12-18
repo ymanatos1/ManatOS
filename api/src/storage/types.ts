@@ -1,3 +1,5 @@
+import { allManatOSStoredObjectDeclarations } from '@manatos/shared/modern';
+
 import type {
   SysBOApplication,
   SysBOGuard,
@@ -16,14 +18,38 @@ import type {
   SysBOPrincipal,
   SysBOUser,
   SysBOUserInvitation,
-} from '@manatos/shared';
+} from '@manatos/shared/modern';
 
 /**
  * Runtime representation of the complete in-memory database.
  *
  * Every business-object collection is keyed by the entity GUID.
  */
+/** Durable receipt for one independent Record Saving submission. No request values are stored. */
+export interface CommittedRecordSavingReceipt {
+  readonly fingerprint: string;
+  readonly recordId: string;
+  readonly scope?: string;
+  readonly revision?: string;
+  readonly collectionKeys?: readonly string[];
+  readonly notice?: string;
+  readonly cancelled?: false;
+}
+
+/** A resolved, uncommitted identity cannot subsequently perform a late write. */
+export type RecordSavingReceipt =
+  | CommittedRecordSavingReceipt
+  | Readonly<{
+      scope: string;
+      cancelled: true;
+    }>;
+
 export interface DatabaseState {
+  /** Other ordinary Entity collections use their canonical metadata.name as keys. */
+  [collection: string]: unknown;
+  /** Optional 1:0..1 field extensions keyed by physical collection name. */
+  extensions: Record<string, Map<string, Record<string, unknown>>>;
+  recordSavingReceipts: Map<string, RecordSavingReceipt>;
   sysUsers: Map<string, SysBOUser>;
 
   sysPrincipals: Map<string, SysBOPrincipal>;
@@ -58,6 +84,8 @@ export interface DatabaseState {
  * The runtime entity ID is reconstructed from that property name
  * when the JSON database is loaded.
  */
+/** Typed entity shape; date strings use their full storage encoding only on disk,
+ * while runtime records use the metadata-declared Field format. */
 export type PersistedEntity<T extends { id: string }> = Omit<T, 'id'>;
 
 /**
@@ -76,6 +104,11 @@ export type PersistedEntity<T extends { id: string }> = Omit<T, 'id'>;
  * On load, the JSON property name is restored as entity.id.
  */
 export interface PersistedDatabaseState {
+  /** Additional ordinary Entity collections retain the existing top-level JSON shape. */
+  [collection: string]: unknown;
+  /** Optional physical extension collections, absent in existing databases. */
+  extensions?: Record<string, Record<string, Record<string, unknown>>>;
+  recordSavingReceipts?: Record<string, RecordSavingReceipt>;
   sysUsers: Record<string, PersistedEntity<SysBOUser>>;
 
   sysPrincipals: Record<string, PersistedEntity<SysBOPrincipal>>;
@@ -106,30 +139,13 @@ export interface PersistedDatabaseState {
 /**
  * Create a new completely empty in-memory database.
  */
-export const emptyDatabaseState = (): DatabaseState => ({
-  sysUsers: new Map(),
-
-  sysPrincipals: new Map(),
-
-  sysEmailAddresses: new Map(),
-  sysPrincipalEmailAddresses: new Map(),
-  sysTelephoneNumbers: new Map(),
-  sysPrincipalTelephoneNumbers: new Map(),
-  sysAddresses: new Map(),
-  sysPrincipalAddresses: new Map(),
-
-  sysApplications: new Map(),
-  sysGuards: new Map(),
-  sysProjects: new Map(),
-  sysPosts: new Map(),
-
-  sysConfigurations: new Map(),
-
-  sysLicenses: new Map(),
-
-  sysExtAuthProviders: new Map(),
-
-  sysExternalIdentities: new Map(),
-
-  sysUserInvitations: new Map(),
-});
+export const emptyDatabaseState = (): DatabaseState => {
+  const state: Record<string, unknown> = Object.create(null);
+  state.extensions = Object.create(null);
+  state.recordSavingReceipts = new Map();
+  for (const { name } of Object.values(allManatOSStoredObjectDeclarations)) {
+    if (Object.hasOwn(state, name)) throw new Error(`Duplicate datastore collection: ${name}`);
+    state[name] = new Map();
+  }
+  return state as DatabaseState;
+};

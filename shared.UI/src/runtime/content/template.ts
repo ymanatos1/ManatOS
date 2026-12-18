@@ -151,7 +151,7 @@ function renderRange(template: string, context: UiPageTemplateContext): string {
 
     const token = template.slice(tokenStart + 2, tokenEnd).trim();
 
-    if (token.startsWith('#if ')) {
+    if (/^#if\s/.test(token)) {
       const block = matchingClose(template, tokenEnd + 2, 'if');
       const body = template.slice(tokenEnd + 2, block.bodyEnd);
 
@@ -163,7 +163,7 @@ function renderRange(template: string, context: UiPageTemplateContext): string {
       continue;
     }
 
-    if (token.startsWith('#each ')) {
+    if (/^#each\s/.test(token)) {
       const match = /^#each\s+(.+?)\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)$/.exec(token);
 
       if (!match) {

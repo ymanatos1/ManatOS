@@ -1,0 +1,48 @@
+/* Invocation-local Entry density; both UIS keep the same semantic layout. */
+.manatos-list-popup-dialog[data-entry-density='compact'] {
+  width: min(540px, calc(100vw - 2rem));
+}
+.manatos-entry-page-host[data-entry-density='compact'] .manatos-entry {
+  padding: 0.2rem;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.manatos-entry-page-host[data-entry-density='compact'] .manatos-entry-tabs {
+  gap: 0.35rem;
+  padding-top: 0.35rem;
+  margin-bottom: 0.55rem;
+}
+.manatos-entry-page-host[data-entry-density='compact'] .manatos-entry-fields {
+  gap: 0.45rem 0.7rem;
+}
+.manatos-entry-page-host[data-entry-density='compact'] .manatos-entry-footer {
+  gap: 0.4rem;
+  margin-top: 0.55rem;
+}
+/* Retain metadata spans in compact forms when the available width permits it. */
+@container manatos-entry-form (min-width: 340px) and (max-width: 750px) {
+  .manatos-entry-page-host[data-entry-density='compact']
+    .manatos-entry-panel[data-entry-layout-mode='form']
+    .manatos-entry-fields {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+  }
+  .manatos-entry-page-host[data-entry-density='compact']
+    .manatos-entry-panel[data-entry-layout-mode='form']
+    .manatos-entry-fields
+    > :not(.manatos-entry-break):not(.manatos-entry-spacer),
+  .manatos-entry-page-host[data-entry-density='compact']
+    .manatos-entry-panel[data-entry-layout-mode='form']
+    .manatos-entry-fields
+    > :is(
+      manatos-entry-layout-field,
+      manatos-entry-layout-collection,
+      manatos-entry-layout-group,
+      manatos-entry-layout-deferred,
+      manatos-entry-layout-under-construction
+    )
+    > :not(.manatos-entry-break):not(.manatos-entry-spacer) {
+    grid-column: span var(--manatos-entry-span, 12);
+  }
+}

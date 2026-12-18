@@ -1,3 +1,14 @@
+import { EN_TEXT } from './en.js';
+import { SS_TEXT } from './ss.js';
+
+const principal = EN_TEXT['manatos.principals.principals.label.Principal'];
+const principals = EN_TEXT['manatos.principals.principals.pluralLabel.Principals'];
+const principalsGenitive = EN_TEXT['manatos.principals.principals.pluralLabel.PrincipalsGenitive'];
+const licenses = EN_TEXT['manatos.licensing.licenses.pluralLabel.Licenses'];
+const licensesGenitive = EN_TEXT['manatos.licensing.licenses.pluralLabel.LicensesGenitive'];
+const disabled = { EN: 'Disabled', EL: 'Ανενεργό' } as const;
+const notConfigured = { EN: 'Not configured', EL: 'Μη ρυθμισμένο' } as const;
+
 /** ManatOS metadata text catalogue. Source-owned, shared by API and UI builds. */
 export const CM_TEXT = {
   Email: { EN: 'Email', EL: 'Email' },
@@ -17,6 +28,9 @@ export const CM_TEXT = {
   Edit: { EN: 'Edit', EL: 'Επεξεργασία' },
   EditEntryCaption: { EN: 'Edit {entity} - {name}', EL: 'Επεξεργασία {entityGenitive} - {name}' },
   EditEntryCaptionEmpty: { EN: 'Edit {entity}', EL: 'Επεξεργασία {entityGenitive}' },
+  NewEntryCaption: { EN: 'New {entity}', EL: 'Νέα εγγραφή · {entity}' },
+  ViewEntryCaption: { EN: 'View {entity} - {name}', EL: 'Προβολή {entityGenitive} - {name}' },
+  ViewEntryCaptionEmpty: { EN: 'View {entity}', EL: 'Προβολή {entityGenitive}' },
   View: { EN: 'View', EL: 'Προβολή' },
   Create: { EN: 'Create', EL: 'Δημιουργία' },
   Add: { EN: 'Add', EL: 'Προσθήκη' },
@@ -54,6 +68,47 @@ export const CM_TEXT = {
   FieldToolZeroDuration: { EN: 'Set zero duration', EL: 'Ορισμός μηδενικής διάρκειας' },
   SearchEntries: { EN: 'Search {entity}', EL: 'Αναζήτηση: {entity}' },
   SearchRecords: { EN: 'Search entries', EL: 'Αναζήτηση εγγραφών' },
+  Refresh: { EN: 'Refresh', EL: 'Ανανέωση' },
+  RefreshRelatedEntries: { EN: 'Refresh related entries', EL: 'Ανανέωση σχετικών εγγραφών' },
+  Loading: { EN: 'Loading…', EL: 'Φόρτωση…' },
+  Refreshing: { EN: 'Refreshing…', EL: 'Ανανέωση…' },
+  RelatedCollectionIncomplete: {
+    EN: 'Related collection is incomplete.',
+    EL: 'Η συλλογή δεν έχει φορτωθεί πλήρως.',
+  },
+  Page: { EN: 'Page', EL: 'Σελίδα' },
+  Of: { EN: 'of', EL: 'από' },
+  RowsPerPage: { EN: 'Rows per page', EL: 'Γραμμές ανά σελίδα' },
+  ReferenceCatalogueUnauthorized: {
+    EN: 'You are not authorized to browse the reference catalogue.',
+    EL: 'Δεν επιτρέπεται η φόρτωση των σχετικών εγγραφών.',
+  },
+  ReferenceCatalogueUnavailable: {
+    EN: 'Reference catalogue unavailable. Try Browse list.',
+    EL: 'Η φόρτωση των σχετικών εγγραφών απέτυχε. Δοκιμάστε την αναζήτηση σε λίστα.',
+  },
+  ReferenceCatalogueLimited: {
+    EN: 'Showing a limited selection. Browse list for more.',
+    EL: 'Εμφανίζεται μέρος των εγγραφών. Χρησιμοποιήστε τη λίστα για όλες.',
+  },
+  SearchReferenceEntries: { EN: 'Search entries…', EL: 'Αναζήτηση εγγραφών…' },
+  NoReferenceEntries: { EN: 'No entries available.', EL: 'Δεν βρέθηκαν εγγραφές.' },
+  ReferenceChooseOption: { EN: 'Choose…', EL: 'Επιλογή…' },
+  ReferenceNotEligible: {
+    EN: 'This entry is not eligible for selection.',
+    EL: 'Η εγγραφή δεν είναι διαθέσιμη για επιλογή.',
+  },
+  ReferenceSelectionFailed: {
+    EN: 'Selection failed. Please retry.',
+    EL: 'Η επιλογή απέτυχε. Δοκιμάστε ξανά.',
+  },
+  Undo: { EN: 'Undo', EL: 'Αναίρεση' },
+  Redo: { EN: 'Redo', EL: 'Επανάληψη' },
+  ViewSelectedEntry: { EN: 'View selected entry', EL: 'Προβολή επιλεγμένης εγγραφής' },
+  SelectEntry: { EN: 'Select entry', EL: 'Επιλογή εγγραφής' },
+  AddNewEntryEllipsis: { EN: 'Add new…', EL: 'Προσθήκη' },
+  BrowseListEllipsis: { EN: 'Browse list…', EL: 'Αναζήτηση' },
+
   Rows: { EN: 'Rows', EL: 'Γραμμές' },
   ResultPages: { EN: 'Result pages', EL: 'Σελίδες αποτελεσμάτων' },
   FirstPage: { EN: 'First page', EL: 'Πρώτη σελίδα' },
@@ -62,11 +117,12 @@ export const CM_TEXT = {
   LastPage: { EN: 'Last page', EL: 'Τελευταία σελίδα' },
   PageOf: { EN: 'Page {page} of {total}', EL: 'Σελίδα {page} από {total}' },
   AllOptions: { EN: 'All', EL: 'Όλα' },
+  AllPlatforms: { EN: 'All', EL: 'Όλες' },
   Actions: { EN: 'Actions', EL: 'Ενέργειες' },
   Yes: { EN: 'Yes', EL: 'Ναι' },
   No: { EN: 'No', EL: 'Όχι' },
-  Enabled: { EN: 'Enabled', EL: 'Ενεργό' },
-  Disabled: { EN: 'Disabled', EL: 'Ανενεργό' },
+  Enabled: EN_TEXT['common.label.Enabled'],
+  Disabled: disabled,
   NoEntriesFound: { EN: 'No entries found', EL: 'Δεν βρέθηκαν εγγραφές' },
   EntityHasNoEntries: {
     EN: 'This entity does not contain any entries yet.',
@@ -86,6 +142,15 @@ export const CM_TEXT = {
   ChangesCountOneEntry: { EN: '1 change in this entry.', EL: '1 αλλαγή σε αυτή την εγγραφή.' },
   ChangesFields: { EN: 'Fields', EL: 'Πεδία' },
   ChangesRelatedCollections: { EN: 'Related collections', EL: 'Σχετικές συλλογές' },
+  ChangesCollectionDraftRetained: { EN: 'Draft retained', EL: 'Οι αλλαγές διατηρήθηκαν' },
+  ChangesUnfinishedCollectionItem: {
+    EN: 'Unfinished item edit',
+    EL: 'Μη ολοκληρωμένη επεξεργασία στοιχείου',
+  },
+  ChangesProtectedOperations: {
+    EN: 'Pending protected operations',
+    EL: 'Εκκρεμείς προστατευμένες ενέργειες',
+  },
   ChangesExpandAll: { EN: 'Expand all', EL: 'Ανάπτυξη όλων' },
   ChangesCollapseAll: { EN: 'Collapse all', EL: 'Σύμπτυξη όλων' },
   ChangesCount: { EN: '{count} changes', EL: '{count} αλλαγές' },
@@ -116,6 +181,50 @@ export const CM_TEXT = {
     EN: 'Entry initialization is still completing.',
     EL: 'Η προετοιμασία της εγγραφής βρίσκεται ακόμη σε εξέλιξη.',
   },
+  FieldRequiredValue: { EN: 'Required value.', EL: 'Υποχρεωτική τιμή.' },
+  FieldInvalidValue: { EN: 'Invalid value.', EL: 'Μη έγκυρη τιμή.' },
+  FieldInvalidEmail: { EN: 'Invalid email address.', EL: 'Μη έγκυρη διεύθυνση email.' },
+  FieldInvalidTelephone: { EN: 'Invalid telephone number.', EL: 'Μη έγκυρος αριθμός τηλεφώνου.' },
+  FieldInvalidOption: { EN: 'Invalid option.', EL: 'Μη έγκυρη επιλογή.' },
+  FieldUnavailableOptions: {
+    EN: 'Options are unavailable.',
+    EL: 'Οι επιλογές δεν είναι διαθέσιμες.',
+  },
+  FieldInvalidDuration: { EN: 'Invalid duration.', EL: 'Μη έγκυρη διάρκεια.' },
+  FieldInvalidDate: { EN: 'Invalid date.', EL: 'Μη έγκυρη ημερομηνία.' },
+  FieldInvalidDateTime: {
+    EN: 'Invalid or ambiguous date/time.',
+    EL: 'Μη έγκυρη ή ασαφής ημερομηνία/ώρα.',
+  },
+  FieldFixedValueMismatch: {
+    EN: 'The required fixed value does not match.',
+    EL: 'Η υποχρεωτική σταθερή τιμή δεν συμφωνεί.',
+  },
+  FieldIneligibleReference: {
+    EN: 'This selection is not allowed.',
+    EL: 'Η επιλογή δεν επιτρέπεται.',
+  },
+  FieldMinimumLength: { EN: 'Minimum {count} characters.', EL: 'Τουλάχιστον {count} χαρακτήρες.' },
+  FieldMaximumLength: { EN: 'Maximum {count} characters.', EL: 'Έως {count} χαρακτήρες.' },
+  CollectionItemRemove: { EN: 'Remove', EL: 'Αφαίρεση' },
+  CollectionItemAccept: { EN: 'Accept', EL: 'Αποδοχή' },
+  CollectionItemDuplicate: {
+    EN: 'This item is already in the collection.',
+    EL: 'Το στοιχείο υπάρχει ήδη στη συλλογή.',
+  },
+  CollectionItemInvalid: {
+    EN: 'Complete or correct the item fields.',
+    EL: 'Συμπληρώστε ή διορθώστε τα πεδία του στοιχείου.',
+  },
+  CollectionItemStale: {
+    EN: 'The collection has changed. Cancel and reopen the item.',
+    EL: 'Η συλλογή άλλαξε. Ακυρώστε και ανοίξτε ξανά το στοιχείο.',
+  },
+  CollectionItemUnavailable: {
+    EN: 'Editing is no longer available.',
+    EL: 'Η επεξεργασία δεν είναι πλέον διαθέσιμη.',
+  },
+  CollectionItemLoading: { EN: 'Loading…', EL: 'Φόρτωση…' },
   FinishRelatedEditor: {
     EN: 'Finish or cancel the related-entry editor before saving the page.',
     EL: 'Ολοκληρώστε ή ακυρώστε την επεξεργασία σχετικής εγγραφής πριν αποθηκεύσετε τη σελίδα.',
@@ -138,7 +247,7 @@ export const CM_TEXT = {
   ListView: { EN: 'List view', EL: 'Προβολή λίστας' },
   ChoosePicture: { EN: 'Choose or change {field}', EL: 'Επιλογή ή αλλαγή: {field}' },
   PictureThumbnail: { EN: '{field} thumbnail', EL: 'Μικρογραφία: {field}' },
-  DeletePicture: { EN: 'Delete picture', EL: 'Διαγραφή φωτογραφίας' },
+  DeletePicture: { EN: 'Delete picture', EL: 'Διαγραφή εικόνας' },
   PictureHelp: {
     EN: 'Choose JPEG, PNG, WebP or GIF up to {maxMb} MB; the selected crop is saved at {size} px.',
     EL: 'Επιλέξτε JPEG, PNG, WebP ή GIF έως {maxMb} MB· η επιλεγμένη περικοπή αποθηκεύεται σε {size} px.',
@@ -159,12 +268,12 @@ export const CM_TEXT = {
   Authentication: { EN: 'Authentication', EL: 'Ταυτοποίηση' },
   SystemDetails: { EN: 'System details', EL: 'Στοιχεία συστήματος' },
   Debugging: { EN: 'Debugging', EL: 'Αποσφαλμάτωση' },
-  WebsiteRole: { EN: 'Website role', EL: 'Ρόλος στον ιστότοπο' },
-  PrincipalPerson: { EN: 'Principal (Person)', EL: 'Οντότητα (Πρόσωπο)' },
+  WebsiteRole: EN_TEXT['manatos.auth.users.label.WebsiteRole'],
+  PrincipalPerson: { EN: `${principal.EN} (Person)`, EL: `${principal.EL} (Πρόσωπο)` },
   Verified: { EN: 'Verified', EL: 'Επαληθευμένο' },
   NotVerified: { EN: 'Not verified', EL: 'Μη επαληθευμένο' },
   Configured: { EN: 'Configured', EL: 'Ρυθμισμένο' },
-  NotConfigured: { EN: 'Not configured', EL: 'Μη ρυθμισμένο' },
+  NotConfigured: notConfigured,
   ProviderEmailVerified: { EN: 'Provider email verified', EL: 'Επαληθευμένο email παρόχου' },
   ProviderEmailNotVerified: {
     EN: 'Provider email not verified',
@@ -279,17 +388,17 @@ export const CM_TEXT = {
     EN: 'Continue securely with this provider.',
     EL: 'Ασφαλής συνέχεια με αυτόν τον πάροχο.',
   },
-  ExternalProviderNotConfiguredStatus: { EN: 'Not configured', EL: 'Μη διαμορφωμένο' },
-  ExternalProviderDisabledStatus: { EN: 'Disabled', EL: 'Απενεργοποιημένο' },
+  ExternalProviderNotConfiguredStatus: notConfigured,
+  ExternalProviderDisabledStatus: disabled,
   ExternalProviderIncompleteStatus: { EN: 'Incomplete setup', EL: 'Ελλιπής ρύθμιση' },
   ExternalProviderUnavailableStatus: { EN: 'Unavailable', EL: 'Μη διαθέσιμο' },
   ExternalProviderRegistrationStatus: { EN: 'Registration pending', EL: 'Η εγγραφή εκκρεμεί' },
   Back: { EN: 'Back', EL: 'Πίσω' },
-  SetPassword: { EN: 'Set password', EL: 'Ορισμός κωδικού' },
+  SetPassword: EN_TEXT['manatos.auth.users.label.SetPassword'],
   SigningInProgress: { EN: 'Signing in...', EL: 'Σύνδεση σε εξέλιξη...' },
 
   AccountDetails: { EN: 'Account details', EL: 'Λεπτομέρειες λογαριασμού' },
-  ChangePassword: { EN: 'Change password', EL: 'Αλλαγή κωδικού' },
+  ChangePassword: EN_TEXT['manatos.auth.users.label.ChangePassword'],
   Logout: { EN: 'Logout', EL: 'Αποσύνδεση' },
   SignIn: { EN: 'Sign in', EL: 'Σύνδεση' },
   SignUp: { EN: 'Sign up', EL: 'Εγγραφή' },
@@ -596,7 +705,7 @@ export const CM_TEXT = {
   SavePreferences: { EN: 'Save preferences', EL: 'Αποθήκευση προτιμήσεων' },
   ManatOsHome: { EN: 'ManatOS home', EL: 'Αρχική ManatOS' },
   ManatOsVersion: { EN: 'ManatOS version', EL: 'Έκδοση ManatOS' },
-  AngularUi: { EN: 'Angular UI', EL: 'Περιβάλλον Angular' },
+  AngularUi: { EN: 'NG UI', EL: 'Περιβάλλον NG' },
   WorkspaceNavigation: { EN: 'Workspace navigation', EL: 'Πλοήγηση χώρου εργασίας' },
   PersonalActions: { EN: 'Personal actions', EL: 'Προσωπικές ενέργειες' },
   Workspace: { EN: 'Workspace', EL: 'Χώρος εργασίας' },
@@ -622,6 +731,18 @@ export const CM_TEXT = {
     EN: 'The ManatOS service did not respond to three consecutive connection attempts.',
     EL: 'Η υπηρεσία ManatOS δεν ανταποκρίθηκε σε τρεις διαδοχικές προσπάθειες σύνδεσης.',
   },
+  ManatOsRecoveryPending: {
+    EN: 'Connectivity is being restored. Service or session recovery is not yet complete.',
+    EL: 'Η σύνδεση αποκαθίσταται. Η ανάκτηση της υπηρεσίας ή της συνεδρίας δεν έχει ακόμη ολοκληρωθεί.',
+  },
+  BootstrapUnavailable: {
+    EN: 'API reachable; service initialization is unavailable.',
+    EL: 'Το API είναι προσβάσιμο. Η αρχικοποίηση της υπηρεσίας δεν είναι διαθέσιμη.',
+  },
+  SessionRecoveryIncomplete: {
+    EN: 'Session recovery is incomplete. Retry when the session service is available.',
+    EL: 'Η ανάκτηση της συνεδρίας δεν ολοκληρώθηκε. Δοκιμάστε ξανά όταν η υπηρεσία συνεδριών είναι διαθέσιμη.',
+  },
   Ng1PollingStopped: {
     EN: 'NG1 currently has no migrated entity-editing surfaces requiring recovery; automatic API polling has been stopped.',
     EL: 'Το NG1 δεν διαθέτει ακόμη μεταφερμένες επιφάνειες επεξεργασίας οντοτήτων που απαιτούν ανάκτηση. Ο αυτόματος έλεγχος σύνδεσης με το API έχει σταματήσει.',
@@ -630,6 +751,25 @@ export const CM_TEXT = {
   HttpHeaderDescriptions: {
     EN: 'HTTP header names and values.',
     EL: 'Ονόματα και τιμές κεφαλίδων HTTP.',
+  },
+  ApiTrafficCapture: { EN: 'Capture', EL: 'Καταγραφή' },
+  ApiTrafficDiagnosticsTruncated: {
+    EN: 'Diagnostic capture truncated (limit reached)',
+    EL: 'Η καταγραφή διαγνωστικών περιορίστηκε (εξαντλήθηκε το όριο)',
+  },
+  ApiTrafficUpstream: { EN: 'UI server → API', EL: 'Διακομιστής UI → API' },
+  ApiTrafficBodySource: { EN: 'Body source', EL: 'Προέλευση σώματος' },
+  ApiTrafficUpstreamBody: {
+    EN: 'Upstream API response (sanitized)',
+    EL: 'Απάντηση API (με απόκρυψη ευαίσθητων δεδομένων)',
+  },
+  ApiTrafficCorrelatedBody: {
+    EN: 'Correlated UI resource response (not raw upstream API)',
+    EL: 'Συσχετισμένη απάντηση πόρου UI (όχι η πρωτογενής απάντηση API)',
+  },
+  ApiTrafficUpstreamUnavailable: {
+    EN: 'Upstream body not captured',
+    EL: 'Το σώμα της απάντησης API δεν καταγράφηκε',
   },
   ApiBodyDescription: {
     EN: 'Captured request or response body.',
@@ -652,9 +792,355 @@ export const CM_TEXT = {
     EN: 'Session verification failed unexpectedly. Retry to continue.',
     EL: 'Η επαλήθευση συνεδρίας απέτυχε απροσδόκητα. Δοκιμάστε ξανά για να συνεχίσετε.',
   },
-  PlatformPermissionsUnavailable: {
-    EN: 'Platform permissions are temporarily unavailable.',
-    EL: 'Τα δικαιώματα της πλατφόρμας δεν είναι προσωρινά διαθέσιμα.',
+  PlatformPermissions: { EN: 'Permissions', EL: 'Δικαιώματα' },
+  PermissionCommon: { EN: 'Common', EL: 'Κοινά' },
+  PermissionNotApplicable: { EN: 'N/A', EL: 'Δ/Ε' },
+  PermissionCommonNotApplicable: {
+    EN: 'Common is not an executable platform; this permission does not apply.',
+    EL: 'Τα Κοινά δεν αποτελούν εκτελέσιμη πλατφόρμα· το δικαίωμα δεν εφαρμόζεται.',
+  },
+  PermissionContacts: SS_TEXT['manatos.contacts.label.Contacts'],
+  PermissionPrincipalContacts: {
+    EN: `${principal.EN} contacts`,
+    EL: `Στοιχεία επικοινωνίας ${principalsGenitive.EL.toLowerCase()}`,
+  },
+  PermissionInternals: { EN: 'Internals', EL: 'Εσωτερικά' },
+  PermissionEntity: { EN: 'Entity', EL: 'Οντότητα' },
+  PermissionRead: { EN: 'Read', EL: 'Ανάγνωση' },
+  PermissionUpdate: { EN: 'Update', EL: 'Ενημέρωση' },
+  PermissionScopedUpdate: { EN: 'Scoped update', EL: 'Ενημέρωση εντός πεδίου' },
+  PermissionDelete: { EN: 'Delete', EL: 'Διαγραφή' },
+  RelatedRowsExpand: { EN: 'Expand related rows', EL: 'Ανάπτυξη σχετικών εγγραφών' },
+  RelatedRowsCollapse: { EN: 'Collapse related rows', EL: 'Σύμπτυξη σχετικών εγγραφών' },
+  NoAuthorizedPlatforms: {
+    EN: 'No authorized platforms.',
+    EL: 'Δεν υπάρχουν επιτρεπόμενες πλατφόρμες.',
+  },
+  PermissionExecution: { EN: 'Platform execution', EL: 'Εκτέλεση πλατφόρμας' },
+  PermissionInspection: {
+    EN: 'Default entity inspection',
+    EL: 'Προεπιλεγμένη προβολή οντοτήτων',
+  },
+  PermissionModification: {
+    EN: 'Default entity modification',
+    EL: 'Προεπιλεγμένη τροποποίηση οντοτήτων',
+  },
+  PermissionAdministration: { EN: 'System administration', EL: 'Διαχείριση συστήματος' },
+  PermissionPrincipalsLicenses: {
+    EN: `${principals.EN} and ${licenses.EN.toLowerCase()}`,
+    EL: `${principals.EL} και ${licenses.EL.toLowerCase()}`,
+  },
+  PermissionFull: { EN: 'Full', EL: 'Πλήρη' },
+  PermissionAll: { EN: 'All', EL: 'Όλα' },
+  PermissionReadOnly: { EN: 'Read-only', EL: 'Μόνο ανάγνωση' },
+  PermissionScoped: { EN: 'Scoped', EL: 'Περιορισμένα' },
+  PermissionNone: { EN: 'None', EL: 'Κανένα' },
+  PermissionView: { EN: 'Permissions view', EL: 'Προβολή δικαιωμάτων' },
+  PermissionByContext: { EN: 'Per authorization context', EL: 'Ανά πλαίσιο εξουσιοδότησης' },
+  PermissionByOwnership: { EN: 'Per Entity ownership', EL: 'Ανά ιδιοκτησία οντότητας' },
+  PermissionVaries: { EN: 'Varies', EL: 'Διαφέρει' },
+  PermissionUnavailable: { EN: 'Unavailable', EL: 'Μη διαθέσιμα' },
+  PermissionViaMaster: { EN: 'Via master', EL: 'Μέσω κύριας εγγραφής' },
+  PermissionDirect: { EN: 'Direct access', EL: 'Άμεση πρόσβαση' },
+  PermissionDirectJunction: {
+    EN: 'Direct junction authorization',
+    EL: 'Άμεση εξουσιοδότηση εγγραφών συσχέτισης',
+  },
+  PermissionInitial: { EN: 'Initial master creation', EL: 'Αρχική δημιουργία κύριας εγγραφής' },
+  PermissionExisting: { EN: 'Existing master', EL: 'Υφιστάμενη κύρια εγγραφή' },
+  PermissionAnyOf: {
+    EN: 'Any of the following access paths:',
+    EL: 'Οποιαδήποτε από τις ακόλουθες διαδρομές πρόσβασης:',
+  },
+  PermissionAnd: { EN: 'and', EL: 'και' },
+  PermissionOr: { EN: 'or', EL: 'ή' },
+  PermissionEquivalenceUnverified: {
+    EN: 'Equivalent authority across contexts is not established.',
+    EL: 'Δεν έχει επιβεβαιωθεί ισοδύναμη εξουσιοδότηση μεταξύ των πλαισίων.',
+  },
+  PermissionPathEquivalenceUnverified: {
+    EN: 'The same scope label does not establish equivalent authority across access paths and contexts.',
+    EL: 'Η ίδια ένδειξη πεδίου δεν επιβεβαιώνει ισοδύναμη εξουσιοδότηση μεταξύ διαδρομών πρόσβασης και πλαισίων.',
+  },
+  PermissionCombinedCreateSummary: {
+    EN: 'The badge summarizes existing-master Add and direct junction Create; initial master creation is shown separately.',
+    EL: 'Η ένδειξη συνοψίζει την προσθήκη σε υφιστάμενη κύρια εγγραφή και την άμεση δημιουργία εγγραφής συσχέτισης· η αρχική δημιουργία κύριας εγγραφής παρουσιάζεται χωριστά.',
+  },
+  'PermissionExplanation.full': {
+    EN: 'This operation is permitted without an additional record-scope restriction.',
+    EL: 'Η ενέργεια επιτρέπεται χωρίς πρόσθετο περιορισμό στο πεδίο εγγραφών.',
+  },
+  'PermissionExplanation.none': {
+    EN: 'This operation is not permitted.',
+    EL: 'Η ενέργεια δεν επιτρέπεται.',
+  },
+  'PermissionExplanation.scoped': {
+    EN: 'This operation is subject to record-specific authorization.',
+    EL: 'Η ενέργεια υπόκειται σε δικαιώματα ανά εγγραφή.',
+  },
+  'PermissionExplanation.accountOnly': {
+    EN: 'Only account self-service is available in this context.',
+    EL: 'Σε αυτό το πλαίσιο διατίθεται μόνο η αυτοεξυπηρέτηση λογαριασμού.',
+  },
+  'PermissionExplanation.selfRead': {
+    EN: 'Read this user’s own account.',
+    EL: 'Ανάγνωση του λογαριασμού του συγκεκριμένου χρήστη.',
+  },
+  'PermissionExplanation.selfUpdate': {
+    EN: 'Update this user’s own account.',
+    EL: 'Ενημέρωση του λογαριασμού του συγκεκριμένου χρήστη.',
+  },
+  'PermissionExplanation.creator': {
+    EN: 'Records created by this user, subject to collection and platform access.',
+    EL: 'Εγγραφές που δημιούργησε ο συγκεκριμένος χρήστης, με τους περιορισμούς πρόσβασης στη συλλογή και την πλατφόρμα.',
+  },
+  'PermissionExplanation.lastUpdater': {
+    EN: 'Records last updated by this user.',
+    EL: 'Εγγραφές που ενημερώθηκαν τελευταία από τον συγκεκριμένο χρήστη.',
+  },
+  'PermissionExplanation.selfDeleteDenied': {
+    EN: 'Deletion of this user’s own account is prohibited.',
+    EL: 'Απαγορεύεται η διαγραφή του λογαριασμού του συγκεκριμένου χρήστη.',
+  },
+  'PermissionExplanation.allExceptSelf': {
+    EN: 'All Users except this user’s own account.',
+    EL: 'Όλοι οι χρήστες εκτός από τον λογαριασμό του συγκεκριμένου χρήστη.',
+  },
+  'PermissionExplanation.organizationRead': {
+    EN: `Read ${principals.EN} sharing the user’s organizational root, or ${licenses.EN} belonging to those ${principals.EN}, as applicable.`,
+    EL: `Ανάγνωση ${principalsGenitive.EL.toLowerCase()} με κοινή οργανωτική ρίζα με τον χρήστη ή των ${licensesGenitive.EL.toLowerCase()} τους, κατά περίπτωση.`,
+  },
+  'PermissionExplanation.roleCreateDenied': {
+    EN: 'The current role does not grant this creation operation.',
+    EL: 'Ο τρέχων ρόλος δεν παρέχει δικαίωμα για τη συγκεκριμένη δημιουργία εγγραφής.',
+  },
+  'PermissionExplanation.administrationRestricted': {
+    EN: 'System administration access does not permit this operation.',
+    EL: 'Τα δικαιώματα διαχείρισης συστήματος δεν επιτρέπουν την ενέργεια.',
+  },
+  'PermissionExplanation.platformDenied': {
+    EN: 'The required platform permission is not granted.',
+    EL: 'Δεν έχει εκχωρηθεί το απαιτούμενο δικαίωμα στην πλατφόρμα.',
+  },
+  'PermissionExplanation.collectionGrantDenied': {
+    EN: 'Creation is not authorized for this collection.',
+    EL: 'Δεν επιτρέπεται η δημιουργία εγγραφής στη συλλογή.',
+  },
+  'PermissionExplanation.collectionReadDenied': {
+    EN: 'Opening the List is not permitted; record-specific Read authority may still apply.',
+    EL: 'Δεν επιτρέπεται το άνοιγμα της λίστας· ενδέχεται να επιτρέπεται η ανάγνωση συγκεκριμένων εγγραφών.',
+  },
+  'PermissionExplanation.ownerCollectionRead': {
+    EN: 'Read through the master; related records must be readable.',
+    EL: 'Ανάγνωση μέσω της κύριας εγγραφής· απαιτείται πρόσβαση στις σχετικές εγγραφές.',
+  },
+  'PermissionExplanation.ownerCollectionInitial': {
+    EN: 'Initial membership follows master Create; related records must be readable.',
+    EL: 'Οι αρχικές συσχετίσεις ακολουθούν τη Δημιουργία της κύριας εγγραφής· απαιτείται πρόσβαση στις σχετικές εγγραφές.',
+  },
+  'PermissionExplanation.ownerCollectionEdit': {
+    EN: 'Membership changes require master Read and Update; all current members must be readable.',
+    EL: 'Οι αλλαγές συσχετίσεων απαιτούν Ανάγνωση και Ενημέρωση της κύριας εγγραφής και πρόσβαση σε όλες τις υφιστάμενες σχετικές εγγραφές.',
+  },
+  'PermissionExplanation.ownerCollectionMasterReadDenied': {
+    EN: 'Master Read is denied.',
+    EL: 'Δεν επιτρέπεται η ανάγνωση της κύριας εγγραφής.',
+  },
+  'PermissionExplanation.ownerCollectionMasterReadScoped': {
+    EN: 'Master Read is restricted; see its Read permission.',
+    EL: 'Η ανάγνωση της κύριας εγγραφής περιορίζεται· βλ. το αντίστοιχο δικαίωμα ανάγνωσης.',
+  },
+  'PermissionExplanation.ownerCollectionSupportingDenied': {
+    EN: 'Supporting record mutations are restricted in this context.',
+    EL: 'Οι μεταβολές των υποστηρικτικών εγγραφών περιορίζονται σε αυτό το πλαίσιο.',
+  },
+  'PermissionExplanation.ownerCollectionSupportingReadDenied': {
+    EN: 'Required related-record access is not available.',
+    EL: 'Δεν παρέχεται η απαιτούμενη πρόσβαση στις σχετικές εγγραφές.',
+  },
+  'PermissionExplanation.ownerCollectionSupportingReadScoped': {
+    EN: 'Related-record Read is restricted; see the supporting Entities’ Read permissions.',
+    EL: 'Η ανάγνωση σχετικών εγγραφών περιορίζεται· βλ. τα δικαιώματα ανάγνωσης των υποστηρικτικών οντοτήτων.',
+  },
+  'PermissionExplanation.ownerCollectionSupportingListDenied': {
+    EN: 'Editor unavailable: related List access denied; individual records may still be readable.',
+    EL: 'Η επεξεργασία δεν είναι διαθέσιμη: δεν επιτρέπεται η πρόσβαση στη σχετική λίστα· ενδέχεται να επιτρέπεται η ανάγνωση συγκεκριμένων εγγραφών.',
+  },
+  'PermissionExplanation.panoptesOrganizationUnavailable': {
+    EN: 'No validated Panoptes organization is available for delegated authority.',
+    EL: 'Δεν υπάρχει επαληθευμένη οργανωτική υπαγωγή στον Πανόπτη για την εκχώρηση οργανωτικών δικαιωμάτων.',
+  },
+  'PermissionExplanation.panoptesPrincipalRead': {
+    EN: `Read ${principals.EN} in {organization} and its descendants, and the organization’s ancestors.`,
+    EL: `Ανάγνωση ${principalsGenitive.EL.toLowerCase()} στην οργανωτική ιεραρχία της {organization}, στους απογόνους και στους προγόνους της.`,
+  },
+  'PermissionExplanation.panoptesUserRead': {
+    EN: 'Read Users linked to the hierarchy of {organization}, plus eligible unassociated Panoptes Users created by this user.',
+    EL: 'Ανάγνωση χρηστών που συνδέονται με την ιεραρχία της {organization}, καθώς και επιλέξιμων ασύνδετων χρηστών του Πανόπτη που δημιούργησε ο συγκεκριμένος χρήστης.',
+  },
+  'PermissionExplanation.panoptesUserCreate': {
+    EN: 'Create Users in Panoptes within {organization} and its descendants.',
+    EL: 'Δημιουργία χρηστών στον Πανόπτη εντός της {organization} και των απογόνων της.',
+  },
+  'PermissionExplanation.panoptesPrincipalCreate': {
+    EN: `Create ${principals.EN} in the hierarchy of {organization}.`,
+    EL: `Δημιουργία ${principalsGenitive.EL.toLowerCase()} στην ιεραρχία της {organization}.`,
+  },
+  'PermissionExplanation.panoptesUserUpdate': {
+    EN: 'Update eligible ordinary Users in {organization} and its descendants, or eligible unassociated Panoptes Users created by this user.',
+    EL: 'Ενημέρωση επιλέξιμων απλών χρηστών της {organization} και των απογόνων της ή επιλέξιμων ασύνδετων χρηστών του Πανόπτη που δημιούργησε ο συγκεκριμένος χρήστης.',
+  },
+  'PermissionExplanation.panoptesUserDelete': {
+    EN: 'Delete eligible ordinary Users created by this user, within {organization} and its descendants or still unassociated in Panoptes. Self-deletion is prohibited.',
+    EL: 'Διαγραφή επιλέξιμων απλών χρηστών που δημιούργησε ο συγκεκριμένος χρήστης, εντός της {organization} και των απογόνων της ή ακόμη ασύνδετων στον Πανόπτη. Απαγορεύεται η διαγραφή του ίδιου λογαριασμού.',
+  },
+  'PermissionExplanation.panoptesPrincipalUpdate': {
+    EN: 'Update eligible descendants of {organization}, unlinked or linked to ordinary Users within that hierarchy. The organizational anchor, this user’s own Person and ancestors are excluded.',
+    EL: 'Ενημέρωση επιλέξιμων απογόνων της {organization}, ασύνδετων ή συνδεδεμένων με απλούς χρήστες αυτής της ιεραρχίας. Εξαιρούνται η εταιρεία αναφοράς, το φυσικό πρόσωπο του συγκεκριμένου χρήστη και οι πρόγονοι.',
+  },
+  'PermissionExplanation.panoptesPrincipalDelete': {
+    EN: 'Delete eligible descendants of {organization} created by this user, unlinked or linked to ordinary Users within that hierarchy. The organizational anchor, this user’s own Person and ancestors are excluded. Dependent records are also checked.',
+    EL: 'Διαγραφή επιλέξιμων απογόνων της {organization} που δημιούργησε ο συγκεκριμένος χρήστης, ασύνδετων ή συνδεδεμένων με απλούς χρήστες αυτής της ιεραρχίας. Εξαιρούνται η εταιρεία αναφοράς, το φυσικό πρόσωπο του χρήστη και οι πρόγονοι. Ελέγχονται και οι εξαρτώμενες εγγραφές.',
+  },
+  'PermissionExplanation.platformExecution': {
+    EN: 'Execution of this platform is permitted.',
+    EL: 'Επιτρέπεται η εκτέλεση της πλατφόρμας.',
+  },
+  'PermissionExplanation.platformInspection': {
+    EN: 'Default inspection of platform entities is permitted, subject to entity-specific restrictions.',
+    EL: 'Επιτρέπεται η προεπιλεγμένη προβολή οντοτήτων της πλατφόρμας, με τους ειδικούς περιορισμούς κάθε οντότητας.',
+  },
+  'PermissionExplanation.platformModification': {
+    EN: 'Default modification of platform entities is permitted, subject to entity-specific restrictions.',
+    EL: 'Επιτρέπεται η προεπιλεγμένη τροποποίηση οντοτήτων της πλατφόρμας, με τους ειδικούς περιορισμούς κάθε οντότητας.',
+  },
+  'PermissionExplanation.administrationFull': {
+    EN: 'Full system administration access, subject to entity-specific restrictions.',
+    EL: 'Πλήρη δικαιώματα διαχείρισης συστήματος, με τους ειδικούς περιορισμούς κάθε οντότητας.',
+  },
+  'PermissionExplanation.administrationReadOnly': {
+    EN: 'System administration inspection only; administrative modification is not granted.',
+    EL: 'Μόνο προβολή της διαχείρισης συστήματος· δεν εκχωρείται δικαίωμα διαχειριστικής τροποποίησης.',
+  },
+  'PermissionExplanation.administrationScoped': {
+    EN: 'Administrative access varies by entity and operation.',
+    EL: 'Η πρόσβαση διαχείρισης διαφέρει ανά οντότητα και ενέργεια.',
+  },
+  'PermissionExplanation.administrationNone': {
+    EN: 'System administration access is not granted.',
+    EL: 'Δεν εκχωρείται πρόσβαση στη διαχείριση συστήματος.',
+  },
+  'PermissionExplanation.principalLicenseSummary': {
+    EN: `Read scope — ${principals.EN}: {principal}; ${licenses.EN}: {license}.`,
+    EL: `Πεδίο ανάγνωσης — ${principals.EL}: {principal}· ${licenses.EL}: {license}.`,
+  },
+  'PermissionExplanation.fieldLocked': {
+    EN: '{field}: locked.',
+    EL: '{field}: κλειδωμένο.',
+  },
+  'PermissionExplanation.fieldRequired': {
+    EN: '{field}: required.',
+    EL: '{field}: υποχρεωτικό.',
+  },
+  'PermissionExplanation.fieldOptional': {
+    EN: '{field}: optional.',
+    EL: '{field}: προαιρετικό.',
+  },
+  'PermissionExplanation.fieldAllowedValues': {
+    EN: '{field}: {values}.',
+    EL: '{field}: {values}.',
+  },
+  'PermissionExplanation.fieldReferenceValues': {
+    EN: '{field}: eligible targets — {values}.',
+    EL: '{field}: επιλέξιμοι στόχοι — {values}.',
+  },
+  'PermissionExplanation.recordScopeChecked': {
+    EN: 'Scope checked per record.',
+    EL: 'Το πεδίο πρόσβασης ελέγχεται ανά εγγραφή.',
+  },
+  'PermissionExplanation.listAdmissionOnly': {
+    EN: 'List access allowed; record access checked separately.',
+    EL: 'Η πρόσβαση στη λίστα επιτρέπεται· η πρόσβαση στις εγγραφές ελέγχεται χωριστά.',
+  },
+  'PermissionExplanation.referenceTargetsChecked': {
+    EN: 'Changed references must match allowed targets.',
+    EL: 'Οι τροποποιημένες αναφορές πρέπει να οδηγούν σε επιτρεπόμενους στόχους.',
+  },
+  'PermissionExplanation.fieldEditabilityChecked': {
+    EN: 'Fields must be writable in metadata.',
+    EL: 'Τα πεδία πρέπει να επιτρέπεται να τροποποιηθούν βάσει μεταδεδομένων.',
+  },
+  'PermissionExplanation.proposedStateChecked': {
+    EN: 'Final state checked before commit.',
+    EL: 'Η τελική κατάσταση ελέγχεται πριν από την οριστικοποίηση.',
+  },
+  'PermissionExplanation.creatorRelatedChanges': {
+    EN: 'Creator-based deletion: related changes require authorization.',
+    EL: 'Διαγραφή βάσει δημιουργού: απαιτείται εξουσιοδότηση για τις συναφείς αλλαγές.',
+  },
+  'PermissionExplanation.dataIntegrityChecked': {
+    EN: 'Subject to data integrity checks.',
+    EL: 'Ισχύουν οι έλεγχοι ακεραιότητας δεδομένων.',
+  },
+  'PermissionExplanation.sharedValueIndependent': {
+    EN: 'No independent shared-value write grant.',
+    EL: 'Δεν παρέχεται ανεξάρτητο δικαίωμα αλλαγής κοινών τιμών.',
+  },
+  'PermissionExplanation.scopeDetailsWithheld': {
+    EN: 'Scope details not disclosed.',
+    EL: 'Οι λεπτομέρειες του πεδίου πρόσβασης δεν εμφανίζονται.',
+  },
+  'PermissionExplanation.protectedAuthenticationFields': {
+    EN: 'Delegated ordinary writes cannot change protected authentication state.',
+    EL: 'Οι εκχωρημένες συνήθεις μεταβολές δεν επιτρέπεται να αλλάζουν την προστατευμένη κατάσταση ταυτοποίησης.',
+  },
+  'PermissionExplanation.identityAssignmentRestricted': {
+    EN: 'Identity links require separate Admin or delegated authority.',
+    EL: 'Οι συνδέσεις ταυτότητας απαιτούν χωριστή διαχειριστική ή εκχωρημένη εξουσιοδότηση.',
+  },
+  'PermissionExplanation.panoptesParentScope': {
+    EN: 'Parent must be in the authorized hierarchy.',
+    EL: 'Ο γονέας πρέπει να ανήκει στην επιτρεπόμενη ιεραρχία.',
+  },
+  'PermissionExplanation.conditionDelegatedUser': {
+    EN: 'Other ordinary Users',
+    EL: 'Άλλοι απλοί χρήστες',
+  },
+  'PermissionExplanation.conditionNotDelegatedUser': {
+    EN: 'Own or elevated User',
+    EL: 'Ίδιος ή προνομιούχος χρήστης',
+  },
+  'PermissionExplanation.conditionPrincipalType': {
+    EN: '{values}',
+    EL: '{values}',
+  },
+  'PermissionExplanation.conditionOtherPrincipalType': {
+    EN: 'Types other than {values}',
+    EL: 'Τύποι εκτός των {values}',
+  },
+  'PermissionExplanation.noEligibleValues': {
+    EN: 'none',
+    EL: 'κανένας',
+  },
+  'PermissionExplanation.organizationFallback': {
+    EN: 'the authorized Company',
+    EL: 'επιτρεπόμενης εταιρείας',
+  },
+  'PermissionExplanation.allowedValues': {
+    EN: 'Allowed values: {values}.',
+    EL: 'Επιτρεπόμενες τιμές: {values}.',
+  },
+  'PermissionExplanation.allowedRoles': {
+    EN: 'Allowed User roles: {values}.',
+    EL: 'Επιτρεπόμενοι ρόλοι χρηστών: {values}.',
+  },
+  'PermissionExplanation.allowedPrincipalTypes': {
+    EN: `Allowed ${principal.EN} types: {values}.`,
+    EL: `Επιτρεπόμενοι τύποι ${principalsGenitive.EL.toLowerCase()}: {values}.`,
+  },
+  'PermissionExplanation.unavailable': {
+    EN: 'Not available',
+    EL: 'Μη διαθέσιμο',
   },
   SessionExpired: {
     EN: 'Your session has expired. Please sign in again.',
@@ -665,6 +1151,14 @@ export const CM_TEXT = {
     EL: 'Η αποσύνδεση δεν επιβεβαιώθηκε. Η συνεδρία έχει αποκλειστεί. Δοκιμάστε ξανά.',
   },
   CheckingConnectivity: { EN: 'Checking connectivity…', EL: 'Έλεγχος σύνδεσης…' },
+  CheckingEjs1PageResources: {
+    EN: 'Checking EJS1 page resources…',
+    EL: 'Έλεγχος πόρων σελίδας EJS1…',
+  },
+  Ejs1RecoveryIncomplete: {
+    EN: 'EJS1 recovery is incomplete. Retry when the UI host is available.',
+    EL: 'Η ανάκτηση του EJS1 δεν ολοκληρώθηκε. Δοκιμάστε ξανά όταν ο διακομιστής UI είναι διαθέσιμος.',
+  },
   ManatOsStillUnavailable: {
     EN: 'ManatOS is still unavailable.',
     EL: 'Το ManatOS παραμένει μη διαθέσιμο.',
@@ -677,9 +1171,21 @@ export const CM_TEXT = {
     EN: 'Could not close the previous session. Retry when connected.',
     EL: 'Δεν ήταν δυνατή η λήξη της προηγούμενης συνεδρίας. Δοκιμάστε ξανά όταν αποκατασταθεί η σύνδεση.',
   },
+  OutageWorkspaceRetained: {
+    EN: 'Access is suspended. Open work is retained in this window while the session is recovered.',
+    EL: 'Η πρόσβαση έχει ανασταλεί. Η ανοιχτή εργασία διατηρείται σε αυτό το παράθυρο μέχρι την ανάκτηση της συνεδρίας.',
+  },
+  OutageReauthenticate: {
+    EN: 'Connected. Sign in again with the original account to recover your workspace.',
+    EL: 'Η σύνδεση αποκαταστάθηκε. Συνδεθείτε ξανά με τον αρχικό λογαριασμό για να ανακτήσετε τον χώρο εργασίας σας.',
+  },
   AccessRevokedPollingStopped: {
     EN: 'Access permissions have been revoked. Automatic API polling has stopped.',
     EL: 'Οι άδειες πρόσβασης έχουν ανακληθεί. Ο αυτόματος έλεγχος API έχει σταματήσει.',
+  },
+  OutageAccessSuspended: {
+    EN: 'Access is suspended. Connectivity is checked automatically when this window is active.',
+    EL: 'Η πρόσβαση έχει ανασταλεί. Η σύνδεση ελέγχεται αυτόματα όταν αυτό το παράθυρο είναι ενεργό.',
   },
   SystemUnavailableTitle: {
     EN: 'System unavailable - ManatOS',

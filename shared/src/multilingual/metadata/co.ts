@@ -1,3 +1,5 @@
+import { EN_TEXT } from './en.js';
+
 /** ManatOS metadata text catalogue. Source-owned, shared by API and UI builds. */
 export const CO_TEXT = {
   'domain.companyPlatform.shortName.ManatOS': { EN: 'ManatOS', EL: 'ManatOS' },
@@ -6,10 +8,12 @@ export const CO_TEXT = {
     EL: 'Σημασιολογική βάση για επιχειρησιακές πλατφόρμες και εφαρμογές',
   },
   'domain.companyPlatform.text.Users': { EN: 'Users', EL: 'Χρήστες' },
-  'domain.companyPlatform.text.Principals': { EN: 'Principals', EL: 'Οντότητες' },
+  'domain.companyPlatform.text.Principals':
+    EN_TEXT['manatos.principals.principals.pluralLabel.Principals'],
   'domain.companyPlatform.text.Configuration': { EN: 'Configuration', EL: 'Παραμετροποίηση' },
   'domain.companyPlatform.text.Configuration.2': { EN: 'Configuration', EL: 'Παραμετροποίηση' },
-  'domain.companyPlatform.text.Licenses': { EN: 'Licenses', EL: 'Άδειες' },
+  'domain.companyPlatform.text.Licenses':
+    EN_TEXT['manatos.licensing.licenses.pluralLabel.Licenses'],
   'domain.companyPlatform.text.Company': { EN: 'Company', EL: 'Εταιρεία' },
   'domain.companyPlatform.text.Help': { EN: 'Help', EL: 'Βοήθεια' },
   'Company.Name': { EN: 'ManatOS Operational Solutions', EL: 'ManatOS Operational Solutions' },
@@ -39,8 +43,8 @@ export const CO_TEXT = {
   'Navigation.OpenAdministration': { EN: 'Open administration', EL: 'Άνοιγμα διαχείρισης' },
   'Navigation.ManageUsers': { EN: 'Manage users', EL: 'Διαχείριση χρηστών' },
   'Navigation.ManagePrincipals': {
-    EN: 'Manage principals and organizations',
-    EL: 'Διαχείριση οντοτήτων και οργανισμών',
+    EN: `Manage ${EN_TEXT['manatos.principals.principals.pluralLabel.Principals'].EN.toLowerCase()} and organizations`,
+    EL: `Διαχείριση ${EN_TEXT['manatos.principals.principals.pluralLabel.PrincipalsGenitive'].EL.toLowerCase()} και οργανισμών`,
   },
   'Navigation.SystemSettings': { EN: 'System settings', EL: 'Ρυθμίσεις συστήματος' },
   'Navigation.ManageSystemSettings': {
@@ -60,7 +64,10 @@ export const CO_TEXT = {
     EN: 'Manage external authentication providers',
     EL: 'Διαχείριση εξωτερικών παρόχων ταυτοποίησης',
   },
-  'Navigation.ManageLicenses': { EN: 'Manage licenses', EL: 'Διαχείριση αδειών' },
+  'Navigation.ManageLicenses': {
+    EN: `Manage ${EN_TEXT['manatos.licensing.licenses.pluralLabel.Licenses'].EN.toLowerCase()}`,
+    EL: `Διαχείριση ${EN_TEXT['manatos.licensing.licenses.pluralLabel.LicensesGenitive'].EL.toLowerCase()}`,
+  },
   'Navigation.Preferences': { EN: 'Preferences', EL: 'Προτιμήσεις' },
   'Navigation.OpenPreferences': {
     EN: 'Open website user preferences',

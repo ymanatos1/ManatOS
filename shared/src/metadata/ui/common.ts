@@ -1,3 +1,5 @@
+import { sysBOLicensesMetadata } from '../bo/manatos/licensing/bo-licenses.js';
+import type { ManatOSObjectMetadata } from '../bo/types.js';
 import type { SysBOUIRecordTabMetadata } from './types.js';
 /**
  * Framework-neutral SysBO UI metadata registry used by the metadata-driven
@@ -123,6 +125,23 @@ export const generalTab = (content: readonly import('./types.js').SysBOUITabCont
     content,
   });
 
+/** Canonical UIS loaded-empty visibility rule for ordinary List View selectors.
+ * As in Related Entries, Refresh remains in the header across all states.
+ * The expression reads only the existing CTX List state and data.
+ */
+export const standardListRefreshViewVisible = {
+  expression:
+    '!(state.list.loadSucceeded === true && state.list.loading === false && ' +
+    'state.list.error === null && state.list.total === 0 && data.list.length === 0)',
+} as const;
+
+/** Related/embedded List empty-result expression now controls only the View
+ * selector. The same header Refresh remains visible in all collection states.
+ * The collection is the existing CTX-backed value, never a second state owner. */
+export const standardRelatedListRefreshViewVisible = {
+  expression: '!(complete === true && loading === false && !error && rows.length === 0)',
+} as const;
+
 export const standardAddAction = (label = '@CM.AddNew') =>
   ({
     visible: { expression: 'permissions.create === true' },
@@ -174,13 +193,16 @@ export const systemTab = (): SysBOUIRecordTabMetadata =>
   tab('system', '@CM.SystemDetails', 900, {
     icon: 'clock-history',
     layout: 'summary',
-    content: ['id', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy'].map((field) => ({
-      kind: 'field' as const,
-      field,
-    })),
+    content: ['id', 'platformId', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy'].map(
+      (field) => ({ kind: 'field' as const, field }),
+    ),
   });
 
 export const systemFieldOverrides = {
+  id: { presentation: { mode: 'summary' as const, icon: 'fingerprint' as const } },
+  platformId: {
+    presentation: { mode: 'summary' as const, emptyText: '—', emptyTextKey: '@CM.AllPlatforms' },
+  },
   createdAt: {
     presentation: { mode: 'summary' as const, format: 'datetime-elapsed' as const, emptyText: '—' },
   },
@@ -188,54 +210,98 @@ export const systemFieldOverrides = {
     // Actor/user names are presentation semantics, not entity-specific logic.
     // Every metadata-driven System details summary therefore gets the same
     // compact read-only name treatment through the shared summary renderer.
-    presentation: { mode: 'summary' as const, format: 'name' as const, emptyText: '—' },
+    presentation: {
+      mode: 'summary' as const,
+      format: 'name' as const,
+      nameEntityKey: 'sys-users',
+      icon: 'person-circle' as const,
+      emptyText: '—',
+    },
   },
   updatedAt: {
     presentation: { mode: 'summary' as const, format: 'datetime-elapsed' as const, emptyText: '—' },
   },
   updatedBy: {
-    presentation: { mode: 'summary' as const, format: 'name' as const, emptyText: '—' },
+    presentation: {
+      mode: 'summary' as const,
+      format: 'name' as const,
+      nameEntityKey: 'sys-users',
+      icon: 'person-circle' as const,
+      emptyText: '—',
+    },
   },
 } as const;
 
-export const relatedLicensesCollection = (filterField: 'principalId' | 'applicationId') => ({
-  label: '@EN.manatos.licensing.licenses.pluralLabel.Licenses' /* Licenses */,
-  icon: 'key',
-  rowIcon: 'key',
-  entityKey: 'sys-licenses',
-  source: {
-    kind: 'entity-query' as const,
-    filterField,
-    currentField: 'id',
-    pageSize: 100,
-    sort: 'name',
-    direction: 'asc' as const,
-  },
-  relatedListView: 'default',
-  relatedListViews: {
-    default: {
-      layout: 'table-list' as const,
-      rowIcon: 'key',
-      rowHref: '/bo/sys-licenses/{id}',
-      emptyText: 'No related licenses.',
-      fields: {
-        name: {},
-        ...(filterField === 'principalId'
-          ? {
-              applicationId: {
-                label: '@EN.manatos.licensing.licenses.label.Application' /* Application */,
-              },
-            }
-          : {
-              principalId: {
-                label: '@EN.manatos.licensing.licenses.label.Customer' /* Customer */,
-              },
-            }),
-        platformId: {},
-        status: {},
-        validUntil: {},
-        enabled: {},
+/** Canonical inverse relationship source shared by every UI collection. */
+export function relatedCollectionSource<T>(
+  target: ManatOSObjectMetadata<T>,
+  relationshipKey: string,
+  pageSize = 100,
+  kind: 'entity-query' | 'value-object-query' = 'entity-query',
+) {
+  const relationship = target.relationships?.[relationshipKey];
+  if (
+    !relationship ||
+    !relationship.fields.length ||
+    relationship.fields.length !== relationship.references.fields.length
+  )
+    throw new Error(`Invalid related relationship: ${target.key}.${relationshipKey}`);
+  return {
+    kind,
+    // Full canonical binding is authoritative. The legacy field pair remains
+    // available to EJS0's existing single-field collection loader.
+    relationshipKey,
+    filterField: relationship.fields[0]!,
+    currentField: relationship.references.fields[0]!,
+    pageSize,
+  };
+}
+
+export const relatedLicensesCollection = (
+  relationship: 'principal' | 'application' | 'principalId' | 'applicationId',
+) => {
+  const relationshipKey =
+    relationship === 'principalId'
+      ? 'principal'
+      : relationship === 'applicationId'
+        ? 'application'
+        : relationship;
+  return {
+    label: '@EN.manatos.licensing.licenses.pluralLabel.Licenses' /* Licenses */,
+    icon: 'key',
+    rowIcon: 'key',
+    entityKey: 'sys-licenses',
+    source: {
+      ...relatedCollectionSource(sysBOLicensesMetadata, relationshipKey),
+      sort: 'name',
+      direction: 'asc' as const,
+    },
+    relatedListView: 'default',
+    relatedListViews: {
+      default: {
+        layout: 'table-list' as const,
+        rowIcon: 'key',
+        rowHref: '/bo/sys-licenses/{id}',
+        emptyText: 'No related licenses.',
+        fields: {
+          name: {},
+          ...(relationshipKey === 'principal'
+            ? {
+                applicationId: {
+                  label: '@EN.manatos.licensing.licenses.label.Application' /* Application */,
+                },
+              }
+            : {
+                principalId: {
+                  label: '@EN.manatos.licensing.licenses.label.Customer' /* Customer */,
+                },
+              }),
+          licensedPlatformId: {},
+          status: {},
+          validUntil: {},
+          enabled: {},
+        },
       },
     },
-  },
-});
+  };
+};

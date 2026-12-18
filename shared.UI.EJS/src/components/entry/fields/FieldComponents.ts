@@ -1,4 +1,8 @@
-import type { UiEntryFieldHistory, UiEntryFieldPresentation } from '@manatos/shared-ui';
+import type {
+  UiEntryFieldHistory,
+  UiEntryFieldPresentation,
+  UiRuntimeCatalogue,
+} from '@manatos/shared-ui';
 import { BooleanField } from './types/BooleanField.js';
 import { DateField } from './types/DateField.js';
 import { DatetimeField } from './types/DatetimeField.js';
@@ -74,6 +78,7 @@ export function updateEntryFieldControl(
   root: HTMLElement,
   field: UiEntryFieldPresentation,
   history?: UiEntryFieldHistory,
+  runtime?: UiRuntimeCatalogue,
 ): void {
   const slot = root.querySelector<HTMLElement>('[data-entry-typed-field]');
   const component = slot && mounted.get(slot);
@@ -82,8 +87,8 @@ export function updateEntryFieldControl(
     slot.setAttribute('aria-label', field.label);
     const control = slot.querySelector<HTMLElement>('[data-entry-control]');
     control?.setAttribute('aria-label', field.label);
-    component.prepare(field);
-    component.update(field);
+    component.prepare(field, runtime);
+    component.updateProjection(field);
     component.updateHistory(history);
     if (control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement) {
       control.readOnly = field.readOnly;

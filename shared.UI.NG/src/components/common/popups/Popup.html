@@ -82,6 +82,7 @@
           <manatos-popup-body-outlet
             [kind]="definition.presentation?.content ?? 'standard'"
             [popup]="popup"
+            [nativeRoot]="nativeRoot()"
             [featureContext]="popupFeatureContext()"
             [tab]="tab"
             [contentContext]="staticContentContext()"

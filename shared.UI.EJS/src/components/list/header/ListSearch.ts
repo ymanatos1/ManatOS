@@ -1,6 +1,7 @@
+import { resolveMetadataText } from '@manatos/shared/modern';
 import type { ListNativeRoute } from '../ListNativeInteractions.js';
 import { renderNativeComponent } from '../../native-template.js';
-import type { MetadataLanguage } from '@manatos/shared';
+import type { MetadataLanguage } from '@manatos/shared/modern';
 import { multilingual, type UiListPageLevel } from '@manatos/shared-ui';
 /**
  * EJS Search owns its input template, native value route and focus-preserving
@@ -8,7 +9,9 @@ import { multilingual, type UiListPageLevel } from '@manatos/shared-ui';
  * value. Debug: listSearchValueRoutes and updateListSearch().
  */
 export function renderListSearch(language: MetadataLanguage = 'EN'): string {
-  return renderNativeComponent('ListSearch', { Label: language === 'EL' ? 'Αναζήτηση' : 'Search' });
+  return renderNativeComponent('ListSearch', {
+    Label: resolveMetadataText('@UIS.ListSearch', language),
+  });
 }
 
 /** Search control supplies the new value to one semantic search action.
@@ -28,13 +31,17 @@ export function updateListSearch(
   language: MetadataLanguage,
 ): void {
   const search = host.querySelector<HTMLInputElement>('[data-list-search]');
+  const hiddenLabel = host.querySelector<HTMLElement>(
+    '[data-list-layout="ListSearch"] .visually-hidden',
+  );
+  if (hiddenLabel) hiddenLabel.textContent = resolveMetadataText('@UIS.ListSearch', language);
   if (!search) return;
   const wanted = level.data.filters.search;
   if (search !== search.ownerDocument.activeElement && search.value !== wanted)
     search.value = wanted;
   const label = multilingual(language, []).resolve(level.control.entityName);
   search.placeholder = multilingual(language, []).format(
-    language === 'EL' ? 'Αναζήτηση {entity}' : 'Search {entity}',
+    resolveMetadataText('@UIS.ListSearchEntity', language),
     { entity: label.toLocaleLowerCase(language === 'EL' ? 'el' : 'en') },
   );
 }

@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { AuthenticationError } from '@manatos/shared';
+import { AuthenticationError } from '@manatos/shared/modern';
 
 import type { AuthorizationService } from '../../auth/authorization-service.js';
 import { sendQuery } from '../response.js';
@@ -18,9 +18,11 @@ export function createPlatformCapabilityRouter(authorization: AuthorizationServi
       throw new AuthenticationError();
     }
 
+    const assertCurrent = req.assertCommittedRead ?? authorization.beginCommittedRead();
     const platformId = String(req.params.platformId ?? '').trim();
     const capabilities = await authorization.platformCapabilities(req.auth, platformId);
 
+    assertCurrent();
     sendQuery(res, {
       platformId,
       capabilities,

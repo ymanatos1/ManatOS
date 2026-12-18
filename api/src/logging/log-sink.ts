@@ -19,5 +19,6 @@ export interface LogEntry {
  * unavailable. Implementations therefore handle their own I/O failures.
  */
 export interface LogSink {
-  write(entry: LogEntry): void;
+  /** Names of files actually written, if the sink has file destinations. */
+  write(entry: LogEntry): readonly string[] | void;
 }

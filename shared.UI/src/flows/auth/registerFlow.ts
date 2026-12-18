@@ -1,7 +1,6 @@
-import type { ContextTreeRuntime, ManatOSRuntimeRootContext } from '@manatos/shared';
 import type { ApiHandler, ExternalProviderCatalogue } from '../../api/apiHandler.js';
 import type { UiPublicExternalAuthProvider } from '../../popups/popup-definition.js';
-import type { UiPopupLevel } from '../../popups/popup-runtime.js';
+import type { UiPopupLevel } from '../../popups/popup-contracts.js';
 import type { UiSurfaceHandle, UiSurfaceManager } from '../../runtime/surface/uiSurfaceManager.js';
 import type { FlowExecution, FlowStepDefinition } from '../flowRunner.js';
 
@@ -9,7 +8,7 @@ import type { FlowExecution, FlowStepDefinition } from '../flowRunner.js';
 export class RegisterFlow {
   private providerRequest: AbortController | null = null;
   constructor(
-    private readonly context: ContextTreeRuntime<ManatOSRuntimeRootContext>,
+    private readonly isSignedIn: () => boolean,
     private readonly surfaces: UiSurfaceManager,
     private readonly api: ApiHandler,
   ) {}
@@ -18,7 +17,7 @@ export class RegisterFlow {
     return [
       {
         id: 'checkSignedIn',
-        run: () => (this.context.root().runtime.user ? { stop: true } : undefined),
+        run: () => (this.isSignedIn() ? { stop: true } : undefined),
       },
       {
         id: 'openRegisterPopup',

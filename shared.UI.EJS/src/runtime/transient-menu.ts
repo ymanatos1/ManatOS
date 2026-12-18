@@ -173,9 +173,18 @@ export class EjsTransientMenus {
     const filters = panel.classList.contains('manatos-list-filters');
     const views = panel.classList.contains('manatos-list-view-menu');
     const maxWidth = Math.max(0, view.innerWidth - margin * 2);
+    const illustratedChoices =
+      panel.classList.contains('manatos-enum-menu') &&
+      panel.querySelector('.manatos-field-option-image');
     const width = Math.min(
       maxWidth,
-      tools ? 240 : reference ? 420 : filters ? 500 : Math.max(rect.width, views ? 150 : 180),
+      tools
+        ? 240
+        : reference
+          ? 420
+          : filters
+            ? 500
+            : Math.max(rect.width, views ? 150 : illustratedChoices ? 304 : 180),
     );
     panel.style.width = `${width}px`;
     panel.style.minWidth = '0';
@@ -184,7 +193,10 @@ export class EjsTransientMenus {
     panel.style.margin = '0';
     panel.style.right = 'auto';
     panel.style.insetInlineEnd = 'auto';
-    const left = Math.max(margin, Math.min(rect.left, view.innerWidth - margin - width));
+    const preferredLeft = panel.classList.contains('manatos-entry-save-menu')
+      ? rect.right - width
+      : rect.left;
+    const left = Math.max(margin, Math.min(preferredLeft, view.innerWidth - margin - width));
     const below = Math.max(0, view.innerHeight - rect.bottom - margin - 4);
     const above = Math.max(0, rect.top - margin - 4);
     const heightCap = reference ? 370 : filters ? 440 : 320;

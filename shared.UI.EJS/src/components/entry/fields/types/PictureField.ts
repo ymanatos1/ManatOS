@@ -1,4 +1,4 @@
-import { resolveMetadataText } from '@manatos/shared';
+import { resolveMetadataText } from '@manatos/shared/modern';
 import {
   pictureEditorPolicy,
   type UiEntryFieldHistory,
@@ -15,7 +15,6 @@ export class PictureField extends EntryFieldComponent {
   }
   private editable = false;
   private fieldName = '';
-  private language = 'EN';
   private releasePicker: ReturnType<typeof setTimeout> | null = null;
   private pickerOpen = false;
   private choosing = false;
@@ -33,7 +32,6 @@ export class PictureField extends EntryFieldComponent {
   }
   override update(field: UiEntryFieldPresentation): void {
     this.fieldName = field.field;
-    this.language = field.language;
     this.editable = !field.readOnly;
     const value = field.value;
     const isPending =
@@ -56,33 +54,29 @@ export class PictureField extends EntryFieldComponent {
     const choose = this.root.querySelector<HTMLButtonElement>('[data-picture-choose]');
     if (choose) {
       choose.disabled = field.readOnly;
-      choose.title =
-        field.language === 'EL'
-          ? source
-            ? 'Κλικ για αντικατάσταση εικόνας'
-            : 'Κλικ για επιλογή εικόνας'
-          : source
-            ? 'Click to replace picture'
-            : 'Click to choose picture';
+      choose.title = resolveMetadataText(
+        source ? '@UIS.PictureClickReplaceImage' : '@UIS.PictureClickChooseImage',
+        field.language,
+      );
       choose.setAttribute('aria-label', choose.title);
     }
     const remove = this.root.querySelector<HTMLButtonElement>('[data-picture-delete]');
     if (remove) {
       remove.hidden = field.readOnly || !source;
-      remove.title = this.language === 'EL' ? 'Διαγραφή εικόνας' : 'Delete picture';
+      remove.title = resolveMetadataText('@UIS.PictureDeletePicture', field.language);
       remove.setAttribute('aria-label', remove.title);
     }
-    for (const [selector, english, greek] of [
-      ['[data-picture-undo]', 'Undo', 'Αναίρεση'],
-      ['[data-picture-redo]', 'Redo', 'Επανάληψη'],
+    for (const [selector, reference] of [
+      ['[data-picture-undo]', '@UIS.PictureUndo'],
+      ['[data-picture-redo]', '@UIS.PictureRedo'],
     ]) {
       const button = this.root.querySelector<HTMLButtonElement>(selector);
       if (button) {
-        button.title = this.language === 'EL' ? greek : english;
+        button.title = resolveMetadataText(reference, field.language);
         button.setAttribute('aria-label', button.title);
       }
     }
-    const policy = pictureEditorPolicy(field.entityKey, field.field);
+    const policy = pictureEditorPolicy(field.entityKey, field.field, this.runtimeCatalogue);
     const help = this.root.querySelector<HTMLElement>('[data-picture-help]');
     if (help)
       help.textContent = resolveMetadataText('@CM.PictureHelp', field.language)

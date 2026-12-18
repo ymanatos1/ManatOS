@@ -1,0 +1,11 @@
+<!-- One visible, inert occurrence for a declared but unfinished Entry component. -->
+<div
+  class="manatos-entry-deferred"
+  [attr.data-entry-layout-id]="item().layoutId"
+  [attr.data-entry-component-key]="item().component.key"
+  [style.--manatos-entry-span]="item().span"
+  role="status"
+>
+  <span>{{ item().label }}</span>
+  <small>{{ status(language()) }}</small>
+</div>

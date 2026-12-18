@@ -14,6 +14,6 @@ export class DateField extends EntryFieldComponent {
   override update(field: UiEntryFieldPresentation): void {
     const root = this.root;
     const input = root.querySelector<HTMLInputElement>('[data-entry-control]');
-    if (input) input.value = uiDateInputValue(field.value);
+    if (input) this.reconcileInput(input, uiDateInputValue(field.value), field);
   }
 }

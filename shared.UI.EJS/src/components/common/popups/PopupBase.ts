@@ -8,10 +8,14 @@ import {
 import { PopupContext } from '../../surfaces/PopupContext.js';
 import { PopupTitle, type MountedPopupTitle } from '../../surfaces/PopupTitle.js';
 import { PopupActions } from '../../surfaces/PopupActions.js';
-import type { ContextTreeRuntime, ManatOSRuntimeRootContext } from '@manatos/shared';
+import { createNativeEjsPopupOwner } from '../../surfaces/NativePopupOwner.js';
+import type { PopupPresentationRuntime } from '../../surfaces/PopupPresentationContracts.js';
 import {
-  UiPopupRuntime,
   multilingual,
+  isUiOutageRecoveryPrompt,
+  Ctx2UiRoot,
+  type Ctx2UiSurfaceRuntime,
+  type UiPageTemplateContext,
   type UiPopupDefinition,
   type UiPopupTabDefinition,
   type UiPopupText,
@@ -29,7 +33,8 @@ function text(value: UiPopupText | undefined, language: 'EN' | 'EL'): string {
 }
 
 interface MountedPopup {
-  readonly runtime: UiPopupRuntime;
+  readonly runtime: PopupPresentationRuntime;
+  readonly nativeSurface: Ctx2UiSurfaceRuntime | null;
   readonly context: PopupContext;
   readonly element: HTMLDivElement;
   readonly inputs: Map<string, Map<string, HTMLInputElement>>;
@@ -42,8 +47,7 @@ interface MountedPopup {
  * A concrete popup receives one immutable host boundary. Only the manager
  * owns the registry, popup stack, and cross-popup lifecycle decisions.
  */
-export interface EjsPopupHost {
-  readonly context: ContextTreeRuntime<ManatOSRuntimeRootContext>;
+interface EjsPopupHostCallbacks {
   readonly language: () => 'EN' | 'EL';
   readonly languages: () => readonly UiLanguageDefinition[];
   readonly revealContext?: (path: string) => boolean;
@@ -57,10 +61,17 @@ export interface EjsPopupHost {
   readonly closed: () => void;
 }
 
+/** A Popup presenter can receive ONE live owner; never a legacy shadow beside CTX2. */
+export type EjsPopupHost = EjsPopupHostCallbacks & {
+  readonly nativeRoot: Ctx2UiRoot;
+  readonly nativeParent?: Ctx2UiSurfaceRuntime | null;
+  readonly pageContext: () => UiPageTemplateContext;
+};
+
 /**
  * One EJS semantic popup instance, equivalent to NG1's PopupBase component.
  *
- * A popup owns one UiPopupRuntime and its one CTX #level, DOM, modal lease,
+ * A popup owns one Ctx2UiPopupRuntime and its physical #level, DOM, modal lease,
  * native credential controls, layout reconciliation, and event subscriptions.
  * Inactive tabs remain mounted and keep separate native inputs. The manager
  * decides whether closing is legal (nested surfaces) and in which order.
@@ -80,14 +91,10 @@ export class PopupBase {
     private readonly invocation: UiSurfaceOpenOptions,
     private readonly host: EjsPopupHost,
   ) {
+    if (!(host.nativeRoot instanceof Ctx2UiRoot) || typeof host.pageContext !== 'function')
+      throw new Error('Native EJS Popup requires its owner-bound page context callback.');
     this.actions = new PopupActions(host.language);
-    this.bodyRenderers = createPopupBodyRenderers(host.language, () => {
-      const company = host.context.root().company;
-      return {
-        company,
-        platform: company.platforms.find((item) => item.id === company.currentPlatform) ?? null,
-      };
-    });
+    this.bodyRenderers = createPopupBodyRenderers(host.language, () => host.pageContext());
   }
 
   /** Feature content registers at its concrete popup, not in generic popup infrastructure. */
@@ -95,7 +102,7 @@ export class PopupBase {
     this.bodyRenderers.register(kind, renderer);
   }
 
-  protected get popupRuntime(): UiPopupRuntime | null {
+  protected get popupRuntime(): PopupPresentationRuntime | null {
     return this.mounted?.runtime ?? null;
   }
 
@@ -112,8 +119,60 @@ export class PopupBase {
     return tab.title;
   }
 
+  /** The existing navigation buttons own their status and translated text. */
+  private updateTabNavigation(dialog: HTMLElement, runtime: PopupPresentationRuntime): void {
+    for (const button of dialog.querySelectorAll<HTMLButtonElement>(
+      '[data-ejs-popup-tab-button]',
+    )) {
+      const id = button.dataset['ejsPopupTabButton'] ?? '';
+      const view = runtime.views.find((candidate) => candidate.id === id);
+      button.hidden = !runtime.tabVisible(id);
+      button.disabled = runtime.level.state.busy || !runtime.canSelectTab(id);
+      button.classList.toggle('active', id === runtime.activeTab.id);
+      button.setAttribute('aria-current', String(id === runtime.activeTab.id));
+      if (!view) continue;
+      const icon = this.tabStatusIcon(id);
+      let indicator = button.querySelector('i');
+      if (icon) {
+        if (!indicator) {
+          indicator = button.ownerDocument.createElement('i');
+          indicator.setAttribute('aria-hidden', 'true');
+          button.insertBefore(indicator, button.firstChild);
+        }
+        const className = `bi ${icon} me-1`;
+        if (indicator.className !== className) indicator.className = className;
+      } else indicator?.remove();
+      if (button.hidden) continue;
+      const label = text(this.displayTitle(view).title, this.host.language());
+      const copy = button.lastChild;
+      if (copy?.nodeType === 3) {
+        if (copy.textContent !== label) copy.textContent = label;
+      } else button.append(button.ownerDocument.createTextNode(label));
+    }
+  }
+
+  /** Localize only the selected panel; its mounted siblings retain their locale. */
+  private refreshPanelLanguage(panel: HTMLElement, runtime: PopupPresentationRuntime): void {
+    const language = this.host.language();
+    const label = text(this.displayTitle(runtime.activeTab).title, language);
+    if (panel.getAttribute('aria-label') !== label) panel.setAttribute('aria-label', label);
+    if (panel.dataset['popupLanguage'] === language) return;
+    panel.dataset['popupLanguage'] = language;
+    this.bodyRenderers
+      .resolve(runtime.definition.presentation?.content ?? 'standard')
+      .refreshLanguage?.(panel, runtime, language, (id) => {
+        const mounted = this.mounted;
+        if (mounted?.runtime === runtime) mounted.context.reconcileTabLayout(id);
+      });
+  }
+
   get levelPath(): string | null {
     return this.mounted?.runtime.levelPath ?? null;
+  }
+
+  /** Actual CTX2 owner for nested EJS surfaces; never a reconstructed path owner. */
+  get nativeSurface(): Ctx2UiSurfaceRuntime | null {
+    return this.mounted?.nativeSurface ?? null;
   }
 
   /** Refresh only this popup, without iterating or modifying the manager stack. */
@@ -157,10 +216,19 @@ export class PopupBase {
     const { name, definition, invocation } = this;
     const presentation = definition.presentation?.content ?? 'standard';
     const variant = definition.presentation?.variant;
-    const runtime = new UiPopupRuntime(this.host.context, definition, null, invocation);
-    const popupContext = new PopupContext(runtime);
+    // Preflight the DOM host before allocating a native physical Popup owner.
     const element = document.createElement('div');
     element.className = 'ejs-semantic-popup-backdrop';
+    if (isUiOutageRecoveryPrompt(name, invocation))
+      element.setAttribute('data-outage-recovery', '');
+    const owner = createNativeEjsPopupOwner(
+      this.host.nativeRoot,
+      definition,
+      invocation,
+      this.host.nativeParent ?? null,
+    );
+    const runtime = owner.runtime;
+    const popupContext = new PopupContext(runtime);
     // NG1 keeps every hidden tab mounted. Each tab owns native fields independently.
     const inputs = new Map<string, Map<string, HTMLInputElement>>();
     // Preserve native field elements between hidden-tab changes; sensitive values never enter CTX.
@@ -241,8 +309,8 @@ export class PopupBase {
       if (disposed) return;
       // Flow-driven closure must work while busy; user dismissal must not.
       if (
-        runtime.level.state.busy &&
-        (reason === 'button' || reason === 'x' || reason === 'backdrop' || reason === 'escape')
+        (reason === 'button' || reason === 'x' || reason === 'backdrop' || reason === 'escape') &&
+        runtime.level.state.busy
       )
         return;
       disposed = true;
@@ -256,7 +324,9 @@ export class PopupBase {
       };
       // The disposing Flow observer must see the final #control.result while
       // CTX is still alive. Even a throwing observer must not leak the modal.
-      cleanup(() => runtime.setClosingResult(reason, actionId));
+      cleanup(() => {
+        if (owner.nativeSurface?.isActive) runtime.setClosingResult(reason, actionId);
+      });
       cleanup(() => runtime.dispose());
       cleanup(() => this.onDisposed());
       cleanup(() => mounted.unsubscribe());
@@ -363,11 +433,12 @@ export class PopupBase {
 
           // Build every semantic tab once, including its embedded components.
           // Each tab has an independent native credential map, while all tabs
-          // publish safe projections into the one UiPopupRuntime CTX level.
+          // publish safe projections into the one physical CTX2 Popup level.
           for (const declaredTab of runtime.views) {
             const panel = document.createElement('section');
             panel.className = 'register-tab';
             panel.dataset.ejsTabPanel = declaredTab.id;
+            panel.dataset.popupLanguage = this.host.language();
             panel.setAttribute('role', 'tabpanel');
             panel.setAttribute(
               'aria-label',
@@ -415,29 +486,7 @@ export class PopupBase {
         dialog.dataset.popupActiveTab = tab.id;
         dialog.setAttribute('aria-label', text(this.displayTitle(tab).title, this.host.language()));
         this.title?.updateTitle(this.displayTitle(tab));
-        for (const button of dialog.querySelectorAll<HTMLButtonElement>(
-          '[data-ejs-popup-tab-button]',
-        )) {
-          const id = button.dataset['ejsPopupTabButton'] ?? '';
-          const view = runtime.views.find((candidate) => candidate.id === id);
-          const available = runtime.canSelectTab(id);
-          button.hidden = !runtime.tabVisible(id);
-          button.disabled = runtime.level.state.busy || !available;
-          button.classList.toggle('active', id === tab.id);
-          button.setAttribute('aria-current', String(id === tab.id));
-          if (view) {
-            const label = text(this.displayTitle(view).title, this.host.language());
-            const icon = this.tabStatusIcon(id);
-            button.replaceChildren();
-            if (icon) {
-              const indicator = document.createElement('i');
-              indicator.className = `bi ${icon} me-1`;
-              indicator.setAttribute('aria-hidden', 'true');
-              button.append(indicator);
-            }
-            button.append(document.createTextNode(label));
-          }
-        }
+        this.updateTabNavigation(dialog, runtime);
 
         const panel = panels.get(tab.id);
         if (!panel) return;
@@ -446,8 +495,8 @@ export class PopupBase {
           candidate.hidden = !selected;
           candidate.style.display = selected ? '' : 'none';
         }
-        const actions = this.actions;
-        actions.update(panel, runtime, tab);
+        this.refreshPanelLanguage(panel, runtime);
+        this.actions.update(panel, runtime, tab);
         this.title?.updateBusy(runtime.level.state.busy);
         this.bodyRenderers.resolve(presentation).update?.(panel, runtime);
         if (changingTab) {
@@ -470,9 +519,16 @@ export class PopupBase {
         composing = false;
       }
     };
-    const unsubscribe = runtime.subscribe(render);
+    let unsubscribe: () => void;
+    try {
+      unsubscribe = runtime.subscribe(render);
+    } catch (error) {
+      runtime.dispose();
+      throw error;
+    }
     const mounted: MountedPopup = {
       runtime,
+      nativeSurface: owner.nativeSurface,
       context: popupContext,
       element,
       inputs,
@@ -519,37 +575,51 @@ export class PopupBase {
       throw error;
     }
 
+    // A visible DOM shell does not imply its canonical CTX2 owner survived.
+    const isOpen = (): boolean => !disposed && owner.nativeSurface?.isActive === true;
     return {
       name,
       levelPath: runtime.levelPath,
       instanceId: runtime.instanceId,
-      isOpen: () => !disposed,
+      isOpen,
       close,
       setBusy: (value) => {
-        if (!disposed) runtime.setBusy(value);
+        if (isOpen()) runtime.setBusy(value);
       },
-      onEvent: (listener: UiSurfaceEventListener<UiPopupLevel>) => runtime.onSurfaceEvent(listener),
+      setNotice: (value, tone) => {
+        if (isOpen()) runtime.setNotice(value, tone);
+      },
+      onEvent: (listener: UiSurfaceEventListener<UiPopupLevel>) => owner.onEvent(listener),
       setResource: (resource, value) => {
-        if (!disposed) runtime.setResource(resource, value);
+        if (isOpen()) runtime.setResource(resource, value);
       },
       setResourceStatus: (resource, status, error) => {
-        if (!disposed) runtime.setResourceStatus(resource, status, error);
+        if (isOpen()) runtime.setResourceStatus(resource, status, error);
       },
-      // The generic surface contract retains these methods for existing Flows;
-      // the selected registered presenter owns the native credential policy.
+      // A retired owner cannot expose inputs, even before DOM cleanup completes.
       readSignInCredentials: () =>
-        this.bodyRenderers.resolve(presentation).credentials?.readSignInCredentials(inputs) ?? null,
+        isOpen()
+          ? (this.bodyRenderers.resolve(presentation).credentials?.readSignInCredentials(inputs) ??
+            null)
+          : null,
       readRegisterCredentials: () =>
-        this.bodyRenderers.resolve(presentation).credentials?.readRegisterCredentials(inputs) ??
-        null,
+        isOpen()
+          ? (this.bodyRenderers
+              .resolve(presentation)
+              .credentials?.readRegisterCredentials(inputs) ?? null)
+          : null,
       readChangePasswordCredentials: () =>
-        this.bodyRenderers
-          .resolve(presentation)
-          .credentials?.readChangePasswordCredentials(inputs) ?? null,
+        isOpen()
+          ? (this.bodyRenderers
+              .resolve(presentation)
+              .credentials?.readChangePasswordCredentials(inputs) ?? null)
+          : null,
       readResetPasswordCredentials: () =>
-        this.bodyRenderers
-          .resolve(presentation)
-          .credentials?.readResetPasswordCredentials(inputs) ?? null,
+        isOpen()
+          ? (this.bodyRenderers
+              .resolve(presentation)
+              .credentials?.readResetPasswordCredentials(inputs) ?? null)
+          : null,
     };
   }
 
@@ -561,44 +631,21 @@ export class PopupBase {
     const dialog = element.querySelector<HTMLElement>('[role="dialog"]');
     this.title?.updateTitle(this.displayTitle(runtime.activeTab));
     this.title?.updateLanguage();
-    // Rendering capabilities own localization; host only broadcasts a language change.
-    this.bodyRenderers
-      .resolve(runtime.definition.presentation?.content ?? 'standard')
-      .refreshLanguage?.(element, runtime, this.host.language(), (id) => {
-        if (this.mounted === mounted) mounted.context.reconcileTabLayout(id);
-      });
     this.title?.updateDebugger(this.debuggerAvailable, this.host.isDebuggerForeground());
-    for (const panel of element.querySelectorAll<HTMLElement>('[data-ejs-tab-panel]')) {
-      const tab = runtime.views.find((item) => item.id === panel.dataset['ejsTabPanel']);
-      if (tab)
-        panel.setAttribute('aria-label', text(this.displayTitle(tab).title, this.host.language()));
-    }
-    dialog?.setAttribute(
-      'aria-label',
-      text(this.displayTitle(runtime.activeTab).title, this.host.language()),
-    );
-    for (const button of element.querySelectorAll<HTMLButtonElement>(
-      '[data-ejs-popup-tab-button]',
-    )) {
-      const tab = runtime.views.find((item) => item.id === button.dataset['ejsPopupTabButton']);
-      if (tab) {
-        const icon = this.tabStatusIcon(tab.id);
-        button.replaceChildren();
-        if (icon) {
-          const indicator = document.createElement('i');
-          indicator.className = `bi ${icon} me-1`;
-          indicator.setAttribute('aria-hidden', 'true');
-          button.append(indicator);
-        }
-        button.append(
-          document.createTextNode(text(this.displayTitle(tab).title, this.host.language())),
-        );
-      }
+    if (dialog) {
+      dialog.setAttribute(
+        'aria-label',
+        text(this.displayTitle(runtime.activeTab).title, this.host.language()),
+      );
+      this.updateTabNavigation(dialog, runtime);
     }
     const currentPanel = element.querySelector<HTMLElement>(
       `[data-ejs-tab-panel="${runtime.activeTab.id}"]`,
     );
-    if (currentPanel) this.actions.update(currentPanel, runtime);
+    if (currentPanel) {
+      this.refreshPanelLanguage(currentPanel, runtime);
+      this.actions.update(currentPanel, runtime);
+    }
   }
 
   /** Manager-only disposal. The manager closes descendants before an ancestor. */

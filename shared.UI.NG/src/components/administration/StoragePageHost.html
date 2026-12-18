@@ -4,11 +4,10 @@
       <div>
         <h2 class="h5 mb-1">
           <i class="bi bi-database-gear me-2"></i>
-          {{ t('Storage', 'Αποθήκευση') }}
+          {{ t('@SETTINGS.StorageStorage') }}
         </h2>
         <small class="text-secondary">
-          {{ t( 'Configure the datastore selected for the next API startup.', 'Ρυθμίστε την
-          αποθήκευση για την επόμενη εκκίνηση του API.' ) }}
+          {{ t('@SETTINGS.StorageConfigureDatastoreSelectedNextAPIStartup') }}
         </small>
       </div>
       @if (!readOnly()) {
@@ -19,7 +18,7 @@
         (click)="open('new')"
       >
         <i class="bi bi-plus-lg me-1"></i>
-        {{ t('Add configuration', 'Νέα ρύθμιση') }}
+        {{ t('@SETTINGS.StorageAddConfiguration') }}
       </button>
       }
     </header>
@@ -27,14 +26,12 @@
     <div class="card-body">
       @if (readOnly()) {
       <div class="alert alert-info">
-        {{ t( 'Inspection only. Only Administrators can change storage settings.', 'Μόνο οι
-        διαχειριστές μπορούν να αλλάξουν ρυθμίσεις.' ) }}
+        {{ t('@SETTINGS.StorageInspectionOnlyOnlyAdministratorsCanChangeStorageSettings') }}
       </div>
       }
       <div class="alert alert-warning">
         <i class="bi bi-arrow-repeat me-2"></i>
-        {{ t( 'Selection takes effect only after API restart. The running datastore is not
-        switched.', 'Η αλλαγή ενεργοποιείται μόνο μετά την επανεκκίνηση του API.' ) }}
+        {{ t('@SETTINGS.StorageSelectionTakesEffectOnlyAfterAPIRestartRunning') }}
       </div>
 
       @if (error()) {
@@ -42,19 +39,16 @@
       } @if (message()) {
       <div class="alert alert-success" role="status">{{ message() }}</div>
       } @if (loading()) {
-      <p role="status">{{ t('Loading storage settings…', 'Φόρτωση ρυθμίσεων…') }}</p>
+      <p role="status">{{ t('@SETTINGS.StorageLoadingStorageSettings') }}</p>
       } @if (snapshot(); as model) {
       <!-- Selection changes only next-start configuration; it never hot-swaps storage. -->
       <div class="row g-2 mb-3 align-items-end">
         <div class="col-md-8">
-          <div class="form-label">
-            {{ t( 'Storage configuration for next API start', 'Αποθήκευση στην επόμενη εκκίνηση' )
-            }}
-          </div>
+          <div class="form-label">{{ t('@SETTINGS.StorageStorageConfigurationNextApiStart') }}</div>
           <details class="storage-rich-picker" #nextPicker>
             <summary
               class="btn btn-outline-secondary w-100 d-flex align-items-center justify-content-between gap-2 text-start"
-              [attr.aria-label]="t('Storage configuration for next API start', 'Αποθήκευση στην επόμενη εκκίνηση')"
+              [attr.aria-label]="t('@SETTINGS.StorageStorageConfigurationNextApiStart')"
               [attr.aria-disabled]="readOnly() || busy()"
               [attr.tabindex]="readOnly() || busy() ? -1 : null"
               (click)="readOnly() || busy() ? $event.preventDefault() : null"
@@ -68,18 +62,18 @@
                   >{{ translate(adapter(active.adapterId)?.name ?? active.adapterId) }}</span
                 >
                 <span class="text-secondary text-nowrap small"
-                  >{{ translate(active.status) }} ({{ translate(active.stage) }})</span
+                  >{{ translateStatus(active.status) }} ({{ translateStatus(active.stage) }})</span
                 >
               </span>
               } @else {
-              <span>{{ t('Choose storage configuration', 'Επιλέξτε ρύθμιση αποθήκευσης') }}</span>
+              <span>{{ t('@SETTINGS.StorageChooseStorageConfiguration') }}</span>
               }
               <i class="bi bi-chevron-down ms-auto" aria-hidden="true"></i>
             </summary>
             <div
               class="storage-rich-picker-menu"
               role="group"
-              [attr.aria-label]="t('Storage configurations', 'Ρυθμίσεις αποθήκευσης')"
+              [attr.aria-label]="t('@SETTINGS.StorageStorageConfigurations')"
             >
               @for (item of model.configurations; track item.id) {
               <button
@@ -95,7 +89,7 @@
                   >{{ translate(adapter(item.adapterId)?.name ?? item.adapterId) }}</span
                 >
                 <span class="ms-auto small text-nowrap"
-                  >{{ translate(item.status) }} ({{ translate(item.stage) }})</span
+                  >{{ translateStatus(item.status) }} ({{ translateStatus(item.stage) }})</span
                 >
               </button>
               }
@@ -110,7 +104,7 @@
             [disabled]="busy() || selected() === model.selectedConfigurationId"
             (click)="select()"
           >
-            {{ t('Apply selection', 'Εφαρμογή επιλογής') }}
+            {{ t('@SETTINGS.StorageApplySelection') }}
           </button>
         </div>
         }
@@ -119,8 +113,7 @@
       @if (model.selectedConfigurationId !== model.runningConfigurationId) {
       <div class="small text-warning-emphasis mb-3">
         <i class="bi bi-exclamation-triangle me-1"></i>
-        {{ t( 'Restart pending: selected and running configurations differ.', 'Εκκρεμεί
-        επανεκκίνηση.' ) }}
+        {{ t('@SETTINGS.StorageRestartPendingSelectedRunningConfigurationsDiffer') }}
       </div>
       }
 
@@ -130,11 +123,11 @@
           <thead>
             <tr>
               <th></th>
-              <th>{{ t('Name', 'Όνομα') }}</th>
-              <th>{{ t('Adapter', 'Προσαρμογέας') }}</th>
-              <th>{{ t('Status', 'Κατάσταση') }}</th>
-              <th>{{ t('Stage', 'Στάδιο') }}</th>
-              <th class="text-end">{{ t('Actions', 'Ενέργειες') }}</th>
+              <th>{{ t('@SETTINGS.StorageName') }}</th>
+              <th>{{ t('@SETTINGS.StorageAdapter') }}</th>
+              <th>{{ t('@SETTINGS.StorageStatus') }}</th>
+              <th>{{ t('@SETTINGS.StorageStage') }}</th>
+              <th class="text-end">{{ t('@SETTINGS.StorageActions') }}</th>
             </tr>
           </thead>
           <tbody data-storage-configurations>
@@ -149,7 +142,7 @@
             >
               <td
                 class="text-secondary text-center storage-configuration-drag-handle"
-                [attr.title]="t('Drag to reorder', 'Σύρετε για αλλαγή σειράς')"
+                [attr.title]="t('@SETTINGS.StorageDragReorder')"
               >
                 @if (!readOnly()) {
                 <i class="bi bi-grip-vertical" aria-hidden="true"></i>
@@ -170,7 +163,7 @@
                 >
               </td>
               <td><span [class]="'badge '+statusClass(item)">{{ statusLabel(item) }}</span></td>
-              <td>{{ translate(item.stage) }}</td>
+              <td>{{ translateStatus(item.stage) }}</td>
               <td class="text-end text-nowrap">
                 <button
                   type="button"
@@ -180,9 +173,9 @@
                 >
                   @if (readOnly()) {
                   <i class="bi bi-eye me-1"></i>
-                  {{ t('Inspect', 'Προβολή') }} } @else {
-                  <i class="bi bi-sliders me-1" aria-hidden="true"></i>{{ t('Configure', 'Ρύθμιση')
-                  }} }
+                  {{ t('@SETTINGS.StorageInspect') }} } @else {
+                  <i class="bi bi-sliders me-1" aria-hidden="true"></i>{{
+                  t('@SETTINGS.StorageConfigure') }} }
                 </button>
                 @if (!readOnly()) {
                 <button
@@ -195,7 +188,8 @@
                         "
                   (click)="remove(item)"
                 >
-                  <i class="bi bi-trash3 me-1" aria-hidden="true"></i>{{ t('Delete', 'Διαγραφή') }}
+                  <i class="bi bi-trash3 me-1" aria-hidden="true"></i>{{
+                  t('@SETTINGS.StorageDelete') }}
                 </button>
                 }
               </td>
@@ -213,7 +207,7 @@
     <header class="card-header">
       <h3 class="h6 mb-0">
         <i class="bi bi-bug me-2"></i>
-        {{ t('Storage diagnostics', 'Διαγνωστικά αποθήκευσης') }}
+        {{ t('@SETTINGS.StorageStorageDiagnostics') }}
       </h3>
     </header>
     <div class="card-body">
@@ -227,12 +221,11 @@
           (change)="debugEnabled.set($any($event.target).checked)"
         />
         <span class="form-check-label">
-          {{ t( 'Capture API / storage context snapshots', 'Καταγραφή στιγμιοτύπων API /
-          αποθήκευσης' ) }}
+          {{ t('@SETTINGS.StorageCaptureAPIStorageContextSnapshots') }}
         </span>
       </label>
       <label for="storage-debug-path" class="form-label">
-        {{ t('Output directory', 'Φάκελος εξόδου') }}
+        {{ t('@SETTINGS.StorageOutputDirectory') }}
       </label>
       <input
         id="storage-debug-path"
@@ -243,8 +236,7 @@
         (input)="debugDirectory.set($any($event.target).value)"
       />
       <div class="form-text mb-2">
-        {{ t('Default: ../data/logs/api/. Relative paths are resolved by the API process.',
-        'Προεπιλογή: ../data/logs/api/. Οι σχετικές διαδρομές υπολογίζονται από το API.') }}
+        {{ t('@SETTINGS.StorageDefaultDataLogsApiRelativePathsResolvedApi') }}
       </div>
       @if (!readOnly()) {
       <button
@@ -253,7 +245,7 @@
         [disabled]="busy()"
         (click)="saveDebugging()"
       >
-        {{ t('Save diagnostics', 'Αποθήκευση διαγνωστικών') }}
+        {{ t('@SETTINGS.StorageSaveDiagnostics') }}
       </button>
       }
     </div>
@@ -262,7 +254,10 @@
   <!-- This child owns the nested popup and its CTX lifecycle. -->
   @if (editing(); as item) {
   <manatos-storage-wizard-popup
-    [contextTree]="contextTree()"
+    [nativeRoot]="nativeRoot()"
+    [nativeParent]="nativePopupBinding()?.parent ?? null"
+    [nativeOwnerBinder]="nativePopupBinding()?.bind ?? null"
+    [nativeCloseChildren]="nativePopupBinding()?.closeChildren ?? null"
     [snapshot]="model"
     [configuration]="item === 'new' ? null : item"
     [readOnly]="readOnly()"
@@ -279,7 +274,8 @@
     (flowDebuggerRequested)="flowDebuggerRequested.emit($event)"
     (fontScaleChanged)="fontScaleChanged.emit($event)"
     (closeRequested)="requestWizardDismissal()"
-    (dismissed)="editing.set(null)"
+    (dismissed)="closeWizard()"
+    (closed)="closeWizard()"
     (committed)="saved()"
   />
   } }

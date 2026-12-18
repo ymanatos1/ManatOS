@@ -37,7 +37,9 @@ export class ListEmbedded extends ListEmbeddedBase {
     if (this.definition.showActions)
       writer.mount(
         target,
-        listPlacement('actions', 'list-actions', '[data-list-layout="Actions"]', entity),
+        listPlacement('actions', 'list-actions', '[data-list-layout="Actions"]', entity, {
+          allowClear: this.definition.allowClear === true,
+        }),
         [],
       );
     this.signature = this.currentSignature();

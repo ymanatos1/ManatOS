@@ -1,9 +1,31 @@
+import { resolveMetadataText } from '@manatos/shared/modern';
 import { EntryFieldRendererBase } from '../EntryFieldRendererBase';
 import { FieldControlShell } from '../FieldControlShell';
 import { NativeFieldInteraction } from '../NativeFieldInteraction';
 import { EntryContext } from '../../entry/EntryContext';
 import { Component, ElementRef, effect, inject, signal, viewChild } from '@angular/core';
 import { TransientMenuDirective } from '../../../../runtime/surfaces/TransientMenu';
+
+/** The same UIS semantic keys are used by EJS1 ReferenceField. */
+const REFERENCE_TEXT_KEYS = {
+  ReferenceCatalogueUnauthorized: 'ReferenceNotAuthorizedBrowseReferenceCatalogue',
+  ReferenceCatalogueUnavailable: 'ReferenceReferenceCatalogueUnavailableTryBrowseList',
+  ReferenceCatalogueLimited: 'ReferenceShowingLimitedSelectionBrowseListMore',
+  SearchReferenceEntries: 'ReferenceSearchPlaceholder',
+  NoReferenceEntries: 'ReferenceNoEntriesAvailable',
+  None: 'ReferenceClearValue',
+  Unknown: 'ReferenceUnknown',
+  ReferenceChooseOption: 'ReferenceChoiceRequired',
+  NoneOption: 'ReferenceNoSelection',
+  Undo: 'ReferenceHistoryUndo',
+  Redo: 'ReferenceHistoryRedo',
+  ViewSelectedEntry: 'ReferenceViewSelectedEntry',
+  SelectEntry: 'ReferenceSelectEntry',
+  AddNewEntryEllipsis: 'ReferenceAddEntry',
+  BrowseListEllipsis: 'ReferenceBrowseList',
+  ReferenceNotEligible: 'ReferenceEntryNotEligibleSelection',
+  ReferenceSelectionFailed: 'ReferenceSelectionFailedPleaseRetry',
+} as const;
 
 /** Reference selection is native UI only; the hidden select forwards a single
  * canonical UIS control-input, validated against authenticated candidates. */
@@ -33,27 +55,25 @@ export class ReferenceField extends EntryFieldRendererBase {
     });
   }
 
+  protected label(key: keyof typeof REFERENCE_TEXT_KEYS): string {
+    return resolveMetadataText(`@UIS.${REFERENCE_TEXT_KEYS[key]}`, this.field().language);
+  }
+
   protected catalogueMessage(): string {
     const status = this.field().relatedCatalogueStatus;
-    const el = this.field().language === 'EL';
-    if (status === 'unauthorized')
-      return el
-        ? 'Δεν επιτρέπεται η φόρτωση των σχετικών εγγραφών.'
-        : 'You are not authorized to browse the reference catalogue.';
-    if (status === 'unavailable')
-      return el
-        ? 'Η φόρτωση των σχετικών εγγραφών απέτυχε. Δοκιμάστε την αναζήτηση σε λίστα.'
-        : 'Reference catalogue unavailable. Try Browse list.';
-    return el
-      ? 'Εμφανίζεται μέρος των εγγραφών. Χρησιμοποιήστε τη λίστα για όλες.'
-      : 'Showing a limited selection. Browse list for more.';
+    if (status === 'unauthorized') return this.label('ReferenceCatalogueUnauthorized');
+    if (status === 'unavailable') return this.label('ReferenceCatalogueUnavailable');
+    return this.label('ReferenceCatalogueLimited');
   }
 
   protected text(kind: 'search' | 'empty' | 'clear'): string {
-    const el = this.field().language === 'EL';
-    if (kind === 'search') return el ? 'Αναζήτηση εγγραφών…' : 'Search entries…';
-    if (kind === 'empty') return el ? 'Δεν βρέθηκαν εγγραφές.' : 'No entries available.';
-    return el ? 'Κενό' : 'Empty';
+    return this.label(
+      kind === 'search'
+        ? 'SearchReferenceEntries'
+        : kind === 'empty'
+          ? 'NoReferenceEntries'
+          : 'None',
+    );
   }
 
   /** Native focus within the quick selector; disabled/excluded records are skipped. */
@@ -175,12 +195,26 @@ export class ReferenceField extends EntryFieldRendererBase {
     }
   }
 
-  protected browse(): void {
+  protected async browse(): Promise<void> {
     if (this.selecting() || !this.browseReady()) return;
     const field = this.field();
     if (!this.canSelect() || !field.relatedEntityKey) return;
-    this.close();
-    this.entry.browseReferences(field.field, field.relatedEntityKey);
+    const generation = ++this.selectionGeneration;
+    const canCommit = () => generation === this.selectionGeneration && this.opened();
+    this.selecting.set(true);
+    this.selectionError.set('');
+    try {
+      const opened = await this.entry.browseReferences(
+        field.field,
+        field.relatedEntityKey,
+        canCommit,
+      );
+      if (!opened && canCommit()) this.selectionError.set(this.label('ReferenceSelectionFailed'));
+    } catch {
+      if (canCommit()) this.selectionError.set(this.label('ReferenceSelectionFailed'));
+    } finally {
+      if (generation === this.selectionGeneration) this.selecting.set(false);
+    }
   }
 
   protected add(): void {
@@ -234,19 +268,10 @@ export class ReferenceField extends EntryFieldRendererBase {
       );
       if (generation !== this.selectionGeneration || !this.opened()) return;
       if (accepted) this.close(true);
-      else
-        this.selectionError.set(
-          field.language === 'EL'
-            ? 'Η εγγραφή δεν είναι διαθέσιμη για επιλογή.'
-            : 'This entry is not eligible for selection.',
-        );
+      else this.selectionError.set(this.label('ReferenceNotEligible'));
     } catch {
       if (generation !== this.selectionGeneration || !this.opened()) return;
-      this.selectionError.set(
-        field.language === 'EL'
-          ? 'Η επιλογή απέτυχε. Δοκιμάστε ξανά.'
-          : 'Selection failed. Please retry.',
-      );
+      this.selectionError.set(this.label('ReferenceSelectionFailed'));
     } finally {
       if (generation === this.selectionGeneration) this.selecting.set(false);
     }

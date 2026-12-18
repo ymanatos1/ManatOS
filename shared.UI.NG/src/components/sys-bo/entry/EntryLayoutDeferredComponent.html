@@ -2,11 +2,8 @@
 <div
   class="manatos-entry-deferred"
   [attr.data-entry-layout-id]="item().layoutId"
-  [style.grid-column]="'span ' + item().span"
+  [style.--manatos-entry-span]="item().span"
 >
   <span data-entry-deferred>{{ item().reference }}</span>
-  <small
-    >{{ entry.language() === 'EL' ? 'Δεν έχει μεταφερθεί ακόμη' : 'Not yet available in this editor'
-    }}</small
-  >
+  <small>{{ uiText('EntryNotYetAvailableEditor', language()) }}</small>
 </div>

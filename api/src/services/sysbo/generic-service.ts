@@ -1,38 +1,86 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 
 import {
-  allManatOSObjectMetadata,
-  createEnumsContext,
-  evaluateExpression,
+  prepareSysBOCreateDefaults,
+  allSysBOMetadata,
+  allManatOSSubsystemMetadata,
   relationshipForField,
+  relationshipCandidateMatches,
   normalizeMetadataFieldValues,
+  expressionVariables,
+  type ManatOSRelationshipMetadata,
   type SysBOCreateInput,
   type SysBOEntity,
   type SysBOMetadata,
   type SysBOUpdateInput,
   type SysBOPictureValue,
+  type SysBOFieldMetadata,
+  type RecordSavingOperations,
+  ForbiddenAppError,
+  type RecordSavingResult,
   ValidationAppError,
   NotFoundError,
-} from '@manatos/shared';
+} from '@manatos/shared/modern';
 import { operationContext } from '@manatos/shared/node';
+import { apiContextRuntime } from '../../context/api-context-runtime.js';
 
 import type { AuditActor } from '../../audit/audit-service.js';
+import { activePlatformCreateDefaults } from '../../auth/platform-policy.js';
 
 import { materializePersistedCalculations } from '../../storage/persisted-calculation.js';
+import {
+  referenceWriteApplicability,
+  assertSavingReferencePolicies,
+  authorizeSavingReferenceTargets,
+  referenceTargetCandidates,
+} from './reference-policy.js';
+import {
+  saveOrdinaryRecord,
+  recordSavingRevision,
+  persistRecordValues,
+  savingExtensionCollections,
+  assertOrdinarySavingValue,
+  type OrdinaryRecordSavingOwner,
+  type RecordSavingOperationAuthority,
+  type RecordSavingOperationHandler,
+} from './record-saving.js';
+import {
+  matchingRuntimeRecords,
+  projectRuntimeRecord,
+  projectRuntimeStorageRecord,
+  runtimeRecordExtensions,
+} from './runtime-record-projection.js';
+import {
+  relatedCollectionRevisionState,
+  saveRelatedCollections,
+  type RecordSavingCollectionAccess,
+} from './related-collection-saving.js';
+import { saveInverseReferences, type InverseReferenceWriter } from './inverse-reference-saving.js';
+import { sanitize } from './public-record.js';
+import {
+  journalSavingPictureDeletion,
+  persistSavingPictureValue,
+  storedSavingPictures,
+  writePictureResource,
+  retirePictureResources,
+} from './record-saving-pictures.js';
 
 import type { InMemoryDataStore } from '../../storage/in-memory-data-store.js';
 
-import type {
-  InMemoryListAuthorizationFilter,
-  InMemoryRepository,
-  ListQuery,
-  ListResult,
+import {
+  assertUniqueFieldValue,
+  type InMemoryListAuthorizationFilter,
+  type InMemoryRepository,
+  type ListQuery,
+  type ListResult,
 } from '../../storage/in-memory-repository.js';
 
 import { DataStoreEntityResolver } from '../relationships/entity-resolver.js';
 import {
   RelationshipIntegrityService,
   type DeleteImpactPlan,
+  type RelatedDeleteAuthorization,
 } from '../relationships/integrity-service.js';
 
 export interface AggregateCommitInput {
@@ -44,6 +92,15 @@ export interface AggregateCommitInput {
 export interface AggregateCommitResult<T extends SysBOEntity> {
   items: T[];
   idMap: Record<string, string>;
+}
+
+interface RecordSavingAccess<T extends SysBOEntity> {
+  authorizeRead: OrdinaryRecordSavingOwner<T>['authorizeRead'];
+  authorizeWrite?: OrdinaryRecordSavingOwner<T>['authorizeWrite'];
+  persist?: OrdinaryRecordSavingOwner<T>['persist'];
+  inverseWriter?: InverseReferenceWriter;
+  authorizeReference?: (key: string, record: SysBOEntity) => Promise<void>;
+  authorizeOperation?: RecordSavingOperationAuthority;
 }
 
 /**
@@ -89,12 +146,29 @@ export class GenericSysBOService<T extends SysBOEntity> {
     return field;
   }
 
+  /** Public resource reads obey the same effective Field disclosure policy as record reads. */
+  private assertReadablePictureField(fieldKey: string, type: 'picture' | 'pictures'): void {
+    const metadata = (
+      apiContextRuntime.hasSelectedRuntime()
+        ? apiContextRuntime.entityMetadata(this.metadata.key)
+        : this.metadata
+    ) as SysBOMetadata<T> | null;
+    const field = metadata?.fieldDefinition[fieldKey];
+    if (field?.type !== type)
+      throw new ValidationAppError(
+        type === 'picture'
+          ? 'The selected field does not accept pictures.'
+          : 'The selected field does not accept an ordered picture collection.',
+      );
+    if (field.sensitive) throw new ForbiddenAppError();
+  }
+
   async readPicture(
     id: string,
     fieldKey: string,
   ): Promise<{ picture: SysBOPictureValue; bytes: Buffer } | null> {
-    this.pictureField(fieldKey);
-    const item = await this.repository.getById(id);
+    this.assertReadablePictureField(fieldKey, 'picture');
+    const item = await this.get(id);
     if (!item) throw new NotFoundError(this.metadata.label, id);
     const picture = (item as unknown as Record<string, unknown>)[fieldKey] as
       SysBOPictureValue | null | undefined;
@@ -110,59 +184,38 @@ export class GenericSysBOService<T extends SysBOEntity> {
     bytes: Buffer,
     actor: AuditActor,
   ): Promise<T> {
-    this.pictureField(fieldKey);
+    const field = this.pictureField(fieldKey);
     const existing = await this.repository.getById(id);
     if (!existing) throw new NotFoundError(this.metadata.label, id);
     const previous = (existing as unknown as Record<string, unknown>)[fieldKey] as
       SysBOPictureValue | null | undefined;
     const revision = randomUUID();
     const picture: SysBOPictureValue = { contentType, size: bytes.byteLength, revision };
-    await this.store.writePicture(this.metadata.key, id, fieldKey, contentType, bytes, revision);
     const explicit = this.store.hasExplicitTransaction();
-    if (explicit) {
-      // The file write completed before the JSON mutation. Enlist its
-      // compensation immediately so reverse rollback restores JSON before
-      // removing the file that JSON may still reference.
-      this.store.registerExplicitTransactionActions(`Create new ${fieldKey} picture`, {
-        rollback: [
-          {
-            description: `Delete new ${fieldKey} picture`,
-            execute: () => this.store.deletePicture(this.metadata.key, id, fieldKey, picture),
-          },
-        ],
-      });
-    }
+    await writePictureResource(this.store, this.metadata.key, id, field, picture, bytes);
+    let updated: T;
     try {
-      const updated = await this.store.executeTransaction(() =>
+      updated = await this.store.executeTransaction(() =>
         this.repository.update(id, { [fieldKey]: picture } as SysBOUpdateInput<T>, actor),
       );
-      if (explicit) {
-        this.store.registerExplicitTransactionActions(`Replace ${fieldKey} picture`, {
-          commit: previous
-            ? [
-                {
-                  description: `Delete superseded ${fieldKey} picture`,
-                  execute: () =>
-                    this.store.deletePicture(this.metadata.key, id, fieldKey, previous),
-                },
-              ]
-            : [],
-        });
-      } else {
-        await this.store.deletePicture(this.metadata.key, id, fieldKey, previous);
-      }
-      return updated;
     } catch (error) {
-      // Once an explicit transaction has journalled the successful physical
-      // write, its outer rollback owns compensation. Standalone behavior is
-      // unchanged and still cleans the file locally.
+      // Explicit transactions own compensation; standalone failed record writes
+      // remove only the uncommitted resource.
       if (!explicit) await this.store.deletePicture(this.metadata.key, id, fieldKey, picture);
       throw error;
     }
+    await retirePictureResources(
+      this.store,
+      this.metadata.key,
+      id,
+      field,
+      previous ? [previous] : [],
+    );
+    return updated;
   }
 
   async clearPicture(id: string, fieldKey: string, actor: AuditActor): Promise<T> {
-    this.pictureField(fieldKey);
+    const field = this.pictureField(fieldKey);
     const existing = await this.repository.getById(id);
     if (!existing) throw new NotFoundError(this.metadata.label, id);
     const previous = (existing as unknown as Record<string, unknown>)[fieldKey] as
@@ -170,18 +223,13 @@ export class GenericSysBOService<T extends SysBOEntity> {
     const updated = await this.store.executeTransaction(() =>
       this.repository.update(id, { [fieldKey]: null } as SysBOUpdateInput<T>, actor),
     );
-    if (this.store.hasExplicitTransaction() && previous) {
-      this.store.registerExplicitTransactionActions(`Clear ${fieldKey} picture`, {
-        commit: [
-          {
-            description: `Delete cleared ${fieldKey} picture`,
-            execute: () => this.store.deletePicture(this.metadata.key, id, fieldKey, previous),
-          },
-        ],
-      });
-    } else {
-      await this.store.deletePicture(this.metadata.key, id, fieldKey, previous);
-    }
+    await retirePictureResources(
+      this.store,
+      this.metadata.key,
+      id,
+      field,
+      previous ? [previous] : [],
+    );
     return updated;
   }
 
@@ -201,8 +249,8 @@ export class GenericSysBOService<T extends SysBOEntity> {
     fieldKey: string,
     pictureId: string,
   ): Promise<{ picture: SysBOPictureValue; bytes: Buffer } | null> {
-    this.picturesField(fieldKey);
-    const item = await this.repository.getById(id);
+    this.assertReadablePictureField(fieldKey, 'pictures');
+    const item = await this.get(id);
     if (!item) throw new NotFoundError(this.metadata.label, id);
     const pictures =
       ((item as unknown as Record<string, unknown>)[fieldKey] as SysBOPictureValue[] | undefined) ??
@@ -223,7 +271,7 @@ export class GenericSysBOService<T extends SysBOEntity> {
     }>,
     actor: AuditActor,
   ): Promise<T> {
-    this.picturesField(fieldKey);
+    const field = this.picturesField(fieldKey);
     const existing = await this.repository.getById(id);
     if (!existing) throw new NotFoundError(this.metadata.label, id);
 
@@ -272,55 +320,18 @@ export class GenericSysBOService<T extends SysBOEntity> {
     })) satisfies SysBOPictureValue[];
 
     const written: SysBOPictureValue[] = [];
+    let updated: T;
     try {
       for (let index = 0; index < next.length; index += 1) {
         const picture = next[index]!;
         const source = prepared[index]!;
-        await this.store.writePictureItem(
-          this.metadata.key,
-          id,
-          fieldKey,
-          picture.id!,
-          source.contentType,
-          source.bytes,
-          picture.revision,
-        );
+        await writePictureResource(this.store, this.metadata.key, id, field, picture, source.bytes);
         written.push(picture);
-        if (this.store.hasExplicitTransaction()) {
-          this.store.registerExplicitTransactionActions(
-            `Create new ${fieldKey} picture '${picture.id ?? ''}'`,
-            {
-              rollback: [
-                {
-                  description: `Delete new ${fieldKey} picture '${picture.id ?? ''}'`,
-                  execute: () =>
-                    this.store.deletePictureItem(this.metadata.key, id, fieldKey, picture),
-                },
-              ],
-            },
-          );
-        }
       }
 
-      const updated = await this.store.executeTransaction(() =>
+      updated = await this.store.executeTransaction(() =>
         this.repository.update(id, { [fieldKey]: next } as SysBOUpdateInput<T>, actor),
       );
-
-      if (this.store.hasExplicitTransaction()) {
-        this.store.registerExplicitTransactionActions(`Replace ${fieldKey} pictures`, {
-          commit: previous.map((picture) => ({
-            description: `Delete superseded ${fieldKey} picture '${picture.id ?? ''}'`,
-            execute: () => this.store.deletePictureItem(this.metadata.key, id, fieldKey, picture),
-          })),
-        });
-      } else {
-        await Promise.all(
-          previous.map((picture) =>
-            this.store.deletePictureItem(this.metadata.key, id, fieldKey, picture),
-          ),
-        );
-      }
-      return updated;
     } catch (error) {
       if (!this.store.hasExplicitTransaction()) {
         await Promise.all(
@@ -331,11 +342,328 @@ export class GenericSysBOService<T extends SysBOEntity> {
       }
       throw error;
     }
+    await retirePictureResources(this.store, this.metadata.key, id, field, previous);
+    return updated;
+  }
+
+  savingRevision(record: Readonly<Record<string, unknown>>): string {
+    return recordSavingRevision(
+      this.metadata.key,
+      apiContextRuntime.currentPlatformId(),
+      record,
+      relatedCollectionRevisionState(this.store, this.metadata.key, record),
+    );
+  }
+
+  /** Independent ordinary Save. The HTTP owner supplies its existing authorization
+   * and domain CRUD path, never a caller-selected persistence implementation. */
+  async saveIndependentRecord(
+    payload: unknown,
+    actor: AuditActor,
+    access: RecordSavingAccess<T> & {
+      persist: OrdinaryRecordSavingOwner<T>['persist'];
+      collectionAccess?: RecordSavingCollectionAccess;
+      readRelatedCollections?: OrdinaryRecordSavingOwner<T>['readRelatedCollections'];
+      committedCreate?: NonNullable<OrdinaryRecordSavingOwner<T>['committedCreate']>;
+    },
+  ): Promise<RecordSavingResult> {
+    const { collectionAccess, readRelatedCollections, inverseWriter, authorizeOperation } = access;
+    const owner = this.recordSavingOwner(actor, access);
+    return saveOrdinaryRecord<T>(
+      this.store,
+      {
+        ...owner,
+        revision: (record) => this.savingRevision(record),
+        ...(collectionAccess
+          ? {
+              applyRelatedCollections: (record, collections, submission) =>
+                saveRelatedCollections(
+                  this.store,
+                  this.metadata.key,
+                  record as unknown as Record<string, unknown>,
+                  collections,
+                  actor,
+                  collectionAccess,
+                  submission,
+                  inverseWriter,
+                  authorizeOperation,
+                ),
+            }
+          : {}),
+        ...(readRelatedCollections ? { readRelatedCollections } : {}),
+        ...(access.committedCreate ? { committedCreate: access.committedCreate } : {}),
+      },
+      payload,
+      actor,
+    );
+  }
+
+  /** Domain services register only their own trusted, declared operations. */
+  protected recordSavingOperationHandlers(): Readonly<
+    Record<string, RecordSavingOperationHandler<T>>
+  > {
+    return {};
+  }
+
+  private recordSavingOwner(
+    actor: AuditActor,
+    access: RecordSavingAccess<T>,
+  ): OrdinaryRecordSavingOwner<T> {
+    const {
+      authorizeRead,
+      authorizeWrite,
+      persist,
+      inverseWriter,
+      authorizeReference,
+      authorizeOperation,
+    } = access;
+    const platformId = apiContextRuntime.currentPlatformId();
+    const effective = apiContextRuntime.entityMetadata(this.metadata.key);
+    if (!effective) throw new NotFoundError('SysBO metadata', this.metadata.key);
+    const fields = effective.fieldDefinition as Readonly<Record<string, SysBOFieldMetadata>>;
+    const authorizeSavingReference = authorizeReference
+      ? async (
+          key: string,
+          record: SysBOEntity,
+          relationship: ManatOSRelationshipMetadata,
+          source: Readonly<Record<string, unknown>>,
+        ) => {
+          if (
+            actor.source === 'user' &&
+            (this.store.permitsPendingPlatformRecord(actor.userId, key, record.id, 'reference') ||
+              this.store.permitsDerivedPlatformReference(
+                actor.userId,
+                this.metadata.key,
+                fields,
+                relationship,
+                source,
+                key,
+                record.id,
+              ))
+          )
+            return;
+          await authorizeReference(key, record);
+        }
+      : undefined;
+    return {
+      entityKey: this.metadata.key,
+      platformId,
+      fields,
+      ...((effective as unknown as SysBOMetadata<T>).recordSavingOperations
+        ? { operations: (effective as unknown as SysBOMetadata<T>).recordSavingOperations! }
+        : {}),
+      applyOperations: async (record, operations) => {
+        if (!authorizeOperation)
+          throw new ForbiddenAppError('Protected Record Saving requires trusted authority.');
+        const handlers = this.recordSavingOperationHandlers();
+        const expected: Record<string, unknown> = {};
+        for (const [key, input] of Object.entries(operations)) {
+          if (!Object.hasOwn(handlers, key))
+            throw new ValidationAppError('Protected Record Saving handler unavailable.');
+          authorizeOperation(this.metadata.key, key, input);
+          const current = await this.get(record.id);
+          if (!current) throw new NotFoundError(this.metadata.label, record.id);
+          const changes = await handlers[key]!(current, input, actor);
+          for (const [field, value] of Object.entries(changes)) {
+            if (Object.hasOwn(expected, field))
+              throw new ValidationAppError('Conflicting protected Record Saving operations.');
+            expected[field] = value;
+          }
+        }
+        return expected;
+      },
+      extensionCollections: (values) =>
+        savingExtensionCollections(this.metadata.key, this.metadata.fieldDefinition, values),
+      createDefaults: (values) => this.prepareEffectiveCreateDefaults(values, fields),
+      read: (id) => this.get(id),
+      refreshCalculations: (id) => this.refreshSavingCalculations(id),
+      authorizeRead,
+      authorizeConfirmation: async (record) => {
+        if (
+          actor.source !== 'user' ||
+          !this.store.permitsPendingPlatformRecord(
+            actor.userId,
+            this.metadata.key,
+            record.id,
+            'confirmation',
+          )
+        )
+          await authorizeRead(record);
+      },
+      ...(authorizeWrite ? { authorizeWrite } : {}),
+      persist: persist ?? ((current, values) => this.persistSavingBase(current, values, actor)),
+      publicRecord: (record) => sanitize(record, this.metadata),
+      applyPictures: async (record, changes, extensionStorage) => {
+        const current = await this.get(record.id);
+        if (!current) throw new NotFoundError(this.metadata.label, record.id);
+        const before = current as unknown as Record<string, unknown>;
+        const base: Record<string, unknown> = {};
+        const expected: Record<string, unknown> = {};
+        for (const [key, value] of Object.entries(changes)) {
+          const descriptor = await persistSavingPictureValue(
+            this.store,
+            this.metadata.key,
+            record.id,
+            fields[key]!,
+            before[key],
+            value,
+          );
+          expected[key] = descriptor;
+          const extension = extensionStorage.get(key);
+          if (extension)
+            this.store.writeExtensionRecord(extension, record.id, { [key]: descriptor });
+          else base[key] = descriptor;
+        }
+        if (Object.keys(base).length)
+          await this.repository.update(
+            record.id,
+            base as SysBOUpdateInput<T>,
+            actor,
+            undefined,
+            this.savingCalculatedKeys(),
+          );
+        return expected;
+      },
+      ...(authorizeSavingReference
+        ? {
+            authorizeReferences: (record, before, changes) =>
+              authorizeSavingReferenceTargets(
+                this.store,
+                effective as unknown as SysBOMetadata<SysBOEntity>,
+                record,
+                before,
+                changes,
+                authorizeSavingReference,
+              ),
+          }
+        : {}),
+      validateRecord: async (record, before, changes) => {
+        // Base constraints are already enforced by the repository. Check only
+        // additional effective constraints against the same physical entity rows.
+        const store = this.store;
+        const entityKey = this.metadata.key;
+        const rows = store.collectionForObjectKey(entityKey);
+        if (!rows) throw new ValidationAppError('Record Saving storage is unavailable.');
+        for (const field of Object.values(fields)) {
+          if (field.calculation?.persisted === true) {
+            assertOrdinarySavingValue(field, record[field.key]);
+            // The calculation pass has checked calculated unique constraints.
+            continue;
+          }
+          const base = this.metadata.fieldDefinition[field.key];
+          if (
+            !field.unique ||
+            field.generated ||
+            field.persistent === false ||
+            field.inverseRelationship ||
+            (base?.unique && !base.generated)
+          )
+            continue;
+          const candidates = function* () {
+            for (const row of rows.values())
+              yield projectRuntimeStorageRecord(store, entityKey, row, [field.key]);
+          };
+          assertUniqueFieldValue(
+            this.metadata.label,
+            field,
+            record[field.key],
+            candidates(),
+            String(record.id),
+          );
+        }
+        if (before)
+          new RelationshipIntegrityService(store).assertSavingEndpointIntegrity(
+            entityKey,
+            before,
+            record,
+          );
+        await assertSavingReferencePolicies(
+          store,
+          effective as unknown as SysBOMetadata<SysBOEntity>,
+          record,
+          before,
+          changes,
+          authorizeSavingReference,
+        );
+      },
+      ...(inverseWriter
+        ? {
+            applyInverseReferences: (record, changes) =>
+              saveInverseReferences(
+                this.store,
+                this.metadata.key,
+                fields,
+                record as unknown as Record<string, unknown>,
+                changes,
+                inverseWriter,
+              ),
+          }
+        : {}),
+    };
+  }
+
+  /** Apply base values only after the Save owner has authorized the mutation.
+   * Existing domain hooks and virtual CRUD validation still run. Independent
+   * Save may omit a physical write when the validated base values are unchanged.
+   * Values have already been initialized and normalized by effective Save metadata.
+   * Only this trusted internal dispatch selects preparedValues; direct CRUD never does.
+   * Generic Reference checks run at Save confirmation on the complete effective
+   * record, not on this incomplete base-storage write. Domain rules still run. */
+  async persistSavingBase(
+    current: T | null,
+    values: Record<string, unknown>,
+    actor: AuditActor,
+    create?: (
+      values: Record<string, unknown>,
+      actor: AuditActor,
+      preparedValues?: boolean,
+    ) => Promise<T>,
+    update?: (
+      id: string,
+      values: Record<string, unknown>,
+      actor: AuditActor,
+      skipUnchangedWrite?: boolean,
+      preparedValues?: boolean,
+    ) => Promise<T>,
+  ): Promise<T> {
+    if (!current)
+      return create
+        ? create(values, actor, true)
+        : this.create(values as SysBOCreateInput<T>, actor, true);
+    if (update) return update(current.id, values, actor, true, true);
+    return this.update(current.id, values as SysBOUpdateInput<T>, actor, true, true);
+  }
+
+  /** The parent owns the Save transaction and the authorization boundary. */
+  async persistRelatedRecord(
+    before: T | null,
+    values: Readonly<Record<string, unknown>>,
+    managedValues: Readonly<Record<string, unknown>>,
+    actor: AuditActor,
+    access: RecordSavingAccess<T>,
+    operations?: RecordSavingOperations,
+    normalizedInput?: Readonly<Record<string, unknown>>,
+  ): Promise<{ saved: T; confirm: () => Promise<T> }> {
+    const owner = this.recordSavingOwner(actor, access);
+    return persistRecordValues(
+      this.store,
+      owner,
+      before,
+      values,
+      managedValues,
+      operations,
+      normalizedInput,
+    );
   }
 
   /** Project non-persistent semantic fields after storage reads. */
   protected async projectRuntimeFields(item: T): Promise<T> {
-    return item;
+    return projectRuntimeRecord(
+      this.store,
+      this.metadata.key,
+      this.metadata.fieldDefinition,
+      item as unknown as Record<string, unknown>,
+    ) as unknown as T;
   }
 
   /** Apply writable non-persistent fields inside the same datastore transaction. */
@@ -343,10 +671,54 @@ export class GenericSysBOService<T extends SysBOEntity> {
     id: string,
     changes: Readonly<Record<string, unknown>>,
     actor: AuditActor,
+    mode: 'create' | 'edit',
   ): Promise<void> {
     void id;
     void changes;
     void actor;
+    void mode;
+  }
+
+  /** Stream effective candidates without materializing the entire result set.
+   * The related reader remains responsible for per-record authorization. */
+  *matchingRelated(matches: (record: T) => boolean, matchFields?: readonly string[]): Iterable<T> {
+    yield* matchingRuntimeRecords(
+      this.store,
+      this.metadata.key,
+      this.metadata.fieldDefinition,
+      this.repository.matchingRelatedRecords(() => true) as unknown as Iterable<
+        Readonly<Record<string, unknown>>
+      >,
+      (record) => matches(record as unknown as T),
+      matchFields,
+    ) as unknown as Iterable<T>;
+  }
+
+  /** Raw authorized rows: pagination must precede expensive runtime projection. */
+  async selectAuthorizedRelatedRaw(
+    matches: (record: T) => boolean,
+    authorizationFilter: InMemoryListAuthorizationFilter<T>,
+  ): Promise<T[]> {
+    return this.repository.selectAuthorized(matches, authorizationFilter);
+  }
+
+  /** Internal exact-match selection for canonical related-collection readers. */
+  async selectAuthorizedRelated(
+    matches: (record: T) => boolean,
+    authorizationFilter: InMemoryListAuthorizationFilter<T>,
+    matchFields?: readonly string[],
+  ): Promise<T[]> {
+    const items = await this.repository.selectAuthorized(() => true, authorizationFilter);
+    return [
+      ...matchingRuntimeRecords(
+        this.store,
+        this.metadata.key,
+        this.metadata.fieldDefinition,
+        items as unknown as readonly Readonly<Record<string, unknown>>[],
+        (record) => matches(record as unknown as T),
+        matchFields,
+      ),
+    ] as unknown as T[];
   }
 
   /**
@@ -356,18 +728,36 @@ export class GenericSysBOService<T extends SysBOEntity> {
     query: ListQuery,
     authorizationFilter?: InMemoryListAuthorizationFilter<T>,
   ): Promise<ListResult<T>> {
-    const result = await this.repository.list(query, authorizationFilter);
+    const effective = this.effectiveCalculationMetadata();
+    const queryFields = new Set([
+      query.sort,
+      ...Object.keys(query.filters),
+      ...(query.listExceptions
+        ? expressionVariables(query.listExceptions).map((variable) => variable.members[0])
+        : []),
+    ]);
+    const extensionFields = runtimeRecordExtensions(this.metadata.key).flatMap((extension) =>
+      extension.storage
+        ? Object.keys(extension.fieldDefinition).filter((key) => queryFields.has(key))
+        : [],
+    );
+    const result = await this.repository.list(
+      query,
+      authorizationFilter,
+      effective,
+      extensionFields.length
+        ? (item) =>
+            projectRuntimeStorageRecord(
+              this.store,
+              this.metadata.key,
+              item as unknown as Record<string, unknown>,
+              extensionFields,
+            ) as unknown as T
+        : undefined,
+    );
     return {
       ...result,
-      items: await Promise.all(
-        result.items.map(async (item) =>
-          this.projectRuntimeFields(
-            this.hasPersistedCalculatedFields()
-              ? await this.materializePersistedCalculatedFields(item)
-              : item,
-          ),
-        ),
-      ),
+      items: await Promise.all(result.items.map((item) => this.projectReadRecord(item))),
     };
   }
 
@@ -379,10 +769,7 @@ export class GenericSysBOService<T extends SysBOEntity> {
   async get(id: string): Promise<T | null> {
     const item = await this.repository.getById(id);
     if (!item) return null;
-    const materialized = this.hasPersistedCalculatedFields()
-      ? await this.materializePersistedCalculatedFields(item)
-      : item;
-    return this.projectRuntimeFields(materialized);
+    return this.projectReadRecord(item);
   }
 
   /**
@@ -391,6 +778,7 @@ export class GenericSysBOService<T extends SysBOEntity> {
    * Technical fields are generated by the storage layer:
    *
    * - id
+   * - platformId
    * - createdAt
    * - createdBy
    * - updatedAt
@@ -399,7 +787,7 @@ export class GenericSysBOService<T extends SysBOEntity> {
    * The repository is responsible for enforcing metadata-defined
    * uniqueness constraints.
    */
-  async create(input: SysBOCreateInput<T>, actor: AuditActor): Promise<T> {
+  async create(input: SysBOCreateInput<T>, actor: AuditActor, preparedValues = false): Promise<T> {
     return this.store.executeTransaction(() =>
       operationContext.run(
         `Create ${this.metadata.label} in data store`,
@@ -409,20 +797,31 @@ export class GenericSysBOService<T extends SysBOEntity> {
 
           scope.comment('createdBy', actor.userName);
 
-          const initializedInput = this.applyCreateDefaults(input);
-          const normalizedAll = this.normalizeFields(
-            initializedInput as unknown as Record<string, unknown>,
-          );
+          const normalizedAll = preparedValues
+            ? (input as unknown as Record<string, unknown>)
+            : this.normalizeFields(
+                this.applyCreateDefaults(input) as unknown as Record<string, unknown>,
+              );
           const persistentInput = Object.fromEntries(
             Object.entries(normalizedAll).filter(
               ([key]) => this.metadata.fieldDefinition[key]?.persistent !== false,
             ),
           ) as SysBOCreateInput<T>;
-          const created = await this.repository.create(persistentInput, actor, (record) =>
-            this.materializePersistedCalculatedFields(record),
+          if (!preparedValues)
+            this.validatePersistedReferences(
+              persistentInput as Record<string, unknown>,
+              persistentInput as Record<string, unknown>,
+            );
+          const created = await this.repository.create(
+            persistentInput,
+            actor,
+            preparedValues
+              ? undefined
+              : (record) => this.materializePersistedCalculatedFields(record),
+            preparedValues ? this.savingCalculatedKeys() : [],
           );
-          await this.applyNonPersistentUpdates(created.id, normalizedAll, actor);
-          await this.refreshPersistedCalculatedCollection();
+          await this.applyNonPersistentUpdates(created.id, normalizedAll, actor, 'create');
+          if (!preparedValues) await this.refreshPersistedCalculatedCollection();
           return this.projectRuntimeFields((await this.repository.getById(created.id)) ?? created);
         },
       ),
@@ -438,7 +837,13 @@ export class GenericSysBOService<T extends SysBOEntity> {
    * - enforcing metadata-defined uniqueness;
    * - updating updatedAt, updatedBy.
    */
-  async update(id: string, changes: SysBOUpdateInput<T>, actor: AuditActor): Promise<T> {
+  async update(
+    id: string,
+    changes: SysBOUpdateInput<T>,
+    actor: AuditActor,
+    skipUnchangedWrite = false,
+    preparedValues = false,
+  ): Promise<T> {
     return this.store.executeTransaction(() =>
       operationContext.run(
         `Update ${this.metadata.label} in data store`,
@@ -450,22 +855,37 @@ export class GenericSysBOService<T extends SysBOEntity> {
             updatedBy: actor.userName,
           });
 
-          const normalizedAll = this.normalizeFields(changes as unknown as Record<string, unknown>);
+          const normalizedAll = preparedValues
+            ? (changes as unknown as Record<string, unknown>)
+            : this.normalizeFields(changes as unknown as Record<string, unknown>);
           const persistentChanges = Object.fromEntries(
             Object.entries(normalizedAll).filter(
               ([key]) => this.metadata.fieldDefinition[key]?.persistent !== false,
             ),
           ) as SysBOUpdateInput<T>;
-          const updated = Object.keys(persistentChanges).length
-            ? await this.repository.update(id, persistentChanges, actor, (record) =>
-                this.materializePersistedCalculatedFields(record),
-              )
-            : ((await this.repository.getById(id)) ??
-              (() => {
-                throw new NotFoundError(this.metadata.label, id);
-              })());
-          await this.applyNonPersistentUpdates(id, normalizedAll, actor);
-          await this.refreshPersistedCalculatedCollection();
+          const before = await this.repository.getById(id);
+          if (!before) throw new NotFoundError(this.metadata.label, id);
+          if (!preparedValues)
+            this.validatePersistedReferences(
+              { ...before, ...persistentChanges },
+              persistentChanges as Record<string, unknown>,
+              before as unknown as Record<string, unknown>,
+            );
+          const updated =
+            Object.keys(persistentChanges).length &&
+            (!skipUnchangedWrite || this.hasChangedValues(before, persistentChanges))
+              ? await this.repository.update(
+                  id,
+                  persistentChanges,
+                  actor,
+                  preparedValues
+                    ? undefined
+                    : (record) => this.materializePersistedCalculatedFields(record),
+                  preparedValues ? this.savingCalculatedKeys() : [],
+                )
+              : before;
+          await this.applyNonPersistentUpdates(id, normalizedAll, actor, 'edit');
+          if (!preparedValues) await this.refreshPersistedCalculatedCollection();
           return this.projectRuntimeFields((await this.repository.getById(updated.id)) ?? updated);
         },
       ),
@@ -480,44 +900,144 @@ export class GenericSysBOService<T extends SysBOEntity> {
    * entry creation, while `entities` exposes the canonical metadata registry.
    * Canonical defaults therefore never depend on `#level` or any UI surface.
    */
+  /** Read-only draft preview: no persistence or generated identity is allocated. */
+  prepareCreateDraft(): Record<string, unknown> {
+    return this.prepareEffectiveCreateDefaults({}, undefined, 'draft');
+  }
+
+  private prepareEffectiveCreateDefaults(
+    values: Readonly<Record<string, unknown>>,
+    fields?: Readonly<Record<string, SysBOFieldMetadata>>,
+    purpose: 'create' | 'draft' = 'create',
+  ): Record<string, unknown> {
+    const hasRuntime = apiContextRuntime.hasSelectedRuntime();
+    const effective =
+      !fields && hasRuntime ? apiContextRuntime.entityMetadata(this.metadata.key) : null;
+    return prepareSysBOCreateDefaults(
+      {
+        name: this.metadata.name,
+        fieldDefinition: (fields ??
+          effective?.fieldDefinition ??
+          this.metadata.fieldDefinition) as Record<string, SysBOFieldMetadata>,
+      },
+      activePlatformCreateDefaults(this.store, this.metadata.key, values, purpose),
+      hasRuntime ? () => apiContextRuntime.defaultEvaluationRoot() : undefined,
+    );
+  }
+
   protected applyCreateDefaults(input: SysBOCreateInput<T>): SysBOCreateInput<T> {
-    const current: Record<string, unknown> = {
-      ...(input as unknown as Record<string, unknown>),
-    };
-    const entities = Object.fromEntries(
-      Object.values(allManatOSObjectMetadata).map((definition) => [
-        definition.name,
-        { key: definition.key, name: definition.name, metadata: definition },
-      ]),
-    );
-    const root = { entities, enums: createEnumsContext() };
-    const initialization = {
-      entityName: this.metadata.name,
-      entry: { current },
-    };
-    const orderedFields = Object.values(this.metadata.fieldDefinition).sort(
-      (left, right) => left.order - right.order,
-    );
+    return prepareSysBOCreateDefaults(
+      this.metadata,
+      activePlatformCreateDefaults(
+        this.store,
+        this.metadata.key,
+        input as unknown as Record<string, unknown>,
+      ),
+    ) as SysBOCreateInput<T>;
+  }
 
-    for (const field of orderedFields) {
-      if (!Object.prototype.hasOwnProperty.call(field, 'createDefaultValue')) continue;
-      const key = field.key;
-      const existing = current[key];
-      if (existing !== null && existing !== undefined && existing !== '') continue;
+  /**
+   * Validate affected persisted relationships against the effective record, within a write
+   * transaction. Selection-only UI predicates are not persistence constraints.
+   */
+  protected validatePersistedReferences(
+    record: Readonly<Record<string, unknown>>,
+    changes: Readonly<Record<string, unknown>>,
+    previous?: Readonly<Record<string, unknown>>,
+  ): void {
+    for (const [name, relationship] of Object.entries(this.metadata.relationships ?? {})) {
+      const changedReference = relationship.fields.some((field) => Object.hasOwn(changes, field));
+      if (!changedReference && !Object.keys(changes).length) continue;
+      const applies = referenceWriteApplicability(
+        relationship,
+        record,
+        previous,
+        changedReference,
+        `${this.metadata.key}.${name}`,
+      );
+      if (applies === null) continue;
 
-      const declaration = field.createDefaultValue;
-      const value =
-        declaration && typeof declaration === 'object' && 'expression' in declaration
-          ? evaluateExpression(declaration.expression, root, initialization, {
-              source: 'other',
-              purpose: `Initialize ${this.metadata.name}.${key}`,
-              targetPath: `initialization.entry.current.${key}`,
-            })
-          : (declaration ?? null);
-      if (value !== undefined) current[key] = value;
+      const values = relationship.fields.map((field) => record[field]);
+      const unset = values.filter((value) => value === null || value === undefined || value === '');
+      if (unset.length === values.length) continue;
+      if (unset.length || !applies) {
+        throw new ValidationAppError(
+          `Relationship '${this.metadata.key}.${name}' does not apply to the source record.`,
+          'This relationship is not available for the selected record type.',
+        );
+      }
+
+      const targetKey = relationship.references.objectKey;
+      // A selected platform cannot reference a target excluded from its runtime.
+      // Trusted maintenance without a request retains the canonical bootstrap map.
+      const target = apiContextRuntime.hasRequestExecutionScope()
+        ? apiContextRuntime.entityMetadata(targetKey)
+        : allSysBOMetadata[targetKey as keyof typeof allSysBOMetadata];
+      const collection = this.store.collectionForObjectKey(targetKey);
+      let found = false;
+      if (target && collection) {
+        for (const candidate of referenceTargetCandidates(collection, relationship, values)) {
+          const projected = projectRuntimeStorageRecord(
+            this.store,
+            targetKey,
+            candidate,
+            relationship.references.fields,
+          );
+          if (relationshipCandidateMatches({ relationship }, 'forward', record, projected)) {
+            found = true;
+            break;
+          }
+        }
+      }
+      if (!found) {
+        throw new ValidationAppError(
+          `Relationship '${this.metadata.key}.${name}' refers to a missing record.`,
+          'The referenced record is not available.',
+        );
+      }
     }
+  }
 
-    return current as SysBOCreateInput<T>;
+  /** Only specialized aggregate owners adjust the same fields their regular writes normalize. */
+  protected normalizeAggregateMutation(
+    changes: Record<string, unknown>,
+    _previous?: Readonly<Record<string, unknown>>,
+  ): Record<string, unknown> {
+    void _previous;
+    return changes;
+  }
+
+  /** Specialized services can enforce domain rules on aggregate writes inside the transaction. */
+  protected async validateAggregateMutation(
+    _record: Readonly<Record<string, unknown>>,
+    _changes: Readonly<Record<string, unknown>>,
+    _actor: AuditActor,
+    _previous?: Readonly<Record<string, unknown>>,
+  ): Promise<void> {
+    // Standard aggregate commits need no additional domain-specific checks.
+    void _record;
+    void _changes;
+    void _actor;
+    void _previous;
+  }
+
+  /** Aggregate writes validate shape per row, then cross-row constraints in final state. */
+  protected validateAggregateReferences(
+    record: Readonly<Record<string, unknown>>,
+    changes: Readonly<Record<string, unknown>>,
+    previous?: Readonly<Record<string, unknown>>,
+  ): void {
+    this.validatePersistedReferences(record, changes, previous);
+  }
+
+  protected async validateAggregateFinalState(_actor: AuditActor): Promise<void> {
+    // The base entity has no aggregate-wide invariants.
+    void _actor;
+  }
+
+  /** Normalize only caller-allowlisted draft fields; no draft is persisted by selection. */
+  normalizeReferenceDraft(values: Record<string, unknown>): Record<string, unknown> {
+    return this.normalizeFields(values);
   }
 
   /** Apply metadata-declared field normalization at the authoritative API boundary. */
@@ -525,57 +1045,154 @@ export class GenericSysBOService<T extends SysBOEntity> {
     return normalizeMetadataFieldValues(this.metadata, values);
   }
 
-  /** Whether this entity declares any calculated value that must be stored. */
-  private hasPersistedCalculatedFields(): boolean {
-    return Object.values(this.metadata.fieldDefinition).some(
-      (field) => field.calculation?.persisted === true,
+  /** Compare normalized write values with storage, not UI projections. */
+  protected hasChangedValues(before: T, changes: SysBOUpdateInput<T>): boolean {
+    const stored = before as unknown as Readonly<Record<string, unknown>>;
+    return Object.entries(changes).some(([key, value]) => !isDeepStrictEqual(stored[key], value));
+  }
+
+  private effectiveCalculationMetadata(): SysBOMetadata<T> {
+    const effective = apiContextRuntime.hasSelectedRuntime()
+      ? apiContextRuntime.entityMetadata(this.metadata.key)
+      : null;
+    return (effective ?? this.metadata) as unknown as SysBOMetadata<T>;
+  }
+
+  /** Prepared Save defers calculated values until all physical inputs exist. */
+  protected savingCalculatedKeys(): string[] {
+    return Object.values(this.effectiveCalculationMetadata().fieldDefinition)
+      .filter((field) => field.calculation?.persisted === true)
+      .map((field) => field.key);
+  }
+
+  protected async projectReadRecord(record: T): Promise<T> {
+    // Effective persisted declarations must describe actual storage, including
+    // absent extension rows. Preserve the existing read materialization for
+    // unchanged canonical declarations (legacy CRUD may rely on that behavior).
+    const effective = this.effectiveCalculationMetadata().fieldDefinition;
+    const canonical = this.metadata.fieldDefinition;
+    const changed = new Set([...Object.keys(effective), ...Object.keys(canonical)]);
+    const effectiveCalculations = [...changed].some((key) => {
+      const current = effective[key]?.calculation;
+      const original = canonical[key]?.calculation;
+      return (
+        (current?.persisted === true || original?.persisted === true) &&
+        !isDeepStrictEqual(current, original)
+      );
+    });
+    return this.projectRuntimeFields(
+      effectiveCalculations ? record : await this.materializePersistedCalculatedFields(record),
     );
   }
 
   /** Materialize the canonical persisted-calculation behavior before commit. */
-  protected async materializePersistedCalculatedFields(record: T): Promise<T> {
+  protected async materializePersistedCalculatedFields(
+    record: T,
+    metadata = this.metadata,
+  ): Promise<T> {
     return materializePersistedCalculations(
-      this.metadata,
+      metadata,
       record,
-      new DataStoreEntityResolver(this.store),
+      new DataStoreEntityResolver(this.store, undefined, undefined, metadata !== this.metadata),
     );
   }
 
   /**
-   * Recalculate materialized calculated values for the complete same-entity
-   * collection before transaction commit. This is required for hierarchy-like
-   * formulas where changing one record can alter a descendant's stored result.
-   * The sweep is metadata-driven and therefore applies equally to future
-   * entities with persisted calculated fields.
+   * Refresh stored calculations of the same-entity collection once before
+   * commit. TraverseEntity resolves authoritative parent relationships, not
+   * preceding rows' cached rootId; no repeated convergence sweep is needed.
+   * SETTLED MANATOS RULE: reactive A->B->C->A cycles stop at A's FULL CTX
+   * pathname in their event cascade. This storage transaction is NOT that
+   * cascade and must not invent a numeric cycle/retry mechanism of its own.
    */
-  protected async refreshPersistedCalculatedCollection(): Promise<void> {
-    if (!this.hasPersistedCalculatedFields()) return;
-    const collection = this.store.collectionForObjectKey(this.metadata.key);
-    if (!collection?.size) return;
-
-    const persistedKeys = Object.entries(this.metadata.fieldDefinition)
-      .filter(([, field]) => field.calculation?.persisted === true)
-      .map(([key]) => key);
-    const maxPasses = Math.max(4, collection.size * 2);
-
-    for (let pass = 0; pass < maxPasses; pass += 1) {
-      let changed = false;
-
-      for (const [id, raw] of collection.entries()) {
-        const materialized = await this.materializePersistedCalculatedFields(raw as unknown as T);
-        const next = materialized as unknown as Record<string, unknown>;
-        if (!persistedKeys.some((key) => !Object.is(raw[key], next[key]))) continue;
-
-        collection.set(id, next);
-        changed = true;
-      }
-
-      if (!changed) return;
-    }
-
-    throw new Error(
-      `Persisted calculated collection for ${this.metadata.key} did not settle within ${maxPasses} passes.`,
+  protected async refreshPersistedCalculatedCollection(
+    effective = false,
+    savingRecordId?: string,
+  ): Promise<void> {
+    const metadata = effective ? this.effectiveCalculationMetadata() : this.metadata;
+    const fields = Object.values(metadata.fieldDefinition).filter(
+      (field) => field.calculation?.persisted === true,
     );
+    const collection = this.store.collectionForObjectKey(metadata.key);
+    if (!fields.length || !collection?.size) return;
+
+    const extensionStorage = effective
+      ? savingExtensionCollections(
+          metadata.key,
+          this.metadata.fieldDefinition,
+          Object.fromEntries(fields.map((field) => [field.key, null])),
+        )
+      : new Map<string, string>();
+    const calculatedChanges: Array<{
+      previous: Readonly<Record<string, unknown>>;
+      changes: Record<string, unknown>;
+    }> = [];
+    for (const [id, raw] of collection.entries()) {
+      const source = effective
+        ? await this.projectRuntimeFields(raw as unknown as T)
+        : (raw as unknown as T);
+      const materialized = await this.materializePersistedCalculatedFields(source, metadata);
+      const previous = source as unknown as Record<string, unknown>;
+      const next = materialized as unknown as Record<string, unknown>;
+      const base: Record<string, unknown> = {};
+      const extensions = new Map<string, Record<string, unknown>>();
+      const changes: Record<string, unknown> = {};
+      for (const field of fields) {
+        const key = field.key;
+        if (
+          effective &&
+          (field.persistent === false ||
+            field.inverseRelationship ||
+            field.generated ||
+            field.type === 'picture' ||
+            field.type === 'pictures')
+        )
+          throw new ValidationAppError('Invalid persisted calculation storage.');
+        if (isDeepStrictEqual(previous[key], next[key])) continue;
+        if (effective) assertOrdinarySavingValue(field, next[key]);
+        changes[key] = next[key];
+        const storage = extensionStorage.get(key);
+        if (!storage) base[key] = next[key];
+        else {
+          const values = extensions.get(storage) ?? {};
+          values[key] = next[key];
+          extensions.set(storage, values);
+        }
+      }
+      if (Object.keys(base).length) collection.set(id, { ...raw, ...base });
+      for (const [storage, values] of extensions)
+        this.store.writeExtensionRecord(storage, id, values);
+      // The submitted record's original pre-write endpoints are validated by
+      // its Save confirmation. Its staged values are not a previous identity.
+      if (effective && id !== savingRecordId && Object.keys(changes).length)
+        calculatedChanges.push({ previous, changes });
+    }
+    if (!effective) return;
+    // Calculated values may replace provisional unique values from the base write.
+    // Enforce uniqueness against the final collection, not an intermediate input.
+    for (const field of fields) {
+      const constraint = this.metadata.fieldDefinition[field.key]?.unique
+        ? this.metadata.fieldDefinition[field.key]!
+        : field;
+      if (!constraint.unique || constraint.generated) continue;
+      const rows = [...collection.values()].map((row) =>
+        projectRuntimeStorageRecord(this.store, metadata.key, row, [field.key]),
+      );
+      for (const row of rows)
+        assertUniqueFieldValue(metadata.label, constraint, row[field.key], rows, String(row.id));
+    }
+    const integrity = new RelationshipIntegrityService(this.store);
+    for (const { previous, changes } of calculatedChanges) {
+      const current = { ...previous, ...changes };
+      integrity.assertSavingEndpointIntegrity(metadata.key, previous, current);
+      await assertSavingReferencePolicies(
+        this.store,
+        metadata as unknown as SysBOMetadata<SysBOEntity>,
+        current,
+        previous,
+        changes,
+      );
+    }
   }
 
   /**
@@ -587,6 +1204,7 @@ export class GenericSysBOService<T extends SysBOEntity> {
   async commitAggregate(
     input: AggregateCommitInput,
     actor: AuditActor,
+    authorizeRelatedDeletion?: (root: T) => RelatedDeleteAuthorization | undefined,
   ): Promise<AggregateCommitResult<T>> {
     const identityField = String(input.identityField || 'id');
     const current = input.entries.map((row) => ({ ...row }));
@@ -647,6 +1265,61 @@ export class GenericSysBOService<T extends SysBOEntity> {
           actor: actor.userName,
         });
 
+        // Release changed exclusive references before any assignment (including
+        // draft creates). Swapping two targets must not fail merely because rows
+        // happen to be processed in the wrong order. Repository uniqueness stays
+        // enabled throughout; all stages share this datastore transaction.
+        const deletedIdSet = new Set(deletedIds);
+        const exclusiveFields = Object.values(this.metadata.fieldDefinition)
+          .filter(
+            (field) =>
+              field.unique === true &&
+              field.persistent !== false &&
+              Boolean(relationshipForField(this.metadata, field.key)),
+          )
+          .map((field) => field.key);
+        if (exclusiveFields.length) {
+          for (const row of [
+            ...existingRows,
+            ...original.filter((entry) => deletedIdSet.has(String(entry[identityField] ?? ''))),
+          ]) {
+            const id = String(row[identityField] ?? '');
+            if (!id || !originalIds.has(id)) continue;
+            const before = await this.repository.getById(id);
+            if (!before) continue;
+            const beforeValues = before as unknown as Record<string, unknown>;
+            const nextValues = currentIds.has(id)
+              ? this.normalizeAggregateMutation(persistenceValues(row), beforeValues)
+              : {};
+            const baseline = originalById.get(id);
+            const originalValues = baseline ? persistenceValues(baseline) : {};
+            const releases = Object.fromEntries(
+              exclusiveFields
+                .filter(
+                  (key) =>
+                    beforeValues[key] != null &&
+                    (!currentIds.has(id) ||
+                      (Object.hasOwn(nextValues, key) &&
+                        JSON.stringify(nextValues[key]) !== JSON.stringify(originalValues[key]))),
+                )
+                .map((key) => [key, null]),
+            );
+            if (!Object.keys(releases).length) continue;
+            this.validateAggregateReferences(
+              { ...beforeValues, ...releases },
+              releases,
+              beforeValues,
+            );
+            await this.validateAggregateMutation(
+              { ...beforeValues, ...releases },
+              releases,
+              actor,
+              beforeValues,
+            );
+            await this.repository.update(id, releases as SysBOUpdateInput<T>, actor);
+          }
+        }
+
         // Create drafts in dependency order so same-entity draft references can
         // be rewritten to real generated IDs before each repository insert.
         const pending = [...draftRows];
@@ -667,8 +1340,16 @@ export class GenericSysBOService<T extends SysBOEntity> {
           if (!row)
             throw new Error(`Aggregate ${this.metadata.label} draft queue changed unexpectedly.`);
           const draftId = String(row[identityField] ?? '');
+          // Defaults are Field values too: validate the final draft before persistence.
+          const values = this.normalizeFields(
+            this.applyCreateDefaults(
+              this.normalizeAggregateMutation(persistenceValues(row)) as SysBOCreateInput<T>,
+            ) as Record<string, unknown>,
+          );
+          this.validateAggregateReferences(values, values);
+          await this.validateAggregateMutation(values, values, actor);
           const created = await this.repository.create(
-            persistenceValues(row) as SysBOCreateInput<T>,
+            values as SysBOCreateInput<T>,
             actor,
             (record) => this.materializePersistedCalculatedFields(record),
           );
@@ -691,23 +1372,77 @@ export class GenericSysBOService<T extends SysBOEntity> {
             ),
           );
           if (!Object.keys(changedValues).length) continue;
+          const before = await this.repository.getById(id);
+          if (!before) throw new NotFoundError(this.metadata.label, id);
+          const normalizedChanges = this.normalizeAggregateMutation(
+            changedValues,
+            before as unknown as Record<string, unknown>,
+          );
+          this.validateAggregateReferences(
+            { ...before, ...normalizedChanges },
+            normalizedChanges,
+            before as unknown as Record<string, unknown>,
+          );
+          await this.validateAggregateMutation(
+            { ...before, ...normalizedChanges },
+            normalizedChanges,
+            actor,
+            before as unknown as Record<string, unknown>,
+          );
           // Owner-managed workspaces are long-lived semantic drafts. Never replay
           // untouched baseline fields: another actor may have changed them since
           // this workspace opened. Concurrency enforcement can later use the
           // retained baseline audit/version fields without changing this delta contract.
-          await this.repository.update(id, changedValues as SysBOUpdateInput<T>, actor, (record) =>
-            this.materializePersistedCalculatedFields(record),
+          await this.repository.update(
+            id,
+            normalizedChanges as SysBOUpdateInput<T>,
+            actor,
+            (record) => this.materializePersistedCalculatedFields(record),
           );
         }
 
         // Delete members removed from the working aggregate after reparenting
         // and updates have already been applied. Relationship policies remain
         // authoritative for every deletion.
+        // Delete dependents before their referenced records, independent of
+        // original row order. A queue avoids recursion for deep aggregates.
+        const deletions = deletedIdSet;
+        const blocked = new Map(deletedIds.map((id) => [id, 0]));
+        const references = new Map<string, string[]>();
+        const collection = this.store.collectionForObjectKey(this.metadata.key);
         for (const id of deletedIds) {
-          new RelationshipIntegrityService(this.store).applyDeletePolicies(this.metadata.key, id);
-          await this.repository.delete(id, actor);
+          const record = collection?.get(id);
+          if (!record) continue;
+          for (const field of sameEntityReferenceFields) {
+            const target = record[field];
+            if (typeof target !== 'string' || !deletions.has(target)) continue;
+            blocked.set(target, (blocked.get(target) ?? 0) + 1);
+            references.set(id, [...(references.get(id) ?? []), target]);
+          }
         }
+        const ready = deletedIds.filter((id) => blocked.get(id) === 0);
+        let deleted = 0;
+        while (ready.length) {
+          const id = ready.pop()!;
+          const root = await this.repository.getById(id);
+          await new RelationshipIntegrityService(this.store).applyDeletePolicies(
+            this.metadata.key,
+            id,
+            root ? authorizeRelatedDeletion?.(root) : undefined,
+          );
+          this.store.deleteRecordExtensions(this.metadata.key, id);
+          await this.repository.delete(id, actor);
+          deleted += 1;
+          for (const target of references.get(id) ?? []) {
+            const remaining = (blocked.get(target) ?? 1) - 1;
+            blocked.set(target, remaining);
+            if (remaining === 0) ready.push(target);
+          }
+        }
+        if (deleted !== deletions.size)
+          throw new Error(`Aggregate ${this.metadata.label} contains cyclic deletions.`);
 
+        await this.validateAggregateFinalState(actor);
         await this.refreshPersistedCalculatedCollection();
         const finalIds: string[] = current
           .map((row) => {
@@ -727,6 +1462,51 @@ export class GenericSysBOService<T extends SysBOEntity> {
     );
   }
 
+  /** Inspect canonical resource descriptors, including inactive-platform extensions. */
+  private savingDeletionResources(
+    id: string,
+  ): Array<{ field: SysBOFieldMetadata; value: unknown }> {
+    const row = this.store.collectionForObjectKey(this.metadata.key)?.get(id);
+    if (!row) throw new NotFoundError(this.metadata.label, id);
+    const resources: Array<{ field: SysBOFieldMetadata; value: unknown }> = [];
+    const collect = (
+      fields: Readonly<Record<string, SysBOFieldMetadata>>,
+      values: Readonly<Record<string, unknown>>,
+    ) => {
+      for (const field of Object.values(fields))
+        if (field.type === 'picture' || field.type === 'pictures') {
+          const value = values[field.key];
+          if (storedSavingPictures(field, value).length) resources.push({ field, value });
+        }
+    };
+    collect(this.metadata.fieldDefinition, row);
+    for (const subsystem of Object.values(allManatOSSubsystemMetadata)) {
+      const extension = subsystem.entityExtensions?.[this.metadata.key];
+      if (!extension?.storage) continue;
+      const values = this.store.extensionRecord(extension.storage.collection, id);
+      if (values) collect(extension.fieldDefinition, values);
+    }
+    return resources;
+  }
+
+  assertSavingDeletionAvailable(id: string): void {
+    if (this.savingDeletionResources(id).length && !this.store.hasExplicitTransaction())
+      throw new ValidationAppError('Related resource deletion requires the Save journal.');
+  }
+
+  /** Delete one already-authorized record in the caller's planned Save closure. */
+  async deleteSavingRecord(id: string, actor: AuditActor): Promise<void> {
+    for (const { field, value } of this.savingDeletionResources(id))
+      journalSavingPictureDeletion(this.store, this.metadata.key, id, field, value);
+    this.store.deleteRecordExtensions(this.metadata.key, id);
+    await this.repository.delete(id, actor);
+  }
+
+  /** Materialize effective values inside the owning independent Save transaction. */
+  async refreshSavingCalculations(recordId?: string): Promise<void> {
+    await this.refreshPersistedCalculatedCollection(true, recordId);
+  }
+
   /** Preview relationship-driven consequences before deleting this record. */
   deleteImpact(id: string): DeleteImpactPlan {
     return new RelationshipIntegrityService(this.store).previewDelete(this.metadata.key, id);
@@ -737,28 +1517,24 @@ export class GenericSysBOService<T extends SysBOEntity> {
    * canonical relationship metadata; no entity-specific cascade code belongs
    * here.
    */
-  async delete(id: string, actor: AuditActor): Promise<void> {
+  async delete(
+    id: string,
+    actor: AuditActor,
+    authorizeRelatedDeletion?: (root: T) => RelatedDeleteAuthorization | undefined,
+  ): Promise<void> {
     const existing = await this.repository.getById(id);
-    const pictures = existing
+    const resources = existing
       ? Object.values(this.metadata.fieldDefinition)
-          .filter((field) => field.type === 'picture')
-          .map(
-            (field) =>
-              [
-                field.key,
-                (existing as unknown as Record<string, unknown>)[field.key] as
-                  SysBOPictureValue | null | undefined,
-              ] as const,
-          )
-      : [];
-    const pictureCollections = existing
-      ? Object.values(this.metadata.fieldDefinition)
-          .filter((field) => field.type === 'pictures')
-          .flatMap((field) => {
-            const values =
-              ((existing as unknown as Record<string, unknown>)[field.key] as
-                SysBOPictureValue[] | undefined) ?? [];
-            return values.map((picture) => [field.key, picture] as const);
+          .filter((field) => field.type === 'picture' || field.type === 'pictures')
+          .map((field) => {
+            const value = (existing as unknown as Record<string, unknown>)[field.key];
+            const pictures =
+              field.type === 'pictures'
+                ? ((value as SysBOPictureValue[] | undefined) ?? [])
+                : value
+                  ? [value as SysBOPictureValue]
+                  : [];
+            return { field, pictures };
           })
       : [];
 
@@ -772,33 +1548,23 @@ export class GenericSysBOService<T extends SysBOEntity> {
             deletedBy: actor.userName,
           });
 
-          new RelationshipIntegrityService(this.store).applyDeletePolicies(this.metadata.key, id);
+          const root = await this.repository.getById(id);
+          await new RelationshipIntegrityService(this.store).applyDeletePolicies(
+            this.metadata.key,
+            id,
+            root ? authorizeRelatedDeletion?.(root) : undefined,
+          );
+          this.store.deleteRecordExtensions(this.metadata.key, id);
           await this.repository.delete(id, actor);
         },
       ),
     );
 
-    const pictureDeletes = [
-      ...pictures
-        .filter(([, picture]) => Boolean(picture))
-        .map(([fieldKey, picture]) => ({
-          description: `Delete ${fieldKey} picture for deleted ${this.metadata.label}`,
-          execute: () => this.store.deletePicture(this.metadata.key, id, fieldKey, picture),
-        })),
-      ...pictureCollections.map(([fieldKey, picture]) => ({
-        description: `Delete ${fieldKey} picture '${picture.id ?? ''}' for deleted ${this.metadata.label}`,
-        execute: () => this.store.deletePictureItem(this.metadata.key, id, fieldKey, picture),
-      })),
-    ];
-
-    if (this.store.hasExplicitTransaction()) {
-      // A deleted record can still be restored by the datastore rollback snapshot.
-      // Keep every physical picture intact until the enclosing transaction commits.
-      this.store.registerExplicitTransactionActions(`Delete ${this.metadata.label} pictures`, {
-        commit: pictureDeletes,
-      });
-    } else {
-      await Promise.all(pictureDeletes.map((action) => action.execute()));
-    }
+    // Keep resources intact until the enclosing transaction commits.
+    await Promise.all(
+      resources.map(({ field, pictures }) =>
+        retirePictureResources(this.store, this.metadata.key, id, field, pictures),
+      ),
+    );
   }
 }

@@ -114,7 +114,9 @@ The function uses `context.now()` rather than constructing its own clock, making
 **Signature:** `CalendarAddDuration(startDate: string, duration)`  
 **Capability:** `pure`  
 **Duration shape:** `{ years, months, days }`; absent/non-negative parts normalize to whole-number units.  
-**Returns:** `YYYY-MM-DD`, or `null` for invalid inputs.
+**Returns:** `YYYY-MM-DD`, or `null` for invalid inputs or an output outside years `0001`–`9999`.
+
+Both calendar functions accept strict `YYYY-MM-DD` dates in the proleptic Gregorian calendar (years `0001`–`9999`), or a valid ISO-like `YYYY-MM-DDTHH:mm` datetime suffix with optional seconds, fractional seconds (up to nine digits) and `Z`/`±HH:mm` offset. The **written date** is used as a civil day; timezone offsets do not shift it. Impossible dates (including non-leap February 29), malformed times and out-of-range results return `null` rather than silently rolling over. This does not change `CurrentDay()` or duration-part normalization.
 
 ```text
 CalendarAddDuration('2024-01-31', duration)

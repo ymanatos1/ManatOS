@@ -72,8 +72,14 @@ describe('ui-view composition behavior', () => {
     expect(main.metadata.record.tabs.map((tab) => tab.id)).toEqual([
       'general',
       'authentication',
+      'permissions',
       'system',
     ]);
+    expect(main.metadata.record.tabs[2]).toMatchObject({
+      id: 'permissions',
+      readOnly: true,
+      content: [{ kind: 'collection', collection: 'platformPermissions' }],
+    });
     expect(main.metadata.record.tabs[1]?.layout).toBe('summary');
     expect(tabContentKeys(main.metadata.record.tabs[1]?.content)).toEqual([
       'principalId',
@@ -86,6 +92,13 @@ describe('ui-view composition behavior', () => {
 
     expect(quickView.key).toBe('quickView');
     expect(quickView.viewType).toBe('quick');
+    expect(quickView.metadata.record.tabs.map((tab) => tab.id)).toEqual([
+      'general',
+      'authentication',
+      'permissions',
+      'system',
+    ]);
+    expect(quickView.metadata.record.tabs[2]).toEqual(main.metadata.record.tabs[2]);
     expect(tabContentKeys(quickView.metadata.record.tabs[0]?.content)).toContain('photo');
     expect(quickView.metadata.record.tabs[0]?.layout).toBe('details');
     expect(quickView.metadata.record.tabs[0]?.representation).toBe('summary');

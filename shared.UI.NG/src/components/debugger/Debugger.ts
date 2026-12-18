@@ -13,17 +13,15 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import type {
-  ContextTreeRuntime,
-  ExpressionCapabilityDelegate,
-  ManatOSRuntimeRootContext,
-} from '@manatos/shared';
+import type { ExpressionCapabilityDelegate } from '@manatos/shared/modern';
 import {
   formatCtxPath,
-  type ApplicationState,
+  type CtxDebuggerContext,
   type UiDebuggerMainView,
   multilingual,
 } from '@manatos/shared-ui';
+
+import type { NgApplicationOwner } from '../../runtime/ng-debugger-context';
 
 import { ApiTrafficViewer } from './ApiTrafficViewer';
 import { CtxViewer } from './CtxViewer';
@@ -66,9 +64,10 @@ export class Debugger implements OnInit, OnChanges, OnDestroy {
     ] as const),
   );
 
-  readonly context = input.required<ContextTreeRuntime<ManatOSRuntimeRootContext>>();
-  readonly state = input<ApplicationState | null>(null);
+  readonly context = input.required<CtxDebuggerContext>();
+  readonly state = input<NgApplicationOwner | null>(null);
   readonly visible = input(false);
+  readonly allowed = input(true);
   readonly requestedRevealPath = input<string | null>(null);
   readonly requestedRevealToken = input(0);
   readonly popupDebuggerForeground = input(false);
@@ -126,13 +125,14 @@ export class Debugger implements OnInit, OnChanges, OnDestroy {
   protected readonly cliWindowDetached = signal(false);
   protected readonly keepCliMounted = computed(
     () =>
-      this.visible() ||
-      this.cliWindowDetached() ||
-      Boolean(this.state()?.debuggerState.ctxView('ctx').cliMode === 'detached'),
+      this.allowed() &&
+      (this.visible() ||
+        this.cliWindowDetached() ||
+        Boolean(this.state()?.debuggerState.ctxView('ctx').cliMode === 'detached')),
   );
 
   private unsubscribeState: (() => void) | null = null;
-  private boundState: ApplicationState | null = null;
+  private boundState: NgApplicationOwner | null = null;
   private resizing = false;
   private resizeStartX = 0;
   private resizeStartWidth = this.defaultWidth();
@@ -172,9 +172,10 @@ export class Debugger implements OnInit, OnChanges, OnDestroy {
   ngOnChanges(changes: SimpleChanges): void {
     if (changes['state']) this.bindState();
 
-    if (changes['visible'] && !this.visible()) {
+    if ((changes['visible'] && !this.visible()) || (changes['allowed'] && !this.allowed())) {
       if (this.hostController.detached) this.hostController.attach(false);
       this.resizing = false;
+      if (!this.allowed()) this.cliWindowDetached.set(false);
     }
 
     if (changes['activeView']) this.activeTab.set(this.restorableView(this.activeView()));

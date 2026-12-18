@@ -32,7 +32,13 @@ const steps = [
     args:
       family === null
         ? npmArgs('run', 'lint')
-        : npmArgs('exec', '--', 'eslint', ...familyPaths),
+        : npmArgs(
+            'exec',
+            '--',
+            'eslint',
+            ...familyPaths,
+            ...(family === 'uis' ? ['test/architecture', 'scripts/verify.mjs'] : []),
+          ),
     kind: 'quality',
   },
   {
@@ -42,7 +48,16 @@ const steps = [
     args:
       family === null
         ? npmArgs('run', 'format:check')
-        : npmArgs('exec', '--', 'prettier', '--check', ...familyPaths),
+        : npmArgs(
+            'exec',
+            '--',
+            'prettier',
+            '--check',
+            ...familyPaths,
+            ...(family === 'uis'
+              ? ['test/architecture', 'scripts/verify.mjs', 'package.json']
+              : []),
+          ),
     kind: 'quality',
   },
   {
@@ -173,10 +188,20 @@ const steps = [
     kind: 'test',
     workspace: 'ui.EJS1',
   },
+  {
+    key: 'architectureTests',
+    label: 'Workspace integration tests',
+    command: npmCommand,
+    args: npmArgs('run', 'test:architecture'),
+    kind: 'test',
+    family: 'uis',
+  },
 ];
 
 const selectedSteps = steps.filter(
-  (step) => !step.workspace || workspaceBelongsToFamily(step.workspace, family),
+  (step) =>
+    (!step.workspace || workspaceBelongsToFamily(step.workspace, family)) &&
+    (!step.family || family === null || step.family === family),
 );
 
 const results = Object.fromEntries(
@@ -225,28 +250,36 @@ function runStep(step) {
       result.status = code === 0 ? 'PASS' : 'FAIL';
 
       if (step.kind === 'test') {
-        /*
-         * Extract Vitest's final test summary.
-         *
-         * Successful run:
-         *   Tests  65 passed (65)
-         *
-         * Failed run:
-         *   Tests  1 failed | 64 passed (65)
-         *
-         * ANSI colour/control sequences may be present in captured terminal
-         * output, so strip them before parsing.
-         */
+        // One workspace may execute both Vitest and several Node TAP suites.
+        // Count every completed runner; reporting only Vitest previously produced
+        // misleading results such as FAIL 120/120 after 40 Node test failures.
         const cleanOutput = stripVTControlCharacters(output);
-
-        const summaryLine = cleanOutput.split(/\r?\n/).find((line) => /^\s*Tests\s+/.test(line));
-
-        if (summaryLine) {
-          const passedMatch = summaryLine.match(/(\d+)\s+passed/);
-          const totalMatch = summaryLine.match(/\((\d+)\)\s*$/);
-
-          result.passed = passedMatch ? Number(passedMatch[1]) : 0;
-          result.total = totalMatch ? Number(totalMatch[1]) : null;
+        let passed = 0;
+        let total = 0;
+        let counted = false;
+        for (const line of cleanOutput.split(/\r?\n/)) {
+          if (/^\s*Tests\s+/.test(line)) {
+            const pass = line.match(/(\d+)\s+passed/);
+            const size = line.match(/\((\d+)\)\s*$/);
+            if (pass && size) {
+              passed += Number(pass[1]);
+              total += Number(size[1]);
+              counted = true;
+            }
+          }
+        }
+        const tapTests = [...cleanOutput.matchAll(/^\s*[ℹ#]\s+tests\s+(\d+)\s*$/gm)];
+        const tapPasses = [...cleanOutput.matchAll(/^\s*[ℹ#]\s+pass\s+(\d+)\s*$/gm)];
+        if (tapTests.length === tapPasses.length) {
+          for (let i = 0; i < tapTests.length; i += 1) {
+            total += Number(tapTests[i][1]);
+            passed += Number(tapPasses[i][1]);
+            counted = true;
+          }
+        }
+        if (counted) {
+          result.passed = passed;
+          result.total = total;
         }
       }
 
@@ -294,11 +327,14 @@ function printSummary(success) {
 
   const totalPassed = numericResults.reduce((sum, result) => sum + result.passed, 0);
   const totalTests = numericResults.reduce((sum, result) => sum + result.total, 0);
-  const allSelectedTestsRan = numericResults.length === testResults.length;
+  const allSelectedTestsRan = testResults.every((result) => result.status !== 'NOT RUN');
+  const allSelectedTestsCounted = numericResults.length === testResults.length;
   const overallStatus = success ? 'PASS' : 'FAIL';
-  const totalText = allSelectedTestsRan
+  const totalText = allSelectedTestsCounted
     ? colorResult(overallStatus, totalPassed, totalTests)
-    : colorStatus('NOT RUN');
+    : allSelectedTestsRan
+      ? colorStatus(overallStatus)
+      : colorStatus('NOT RUN');
   const titleColor = success ? colors.green : colors.red;
   const scope = family ? ` (${family} family)` : '';
 
@@ -342,11 +378,10 @@ for (const step of selectedSteps) {
   if (exitCode !== 0) {
     success = false;
 
-    /*
-     * Stop at the first failing step, matching the old `&&` behavior.
-     * The final summary still appears and marks later steps as NOT RUN.
-     */
-    break;
+    // Quality/build failures block dependent stages. Independent workspace test
+    // failures must not hide later test-suite results in the same verification.
+    // verify-run still refuses to start the app when any test has failed.
+    if (step.kind !== 'test') break;
   }
 }
 

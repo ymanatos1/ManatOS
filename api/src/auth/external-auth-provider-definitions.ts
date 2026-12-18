@@ -1,4 +1,4 @@
-import { SysBOExtAuthProviderType } from '@manatos/shared';
+import { SysBOExtAuthProviderType } from '@manatos/shared/modern';
 
 /**
  * API-owned definition of one supported external authentication provider.

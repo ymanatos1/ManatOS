@@ -1,6 +1,8 @@
 import type { RequestHandler } from 'express';
 
 import { logger } from '../../logging/logger.js';
+import { apiContextRuntime } from '../../context/api-context-runtime.js';
+import { API_RUN_ID } from '../../context/api-run-id.js';
 
 /**
  * Central request/response logging.
@@ -10,8 +12,11 @@ import { logger } from '../../logging/logger.js';
  */
 export const requestLoggingMiddleware: RequestHandler = (req, res, next) => {
   const startedAt = performance.now();
+  const internalId = apiContextRuntime.currentInternalRequestId();
 
   logger.info('HTTP request started', {
+    apiRunId: API_RUN_ID,
+    internalId,
     method: req.method,
     path: req.originalUrl.split('?')[0] ?? req.path,
     ipAddress: req.ip,
@@ -19,6 +24,8 @@ export const requestLoggingMiddleware: RequestHandler = (req, res, next) => {
 
   res.on('finish', () => {
     logger.info('HTTP request completed', {
+      apiRunId: API_RUN_ID,
+      internalId,
       method: req.method,
       path: req.originalUrl.split('?')[0] ?? req.path,
       statusCode: res.statusCode,

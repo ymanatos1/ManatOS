@@ -22,6 +22,10 @@ body {
   color: var(--manatos-text);
   background: var(--manatos-background);
 }
+/* Keep the original Popup owners mounted behind the outage recovery prompt. */
+manatos-surfaces-host.session-outage-reauthentication > :not([data-outage-recovery]) {
+  display: none !important;
+}
 button,
 input,
 select,

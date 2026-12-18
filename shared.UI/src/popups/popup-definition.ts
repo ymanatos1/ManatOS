@@ -9,10 +9,102 @@
  * Component IDs are stable within that popup and are reused by #layout.
  */
 
-import type { UiPageIdentity, MultilingualLiteral } from '@manatos/shared';
+import {
+  resolveMetadataText,
+  type MetadataLanguage,
+  type UiPageIdentity,
+  type MultilingualLiteral,
+} from '@manatos/shared/modern';
 
 /** User-visible popup text, resolved only by presentation consumers. */
 export type UiPopupText = string | MultilingualLiteral;
+
+/** Read-only inline text with semantic emphasis, never executable markup. */
+export interface UiPopupFormattedText {
+  readonly kind: 'formatted-text';
+  readonly parts: readonly {
+    readonly text: UiPopupText;
+    readonly style: 'plain' | 'bold' | 'italic';
+  }[];
+}
+
+export function isPopupFormattedText(value: unknown): value is UiPopupFormattedText {
+  if (
+    !value ||
+    typeof value !== 'object' ||
+    !('kind' in value) ||
+    value.kind !== 'formatted-text' ||
+    !('parts' in value) ||
+    !Array.isArray(value.parts)
+  )
+    return false;
+  return value.parts.every((part: unknown) => {
+    if (!part || typeof part !== 'object' || !('style' in part) || !('text' in part)) return false;
+    return (
+      (part.style === 'plain' || part.style === 'bold' || part.style === 'italic') &&
+      (typeof part.text === 'string' ||
+        (!!part.text &&
+          typeof part.text === 'object' &&
+          'EN' in part.text &&
+          typeof part.text.EN === 'string' &&
+          (!('EL' in part.text) || typeof part.text.EL === 'string')))
+    );
+  });
+}
+
+export function resolvePopupTextParts(
+  value: UiPopupText | UiPopupFormattedText,
+  language: MetadataLanguage,
+) {
+  const parts = isPopupFormattedText(value)
+    ? value.parts
+    : [{ text: value, style: 'plain' as const }];
+  return parts.map((part) => ({
+    text: resolveMetadataText(part.text, language),
+    plain: part.style === 'plain',
+    bold: part.style === 'bold',
+    italic: part.style === 'italic',
+  }));
+}
+
+/** Resolve localized message data while preserving ordinary structured parameters. */
+export function resolvePopupMessageValue(value: unknown, language: MetadataLanguage): unknown {
+  if (isPopupFormattedText(value)) return resolvePopupTextParts(value, language);
+  if (typeof value === 'string') return resolveMetadataText(value, language);
+  if (
+    value &&
+    typeof value === 'object' &&
+    typeof (value as Record<string, unknown>)['EN'] === 'string'
+  )
+    return resolveMetadataText(value as MultilingualLiteral, language);
+  return value;
+}
+
+/** Common page context for ordinary and semantically formatted message bodies. */
+export function resolvePopupMessageContent(
+  params: Readonly<Record<string, unknown>>,
+  language: MetadataLanguage,
+) {
+  const body = params['text'] ?? params['message'] ?? '';
+  const values = Object.fromEntries(
+    Object.entries(params).map(([key, value]) => [key, resolvePopupMessageValue(value, language)]),
+  );
+  const resolved = values['text'] ?? values['message'] ?? '';
+  const text = typeof resolved === 'string' ? resolved : '';
+  const textParts = isPopupFormattedText(body) ? resolvePopupTextParts(body, language) : [];
+  const identity = params['accountIdentity'];
+  const plainText = [
+    text || textParts.map((part) => part.text).join(''),
+    isPopupFormattedText(identity)
+      ? resolvePopupTextParts(identity, language)
+          .map((part) => part.text)
+          .join('')
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+  return { ...values, text, textParts, plainText };
+}
 
 export type UiPopupId =
   | 'auth.signin'
@@ -52,6 +144,10 @@ export interface UiPopupFieldDefinition {
   readonly autocomplete: string;
   readonly required: boolean;
   readonly minLength?: number;
+  /** Non-secret prefilled input, preserved in the original Popup owner. */
+  readonly initialValue?: string;
+  readonly readOnly?: boolean;
+  readonly disabled?: boolean;
 
   /**
    * Password requirements are popup-definition policy, not
@@ -71,6 +167,7 @@ export interface UiPopupFieldDefinition {
 export interface UiPopupIntroDefinition {
   readonly id: string;
   readonly kind: 'intro';
+  readonly reSignInWelcome?: boolean;
   readonly page: UiPageIdentity;
 }
 
@@ -87,6 +184,8 @@ export interface UiPopupProvidersDefinition {
   readonly id: string;
   readonly kind: 'external-providers';
   readonly purpose: UiPopupProviderPurpose;
+  /** During ReSignIn only this provider is enabled; all buttons remain visible. */
+  readonly enabledProvider?: string;
 }
 
 export interface UiPopupCredentialsDefinition {
@@ -96,6 +195,7 @@ export interface UiPopupCredentialsDefinition {
   readonly fieldIds: readonly string[];
   /** Optional navigation action owned by the credential component. */
   readonly recoveryActionId?: string;
+  readonly recoveryDisabled?: boolean;
 }
 
 export interface UiPopupEmailMethodDefinition {
@@ -115,7 +215,7 @@ export interface UiPopupNoteDefinition {
   readonly id: string;
   readonly kind: 'note';
   readonly icon: string;
-  readonly text: UiPopupText;
+  readonly text: UiPopupText | UiPopupFormattedText;
   readonly illustration?: string;
 }
 

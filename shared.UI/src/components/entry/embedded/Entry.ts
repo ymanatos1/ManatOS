@@ -5,7 +5,15 @@
  * matching Angular/EJS HTML declares native children. EntryRuntime alone
  * commits changes to #data.current. NEVER flatten or bypass these boundaries.
  */
-import { allSysBOMetadata, allSysBOUIMetadata } from '@manatos/shared';
+import {
+  allSysBOMetadata,
+  allSysBOUIMetadata,
+  equivalentCalculatedValue,
+  resolveSysBOUIView,
+  type SysBOUIComponentMetadata,
+} from '@manatos/shared/modern';
+import { UI_COMPONENT_RUNTIME_CATALOGUE } from '../../../runtime/component.js';
+import type { UiRuntimeCatalogue } from '../../../runtime/ctx2-ui-root.js';
 import type {
   UiEmbeddedComponent,
   UiEmbeddedContextBinding,
@@ -13,18 +21,34 @@ import type {
   UiEmbeddedControlEvent,
   UiEmbeddedActionEvent,
   UiEmbeddedFieldEffect,
+  UiEmbeddedInteractionEvent,
+  UiEmbeddedInteractionResult,
   UiSemanticContentDefinition,
   UiSemanticLayoutNode,
 } from '../../../runtime/component.js';
-import { UI_COMPONENT_LANGUAGE } from '../../../runtime/component.js';
-import { uiEntryTabs, uiEntryFieldPresentation, uiEntryFieldTools } from '../EntryMetadata.js';
+import {
+  UI_COMPONENT_LANGUAGE,
+  UI_COMPONENT_EXPRESSION_CONTEXT,
+} from '../../../runtime/component.js';
+import {
+  uiEntryTabs,
+  uiEntryTabLayoutName,
+  uiEntryLayoutStructureSignature,
+  type UiEntryTab,
+  uiEntryFieldPresentation,
+  uiEntryFieldTools,
+} from '../EntryMetadata.js';
 import {
   uiEntryRelatedCollection,
   uiEntryRelatedViews,
   UI_ENTRY_RELATED_VIEW_ACTION_FIELD,
 } from '../EntrySections.js';
 import { mountEntryLayoutItems, type EntryLayoutDefinition } from './LayoutComposition.js';
-import { createUiFieldBehavior } from '../../fields/registry.js';
+import type { UiCollectionItemDraft } from '../CollectionItemEditor.js';
+import {
+  collectionItemFieldLayoutId,
+  collectionItemFieldPresentationOptions,
+} from '../CollectionItemEditor.js';
 import { createUiSemanticLayoutNode } from '../../../runtime/layout/node.js';
 import type { UiFieldBehavior } from '../../fields/field-types.js';
 
@@ -33,9 +57,16 @@ export interface EntryDefinition extends UiSemanticContentDefinition {
   readonly selector: string;
   readonly field?: string;
   readonly tabIndex?: number;
+  readonly tabId?: string;
+  readonly layoutMode?: UiEntryTab['layoutMode'];
   readonly fieldIndex?: number;
   readonly fieldType?: string;
   readonly collectionReference?: string;
+  /** Typed Fields beneath a Collection Editor bind to its active local draft. */
+  readonly collectionItem?: boolean;
+  readonly collectionLayoutId?: string;
+  readonly collectionComponent?: SysBOUIComponentMetadata;
+  readonly collectionFieldChoices?: readonly string[];
   readonly entryViewKey?: string;
   readonly rowIndex?: number;
   readonly columnIndex?: number;
@@ -55,6 +86,9 @@ export abstract class EntryComponent implements UiEmbeddedComponent {
   protected context(): UiEmbeddedContextBinding {
     if (!this.binding) throw new Error(`Entry component is not bound: ${this.definition.id}`);
     return this.binding;
+  }
+  protected runtimeCatalogue(): UiRuntimeCatalogue | undefined {
+    return this.context().services.resolve(UI_COMPONENT_RUNTIME_CATALOGUE)?.();
   }
   dispose(): void {
     this.binding = null;
@@ -77,7 +111,27 @@ export class EntryEmbedded extends EntryComponent {
     this.viewKey = next; // Do not advance the key if remount failed.
   }
   private populate(target: UiSemanticLayoutNode, writer: UiEmbeddedLayoutWriter): void {
-    writer.add(target, 'header', 'region', '[data-entry-layout="Header"]');
+    // A Page's title and its View/debugger tools live in the Page chrome,
+    // outside the EntryPageHost. Publish their physical DOM areas under the
+    // Entry header without moving any Page/Entry ownership into the other.
+    // Popup Entries keep their existing, internally owned status header.
+    if (this.definition.hostKind === 'page') {
+      const chrome = '.page-main > .page-title';
+      const header = writer.add(target, 'header', 'region', chrome);
+      writer.add(header, 'title', 'region', `${chrome} .surface-title-copy`);
+      const tools = writer.add(header, 'tools', 'region', `${chrome} .surface-title-actions`);
+      writer.add(tools, 'view', 'control', `${chrome} .manatos-entry-ui-view-selector`);
+      writer.add(
+        tools,
+        'debugger',
+        'control',
+        `${chrome} .popup-debugger-pair, ${chrome} .surface-title-debugger-tools`,
+      );
+      // The old Header element is a status/error strip, not the page title.
+      writer.add(header, 'status', 'region', '[data-entry-layout="Header"]');
+    } else {
+      writer.add(target, 'header', 'region', '[data-entry-layout="Header"]');
+    }
     writer.mount(
       target,
       {
@@ -131,22 +185,27 @@ export class EntryTabsEmbedded extends EntryComponent {
         permissions: state?.permissions ?? this.definition.permissions ?? {},
         record: this.context().readData<Readonly<Record<string, unknown>> | null>() ?? null,
         viewKey: state?.uiViewKey,
+        expressionContext: this.context().services.resolve(UI_COMPONENT_EXPRESSION_CONTEXT)?.(),
+        runtime: this.runtimeCatalogue(),
       },
     );
   }
 
-  private compose(target: UiSemanticLayoutNode, writer: UiEmbeddedLayoutWriter): void {
-    const tabs = this.visibleTabs();
-    this.tabSignature = tabs.map((tab) => tab.id).join('|');
+  private compose(
+    target: UiSemanticLayoutNode,
+    writer: UiEmbeddedLayoutWriter,
+    tabs: ReturnType<EntryTabsEmbedded['visibleTabs']>,
+  ): void {
     writer.add(target, 'navigation', 'region', '[data-entry-layout="Tabs"]');
     tabs.forEach((tab, index) => {
-      if (!tab.id) throw new Error('Entry tab is missing its canonical identity.');
       writer.mount(
         target,
         {
-          id: `Tab${index}`,
+          id: uiEntryTabLayoutName(tab.id),
           kind: 'entry-tab',
           entityKey: this.definition.entityKey,
+          tabId: tab.id,
+          layoutMode: tab.layoutMode,
           tabIndex: index,
           permissions:
             this.context().readStatus<{ permissions?: Readonly<Record<string, boolean>> }>()
@@ -159,24 +218,30 @@ export class EntryTabsEmbedded extends EntryComponent {
   }
 
   override populateLayout(target: UiSemanticLayoutNode, writer: UiEmbeddedLayoutWriter): void {
-    this.compose(target, writer);
+    const tabs = this.visibleTabs();
+    this.compose(target, writer, tabs);
+    // Layout mode is presentation geometry. A view change remounts Entry itself.
+    this.tabSignature = JSON.stringify(tabs.map((tab) => tab.id));
   }
 
   onDataChanged(paths: readonly string[], writer: UiEmbeddedLayoutWriter): void {
     if (!paths.length) return;
-    const next = this.visibleTabs()
-      .map((tab) => tab.id)
-      .join('|');
+    const tabs = this.visibleTabs();
+    const next = JSON.stringify(tabs.map((tab) => tab.id));
     if (next === this.tabSignature) return;
-    writer.replaceChildren([], (target, scoped) => this.compose(target, scoped));
+    writer.replaceChildren([], (target, scoped) => this.compose(target, scoped, tabs));
+    // Never acknowledge a tab remount before its CTX publication succeeds.
+    this.tabSignature = next;
   }
 }
 
 /** UIS ownership: one tab content subtree generated from canonical layout metadata rather than host-created markup. */
 export class EntryTabEmbedded extends EntryComponent {
-  override populateLayout(target: UiSemanticLayoutNode, writer: UiEmbeddedLayoutWriter): void {
-    const index = this.definition.tabIndex;
-    if (index === undefined) throw new Error('Entry Tab is missing its index.');
+  private ownershipSignature = '';
+
+  private resolvedTab(): UiEntryTab {
+    const tabId = this.definition.tabId;
+    if (!tabId) throw new Error('Entry Tab is missing its canonical identity.');
     const status = this.context().readStatus<{
       mode?: 'edit' | 'view' | 'create';
       permissions?: Readonly<Record<string, boolean>>;
@@ -190,10 +255,62 @@ export class EntryTabEmbedded extends EntryComponent {
         permissions: status?.permissions ?? this.definition.permissions ?? {},
         record: this.context().readData<Readonly<Record<string, unknown>> | null>() ?? null,
         viewKey: status?.uiViewKey,
+        expressionContext: this.context().services.resolve(UI_COMPONENT_EXPRESSION_CONTEXT)?.(),
+        runtime: this.runtimeCatalogue(),
       },
-    )[index];
-    if (!tab) throw new Error('Unknown Entry Tab.');
-    mountEntryLayoutItems(target, writer, this.definition, tab.layout);
+    ).find((item) => item.id === tabId);
+    if (!tab) throw new Error(`Unknown Entry Tab: ${tabId}`);
+    return tab;
+  }
+
+  createLayoutNode(): UiSemanticLayoutNode {
+    const layoutMode = this.definition.layoutMode;
+    if (!layoutMode) throw new Error('Entry Tab is missing its layout mode.');
+    return createUiSemanticLayoutNode(
+      'component',
+      this.definition.id,
+      `entry:${this.definition.id}`,
+      this.definition.selector,
+      {},
+      undefined,
+      true,
+      { layoutMode },
+    );
+  }
+
+  override populateLayout(target: UiSemanticLayoutNode, writer: UiEmbeddedLayoutWriter): void {
+    const tab = this.resolvedTab();
+    mountEntryLayoutItems(target, writer, this.definition, tab.layout, [], this.runtimeCatalogue());
+    this.ownershipSignature = uiEntryLayoutStructureSignature(
+      tab.layout,
+      this.definition.entityKey,
+      this.runtimeCatalogue(),
+    );
+  }
+
+  onDataChanged(paths: readonly string[], writer: UiEmbeddedLayoutWriter): void {
+    if (!paths.length) return;
+    const tab = this.resolvedTab();
+    const next = uiEntryLayoutStructureSignature(
+      tab.layout,
+      this.definition.entityKey,
+      this.runtimeCatalogue(),
+    );
+    // The native renderers resolve spans from metadata. Geometry-only changes
+    // must not dispose/recreate the existing semantic Field and group owners.
+    if (next === this.ownershipSignature) return;
+    writer.replaceChildren([], (target, scoped) =>
+      mountEntryLayoutItems(
+        target,
+        scoped,
+        this.definition,
+        tab.layout,
+        [],
+        this.runtimeCatalogue(),
+      ),
+    );
+    // Preserve the previous signature if publication or descendant mounting fails.
+    this.ownershipSignature = next;
   }
 }
 
@@ -210,7 +327,7 @@ export class EntryLayoutGroupEmbedded extends EntryComponent {
   }
   override populateLayout(target: UiSemanticLayoutNode, writer: UiEmbeddedLayoutWriter): void {
     const group = this.definition as EntryLayoutDefinition;
-    mountEntryLayoutItems(target, writer, group, group.items ?? []);
+    mountEntryLayoutItems(target, writer, group, group.items ?? [], [], this.runtimeCatalogue());
   }
 }
 
@@ -227,21 +344,6 @@ export class EntryLayoutSlotEmbedded extends EntryComponent {
   }
   override populateLayout(): void {
     // The registered node itself is this component's entire semantic structure.
-  }
-}
-
-/** Summary owns its compact read-only field presentation in the existing Entry level. */
-export class EntrySummaryEmbedded extends EntryComponent {
-  createLayoutNode(): UiSemanticLayoutNode {
-    return createUiSemanticLayoutNode(
-      'region',
-      this.definition.id,
-      `entry:${this.definition.id}`,
-      this.definition.selector,
-    );
-  }
-  override populateLayout(target: UiSemanticLayoutNode, writer: UiEmbeddedLayoutWriter): void {
-    writer.add(target, 'values', 'region', `${this.definition.selector}[data-entry-summary]`);
   }
 }
 
@@ -266,6 +368,19 @@ export class EntryRelatedCollectionEmbedded extends EntryComponent {
   private populate(target: UiSemanticLayoutNode, writer: UiEmbeddedLayoutWriter): void {
     const scope = this.definition.selector;
     writer.add(target, 'header', 'region', `${scope} .manatos-entry-related-header`);
+    const collection = uiEntryRelatedCollection(
+      this.definition.entityKey,
+      this.definition.collectionReference ?? '',
+      this.context().readStatus<{ uiViewKey?: string }>()?.uiViewKey,
+      this.runtimeCatalogue(),
+    );
+    if (collection?.multiView) {
+      // Mode state is presentation-local. Expose real regions, not fabricated canonical rows.
+      writer.add(target, 'views', 'control', `${scope} .manatos-multi-view-selector`);
+      if (this.hasRows())
+        writer.add(target, 'List', 'region', `${scope} .manatos-multi-view-expandable`);
+      return;
+    }
     writer.add(target, 'views', 'control', `${scope} .manatos-entry-related-views`);
     if (!this.hasRows()) return; // No phantom List node for the empty-state message.
     writer.mount(
@@ -376,18 +491,19 @@ export class EntryRelatedListColumnsEmbedded extends EntryComponent {
     return resources?.[this.definition.collectionReference ?? '']?.viewKey ?? '';
   }
   private mountHeaders(target: UiSemanticLayoutNode, writer: UiEmbeddedLayoutWriter): void {
-    relatedColumns(this.definition, this.selectedView()).forEach((_column, index) =>
-      writer.mount(
-        target,
-        {
-          id: `ListColumnHeader${index}`,
-          kind: 'entry-related-list-header',
-          entityKey: this.definition.entityKey,
-          columnIndex: index,
-          selector: `${this.definition.selector} [data-list-layout="ListColumnHeader"][data-list-column-index="${index}"]`,
-        } as EntryDefinition,
-        [],
-      ),
+    relatedColumns(this.definition, this.selectedView(), this.runtimeCatalogue()).forEach(
+      (_column, index) =>
+        writer.mount(
+          target,
+          {
+            id: `ListColumnHeader${index}`,
+            kind: 'entry-related-list-header',
+            entityKey: this.definition.entityKey,
+            columnIndex: index,
+            selector: `${this.definition.selector} [data-list-layout="ListColumnHeader"][data-list-column-index="${index}"]`,
+          } as EntryDefinition,
+          [],
+        ),
     );
   }
 }
@@ -416,19 +532,20 @@ export class EntryRelatedListRowEmbedded extends EntryComponent {
     return resources?.[this.definition.collectionReference ?? '']?.viewKey ?? '';
   }
   private mountCells(target: UiSemanticLayoutNode, writer: UiEmbeddedLayoutWriter): void {
-    relatedColumns(this.definition, this.selectedView()).forEach((_column, index) =>
-      writer.mount(
-        target,
-        {
-          id: `ListCell${index}`,
-          kind: 'entry-related-list-cell',
-          entityKey: this.definition.entityKey,
-          rowIndex: this.definition.rowIndex,
-          columnIndex: index,
-          selector: `${this.definition.selector} [data-list-layout="ListCell"][data-list-cell-index="${index}"]`,
-        } as EntryDefinition,
-        [],
-      ),
+    relatedColumns(this.definition, this.selectedView(), this.runtimeCatalogue()).forEach(
+      (_column, index) =>
+        writer.mount(
+          target,
+          {
+            id: `ListCell${index}`,
+            kind: 'entry-related-list-cell',
+            entityKey: this.definition.entityKey,
+            rowIndex: this.definition.rowIndex,
+            columnIndex: index,
+            selector: `${this.definition.selector} [data-list-layout="ListCell"][data-list-cell-index="${index}"]`,
+          } as EntryDefinition,
+          [],
+        ),
     );
   }
 }
@@ -437,18 +554,24 @@ export class EntryRelatedListCellEmbedded extends EntryComponent {
     writer.add(target, 'value', 'value', `${this.definition.selector} [data-list-cell-value]`);
   }
 }
-function relatedColumns(definition: EntryDefinition, viewKey?: string) {
+function relatedColumns(
+  definition: EntryDefinition,
+  viewKey?: string,
+  runtime?: UiRuntimeCatalogue,
+) {
   const collection = uiEntryRelatedCollection(
     definition.entityKey,
     definition.collectionReference ?? '',
     definition.entryViewKey,
+    runtime,
   );
   if (!collection) return [];
-  const views = uiEntryRelatedViews(collection, 'EN');
-  return (
+  const views = uiEntryRelatedViews(collection, 'EN', runtime);
+  const columns =
     (views.find((view) => view.key === (viewKey || collection.relatedListView)) ?? views[0])
-      ?.columns ?? []
-  ).concat([
+      ?.columns ?? [];
+  if (collection.rowViewVisible === false) return columns;
+  return columns.concat([
     {
       field: UI_ENTRY_RELATED_VIEW_ACTION_FIELD,
       sourceField: UI_ENTRY_RELATED_VIEW_ACTION_FIELD,
@@ -469,6 +592,69 @@ export class EntryDeferredEmbedded extends EntryComponent {
       'value',
       `${this.definition.selector} [data-entry-deferred]`,
     );
+  }
+}
+
+/** Registered semantic owner of an inline collection item. The draft itself is
+ * owned by EntryContentRuntime; this component only mounts canonical typed Fields. */
+export class EntryCollectionEditorEmbedded extends EntryComponent {
+  private signature = '';
+
+  private draft(): UiCollectionItemDraft | undefined {
+    const draft = this.context().readData<UiCollectionItemDraft>();
+    return draft?.collectionKey === this.definition.collectionReference ? draft : undefined;
+  }
+
+  private compose(target: UiSemanticLayoutNode, writer: UiEmbeddedLayoutWriter): void {
+    const draft = this.draft();
+    if (!draft) return;
+    const entity =
+      this.runtimeCatalogue()?.entityMetadata(draft.entityKey) ??
+      allSysBOMetadata[draft.entityKey as keyof typeof allSysBOMetadata];
+    if (!entity) throw new Error('Unknown collection item entity.');
+    for (const field of Object.keys(draft.fields)) {
+      const metadata = entity.fieldDefinition[field];
+      if (!metadata || metadata.sensitive) throw new Error('Invalid collection item Field.');
+      const layoutId = collectionItemFieldLayoutId(this.definition.collectionLayoutId!, field);
+      const choices =
+        this.definition.collectionComponent && metadata.type === 'string'
+          ? collectionItemFieldPresentationOptions(this.definition.collectionComponent, field, 'EN')
+              .choices
+          : undefined;
+      writer.mount(
+        target,
+        {
+          id: field,
+          kind: `field-${metadata.type}`,
+          entityKey: draft.entityKey,
+          collectionItem: true,
+          collectionReference: draft.collectionKey,
+          collectionLayoutId: this.definition.collectionLayoutId,
+          ...(choices ? { collectionFieldChoices: choices.map((choice) => choice.value) } : {}),
+          field,
+          tabIndex: this.definition.tabIndex,
+          selector: `[data-entry-layout-id="${layoutId}"]`,
+        } as EntryDefinition,
+        [],
+      );
+    }
+  }
+
+  private currentSignature(): string {
+    const draft = this.draft();
+    return draft ? JSON.stringify([draft.entityKey, Object.keys(draft.fields)]) : '';
+  }
+
+  override populateLayout(target: UiSemanticLayoutNode, writer: UiEmbeddedLayoutWriter): void {
+    this.compose(target, writer);
+    this.signature = this.currentSignature();
+  }
+
+  onDataChanged(_paths: readonly string[], writer: UiEmbeddedLayoutWriter): void {
+    const next = this.currentSignature();
+    if (next === this.signature) return;
+    writer.replaceChildren([], (target, scoped) => this.compose(target, scoped));
+    this.signature = next;
   }
 }
 
@@ -493,7 +679,7 @@ export abstract class EntryTypedFieldEmbedded extends EntryComponent {
   /** Feature policy comes from the same presentation contract used by NG/EJS. */
   handleAction(event: UiEmbeddedActionEvent): UiEntryFieldToolEffect | null {
     const field = this.definition.field;
-    if (!field) return null;
+    if (!field || this.definition.collectionItem) return null;
     const current = this.context().readData<Record<string, unknown>>() ?? {};
     const state =
       this.context().readStatus<
@@ -508,48 +694,27 @@ export abstract class EntryTypedFieldEmbedded extends EntryComponent {
       typeof current.id === 'string' ? current.id : undefined,
       undefined,
       state[field],
+      undefined,
+      undefined,
+      undefined,
+      this.runtimeCatalogue(),
     );
     if (
       !presentation ||
-      !uiEntryFieldTools(presentation).some((tool) => tool.id === event.action && tool.enabled)
+      !uiEntryFieldTools(presentation, {}, this.runtimeCatalogue()).some(
+        (tool) => tool.id === event.action && tool.enabled,
+      )
     )
       return null;
-    // EJS0 parity: tool intent changes canonical Entry state, never native input DOM.
-    // Local calendar values intentionally have no UTC conversion.
-    if (event.action === 'zero') return { type: 'field-set', field, value: 0 };
-    if (event.action === 'duration-zero') return { type: 'field-set', field, value: 'P0Y0M0D' };
-    if (event.action === 'today' || event.action === 'now') {
-      const now = new Date();
-      const pad = (part: number): string => String(part).padStart(2, '0');
-      const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-      const value =
-        presentation.type === 'date'
-          ? date
-          : `${date}T${event.action === 'today' ? '00:00' : `${pad(now.getHours())}:${pad(now.getMinutes())}`}`;
-      return { type: 'field-set', field, value };
-    }
+    const toolValue = this.fieldBehavior().toolValue(event.action, current[field]);
+    if (toolValue !== undefined) return { type: 'field-set', field, value: toolValue };
     if (event.action === 'revert') return { type: 'field-revert', field };
     if (event.action === 'clear') return { type: 'field-set', field, value: null };
-    if (event.action === 'trim' && typeof current[field] === 'string')
-      return { type: 'field-set', field, value: current[field].trim() };
     if (event.action === 'copy')
       return {
         type: 'field-copy',
         field,
-        text:
-          presentation.type === 'reference'
-            ? (presentation.relatedName ?? '')
-            : presentation.type === 'enum'
-              ? (presentation.options?.find((option) => option.value === String(current[field]))
-                  ?.label ?? presentation.text)
-              : presentation.type === 'duration'
-                ? createUiFieldBehavior(this.definition.entityKey, field).formatText(
-                    current[field],
-                    presentation.language,
-                  )
-                : typeof current[field] === 'object'
-                  ? presentation.text
-                  : String(current[field] ?? ''),
+        text: this.fieldBehavior().copyText(current[field], presentation.language, presentation),
       };
     return null;
   }
@@ -557,8 +722,42 @@ export abstract class EntryTypedFieldEmbedded extends EntryComponent {
   handleControl(event: UiEmbeddedControlEvent): UiEmbeddedFieldEffect | null {
     const field = this.definition.field;
     if (!field || event.type !== 'control-input') return null;
-    const value = this.fieldBehavior().decodeControl(event);
-    return value === undefined ? null : { type: 'set-field', field, value };
+    const behavior = this.fieldBehavior();
+    // A metadata-declared choice list may present a canonical string with the
+    // existing selector UI. Decode it as a string, never as an Enum or reference.
+    const choices = this.definition.collectionFieldChoices;
+    if (choices && behavior.type === 'string') {
+      if (event.control !== 'select') return null;
+      const current = this.context().readData<Record<string, unknown>>()?.[field];
+      if (event.value !== '' && !choices.includes(event.value) && event.value !== current)
+        return null;
+      event = { ...event, control: 'text' };
+    }
+    const value = behavior.decodeControl(event);
+    if (value === undefined) return null;
+    return {
+      type: 'set-field',
+      field,
+      value: event.completed ? behavior.completeEdit(value) : value,
+    };
+  }
+
+  /** Completion uses the same Field intent as input, never a second CTX writer. */
+  handleEvent(event: UiEmbeddedInteractionEvent): UiEmbeddedInteractionResult | null {
+    const field = this.definition.field;
+    if (!field || (event.type !== 'control-complete' && event.type !== 'focusout')) return null;
+    const state =
+      this.context().readStatus<Record<string, { editable?: boolean; dirty?: boolean }>>() ?? {};
+    if (!state[field]?.editable || (event.type === 'focusout' && !state[field]?.dirty)) return null;
+    const current = this.context().readData<Record<string, unknown>>() ?? {};
+    const value = current[field];
+    const behavior = this.fieldBehavior();
+    // Reference assignments must stay on the existing verified selection path.
+    if (behavior.type === 'reference') return null;
+    const normalized = behavior.completeEdit(value);
+    if (equivalentCalculatedValue(value, normalized)) return null;
+    const effect: UiEmbeddedFieldEffect = { type: 'set-field', field, value: normalized };
+    return { handled: true, effects: [effect] };
   }
 
   /** Each typed Field injects its concrete behavior, prepared once per mount. */
@@ -567,7 +766,10 @@ export abstract class EntryTypedFieldEmbedded extends EntryComponent {
   protected fieldBehavior(): UiFieldBehavior {
     if (this.behavior) return this.behavior;
     const key = this.definition.field;
-    const entity = allSysBOMetadata[this.definition.entityKey as keyof typeof allSysBOMetadata];
+    const runtime = this.runtimeCatalogue();
+    const entity = runtime
+      ? runtime.entityMetadata(this.definition.entityKey)
+      : allSysBOMetadata[this.definition.entityKey as keyof typeof allSysBOMetadata];
     const field = key && entity?.fieldDefinition[key];
     if (!key || !entity || !field || field.sensitive)
       throw new Error('Typed Field requires non-sensitive canonical metadata.');
@@ -578,7 +780,12 @@ export abstract class EntryTypedFieldEmbedded extends EntryComponent {
       fieldKey: key,
       entity: entity as Parameters<UiFieldBehavior['prepare']>[0]['entity'],
       field,
-      ui: allSysBOUIMetadata[this.definition.entityKey as keyof typeof allSysBOUIMetadata] ?? null,
+      ui:
+        (runtime
+          ? runtime.entityUIMetadata(this.definition.entityKey)
+          : allSysBOUIMetadata[this.definition.entityKey as keyof typeof allSysBOUIMetadata]) ??
+        null,
+      ...(runtime ? { runtime } : {}),
     });
     return (this.behavior = behavior);
   }
@@ -597,5 +804,15 @@ export class EntryActionsEmbedded extends EntryComponent {
   override populateLayout(target: UiSemanticLayoutNode, writer: UiEmbeddedLayoutWriter): void {
     for (const action of this.definition.actionIds ?? [])
       writer.add(target, action, 'action', `[data-surface-action="${action}"]`);
+    writer.add(target, 'save-menu', 'action', '[data-surface-action="save-menu"]');
+    const ui = this.runtimeCatalogue()?.entityUIMetadata(this.definition.entityKey);
+    if (!ui) return;
+    const viewKey = this.context().readStatus<{ uiViewKey?: string }>()?.uiViewKey;
+    for (const [key, action] of Object.entries(
+      resolveSysBOUIView(ui, viewKey).metadata.record.entryActions ?? {},
+    )) {
+      if (action.kind !== 'command' && action.kind !== 'delete') continue;
+      writer.add(target, key, 'action', `[data-entry-footer-action="${key}"]`);
+    }
   }
 }

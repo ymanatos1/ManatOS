@@ -4,9 +4,9 @@
   data-list-add
   type="button"
   class="manatos-list-btn manatos-list-primary"
-  disabled
-  [title]="context.language() === 'EL' ? 'Διαθέσιμο σε επόμενη έκδοση' : 'Available in a later slice'"
+  [disabled]="!context.createAllowed()"
+  (click)="create()"
+  [title]="uiText('ListCreateNewEntry', context.language())"
 >
-  <i class="bi bi-plus-lg" aria-hidden="true"></i> {{ context.language() === 'EL' ? 'Προσθήκη νέου'
-  : 'Add new' }}
+  <i class="bi bi-plus-lg" aria-hidden="true"></i> {{ uiText('ListAddNew', context.language()) }}
 </button>

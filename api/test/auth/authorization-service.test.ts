@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import {
   PROTOCRM_PLATFORM_ID,
   SysBOPrincipalType,
+  SysBOLicenseStatus,
   SysBOUserRole,
   type SysBOEntity,
 } from '@manatos/shared';
@@ -54,12 +55,12 @@ describe('AuthorizationService', () => {
     ).resolves.toEqual({ platformAccess: true });
   });
 
-  it('keeps normal Users out of platform applications until license authorization is rebuilt', async () => {
+  it('gives platformless Users execution access without granting Applications administration', async () => {
     const nonAdmin = subject(SysBOUserRole.User, 'user-1', 'User1');
     await expect(authorization.can('read', nonAdmin, 'sys-applications')).resolves.toBe(false);
     await expect(
       authorization.platformCapabilities(nonAdmin, PROTOCRM_PLATFORM_ID),
-    ).resolves.toEqual({ platformAccess: false });
+    ).resolves.toEqual({ platformAccess: true });
   });
 
   it.each([SysBOUserRole.Superuser, SysBOUserRole.User])(
@@ -109,8 +110,20 @@ describe('AuthorizationService', () => {
         SYSTEM_AUDIT_ACTOR,
       );
       const current = subject(role, user.id, user.name);
-      const ownLicense = { ...entity('own-license'), principalId: ownRoot.id };
-      const otherLicense = { ...entity('other-license'), principalId: otherRoot.id };
+      const createLicense = (principalId: string, name: string) =>
+        context.store.sysLicenses.create(
+          {
+            name,
+            principalId,
+            licensedPlatformId: PROTOCRM_PLATFORM_ID,
+            status: SysBOLicenseStatus.Active,
+            quantity: 1,
+            enabled: true,
+          },
+          SYSTEM_AUDIT_ACTOR,
+        );
+      const ownLicense = await createLicense(ownRoot.id, 'Own License');
+      const otherLicense = await createLicense(otherRoot.id, 'Other License');
 
       await expect(authorization.can('read', current, 'sys-licenses')).resolves.toBe(true);
       await expect(authorization.can('read', current, 'sys-licenses', ownLicense)).resolves.toBe(

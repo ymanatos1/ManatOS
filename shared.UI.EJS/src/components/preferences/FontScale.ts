@@ -1,4 +1,4 @@
-import type { MetadataLanguage } from '@manatos/shared';
+import type { MetadataLanguage } from '@manatos/shared/modern';
 import {
   multilingual,
   MAX_UI_FONT_SCALE_PERCENT,

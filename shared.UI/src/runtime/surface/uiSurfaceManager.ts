@@ -1,5 +1,5 @@
 import type { UiBusyPresentation } from '../ui-busy-runtime.js';
-import type { UiPopupLevel } from '../../popups/popup-runtime.js';
+import type { UiPopupLevel } from '../../popups/popup-contracts.js';
 import type { UiSurfaceEventListener } from './events.js';
 import type { UiSurfaceCloseReason, UiSurfaceOpenOptions } from './invocation.js';
 
@@ -16,6 +16,8 @@ export interface UiSurfaceHandle {
   close(reason?: UiSurfaceCloseReason): void;
   /** The surface controls its own input/busy presentation. */
   setBusy(value: boolean): void;
+  /** Local Auth validation errors stay inside the existing popup. */
+  setNotice(value: string | null, tone?: 'info' | 'danger'): void;
   /** One transient read; password remains outside inspectable CTX. */
   readSignInCredentials(): { identity: string; password: string } | null;
   readRegisterCredentials(): {

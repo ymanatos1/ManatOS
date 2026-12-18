@@ -1,6 +1,9 @@
+import { legacyProjectCtxNodeProperties } from '../src/debugger/legacy-ctx-properties.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ContextTreeRuntime,
+  MANATOS_API_DIAGNOSTICS_ENVELOPE_HEADER,
+  MANATOS_API_DIAGNOSTICS_ENVELOPE_VERSION,
   type ApiDiagnosticsResponseEnvelope,
   type ApiRequestDiagnostics,
 } from '@manatos/shared';
@@ -11,10 +14,10 @@ import {
   createUiBrowserSurfaceResourcePort,
   BrowserApiTransport,
   DEFAULT_API_TRAFFIC_HISTORY_CAPACITY,
+  UI_SURFACE_UPSTREAM_TRACE,
   ctxCliRootPath,
   formatCtxPath,
   nearestExistingCtxPath,
-  projectCtxNodeProperties,
   searchCtx,
   visitCtxTree,
 } from '../src/index.js';
@@ -29,7 +32,7 @@ afterEach(() => {
 describe('debugger runtime infrastructure', () => {
   it('keeps CTX children separate from semantic node properties', () => {
     const runtime = new ContextTreeRuntime({ company: { name: 'ManatOS' }, system: {} });
-    const rootProjection = projectCtxNodeProperties(runtime, 'ctx');
+    const rootProjection = legacyProjectCtxNodeProperties(runtime, 'ctx');
 
     expect(rootProjection.main.map((row) => row.name)).toEqual([
       'Kind',
@@ -42,7 +45,7 @@ describe('debugger runtime infrastructure', () => {
     expect(rootProjection.main.find((row) => row.name === 'Value')?.value).toBe('');
     expect(rootProjection.properties).toEqual([]);
 
-    const leaf = projectCtxNodeProperties(runtime, 'ctx.company.name');
+    const leaf = legacyProjectCtxNodeProperties(runtime, 'ctx.company.name');
     expect(leaf.main.find((row) => row.name === 'Value')?.value).toBe('ManatOS');
   });
 
@@ -91,7 +94,7 @@ describe('debugger runtime infrastructure', () => {
     runtime.subscribe(() => undefined, { label: 'dependent', path: 'ctx', recursive: true });
     runtime.subscribe(() => undefined, { label: 'global' });
 
-    const projection = projectCtxNodeProperties(runtime, 'ctx.entities');
+    const projection = legacyProjectCtxNodeProperties(runtime, 'ctx.entities');
     expect(projection.properties).toContainEqual({
       name: 'Canonical path',
       value: '$entities',
@@ -209,7 +212,11 @@ describe('debugger runtime infrastructure', () => {
       };
       return new Response(JSON.stringify(envelope), {
         status: 200,
-        headers: { 'content-type': 'application/json', 'x-response': 'yes' },
+        headers: {
+          'content-type': 'application/json',
+          'x-response': 'yes',
+          [MANATOS_API_DIAGNOSTICS_ENVELOPE_HEADER]: MANATOS_API_DIAGNOSTICS_ENVELOPE_VERSION,
+        },
       });
     });
     globalThis.fetch = fetchMock as typeof fetch;
@@ -242,14 +249,12 @@ describe('debugger runtime infrastructure', () => {
     const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       expect(String(input)).toContain('/_manatos/auth/resources/list/sys-principals');
       expect(init?.credentials).toBe('same-origin');
-      return new Response(JSON.stringify({ success: true, data: { items: [], paging: {} } }), {
-        status: 200,
-        headers: {
-          'content-type': 'application/json',
-          'x-manatos-surface-upstream': JSON.stringify([
-            { method: 'GET', path: '/api/v1/SysPrincipals?page=1', status: 200, durationMs: 13 },
-          ]),
-        },
+      return Response.json({
+        success: true,
+        data: { items: [], paging: {} },
+        [UI_SURFACE_UPSTREAM_TRACE]: [
+          { method: 'GET', path: '/api/v1/SysPrincipals?page=1', status: 200, durationMs: 13 },
+        ],
       });
     });
     const port = createUiBrowserSurfaceResourcePort(fetcher as typeof fetch);
@@ -260,7 +265,7 @@ describe('debugger runtime infrastructure', () => {
     expect(entries[1]?.durationMs).toBe(13);
     expect(entries[0]?.requestId).toBe(entries[1]?.requestId);
     expect(entries[0]?.path).toContain('/_manatos/auth/resources/list/sys-principals');
-    expect(entries[0]?.responseHeaders['x-manatos-surface-upstream']).toBe('[REDACTED]');
+    expect(entries[0]?.responseBody).toEqual({ success: true, data: { items: [], paging: {} } });
     expect(entries[1]?.status).toBe(200);
     const options = fetcher.mock.calls[0]?.[1];
     expect(options?.credentials).toBe('same-origin');
@@ -274,7 +279,12 @@ describe('debugger runtime infrastructure', () => {
     });
     await expect(
       port.request({ kind: 'sysbo.entry', entityKey: 'sys-principals', recordId: 'id' }),
-    ).rejects.toThrow('Offline');
+    ).rejects.toMatchObject({
+      name: 'UiSurfaceResourceFailure',
+      message: 'Resource unavailable.',
+      status: 503,
+      code: 'UI_HOST_UNAVAILABLE',
+    });
     expect(apiTrafficHistory.entries()[0]?.state).toBe('failed');
     apiTrafficHistory.clear();
   });

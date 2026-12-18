@@ -35,7 +35,8 @@ The TypeScript `SysBOLicense` contract currently contains these relevant fields:
 | Field | Domain significance |
 |---|---|
 | `principalId` | Customer/entitled Principal reference |
-| `platformId` | Exactly one licensed platform |
+| `licensedPlatformId` | Exactly one licensed platform |
+| `platformId` | Immutable creation-origin platform, common to every Entity |
 | `applicationId?` | Optional restriction to one Application; absence means platform-wide scope in the present data model |
 | `licenseKey?` | Optional license identifier |
 | `rules?` | Human-readable text; maximum 4,000 characters in metadata |

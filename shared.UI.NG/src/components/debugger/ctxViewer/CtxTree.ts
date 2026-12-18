@@ -1,3 +1,4 @@
+import type { CtxViewerMutation } from '@manatos/shared-ui';
 import {
   AfterViewChecked,
   Component,
@@ -15,11 +16,7 @@ import {
 import { DOCUMENT } from '@angular/common';
 import { UiSurfaceLayoutHighlight } from '@manatos/shared-ui';
 
-import {
-  appendContextPathMember,
-  tokenizeContextPath,
-  type ContextTreeMutation,
-} from '@manatos/shared';
+import { appendContextPathMember, tokenizeContextPath } from '@manatos/shared/modern';
 
 import {
   formatCtxValue,
@@ -192,7 +189,13 @@ export class CtxTree implements AfterViewChecked, OnChanges, OnDestroy {
 
   /** Apply each committed CTX event synchronously; Angular change-detection
    * batching must not discard earlier mutations to different visible paths. */
-  applyMutation(mutation: ContextTreeMutation): void {
+  applyMutation(mutation: CtxViewerMutation): void {
+    // A positional rebinding changes physical identities at the same visible path.
+    // Traverse only opened branches for structural events; ordinary writes stay incremental.
+    if ('nativeStructure' in mutation && mutation.nativeStructure) {
+      this.redrawOpened();
+      return;
+    }
     for (const path of mutation.paths) {
       if (mutation.kind === 'set' || mutation.kind === 'set-root-members') {
         if (!this.visiblePaths.has(path)) continue;
@@ -221,7 +224,9 @@ export class CtxTree implements AfterViewChecked, OnChanges, OnDestroy {
         if (this.visiblePaths.has(path)) this.remove(path);
         // Removing an array member shifts subsequent numeric paths: old rows
         // and their descendants must not survive under a different item.
-        if (parent && Array.isArray(this.context().get(parent))) {
+        // Legacy array indexes shift; CTX2 native children do not mirror
+        // their parent's opaque array value.
+        if (!this.context().ctx2 && parent && Array.isArray(this.context().get(parent))) {
           const expanded = new Set(this.expanded());
           let changed = false;
           for (const key of expanded)

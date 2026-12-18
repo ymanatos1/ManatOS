@@ -1,0 +1,29 @@
+<div
+  class="manatos-list-super-filters"
+  data-list-layout="ListSuperFilters"
+  [hidden]="!groups().length"
+>
+  @for (group of groups(); track group.id) {
+  <div
+    class="manatos-list-super-filter-group"
+    role="group"
+    [attr.aria-label]="group.label"
+    [attr.data-list-super-filter-group]="group.id"
+  >
+    @for (option of group.options; track option.action) {
+    <button
+      type="button"
+      class="manatos-list-btn manatos-list-super-filter"
+      [attr.aria-pressed]="option.selected"
+      [disabled]="option.disabled"
+      [attr.title]="option.label"
+      [attr.aria-label]="option.label"
+      [attr.data-list-super-filter-action]="option.action"
+      (click)="toggle(option.action)"
+    >
+      <i [class]="option.icon" aria-hidden="true"></i>
+    </button>
+    }
+  </div>
+  }
+</div>

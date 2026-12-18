@@ -1,4 +1,9 @@
+import { resolveMetadataText } from '@manatos/shared/modern';
 import { EntryFieldComponent } from '../EntryFieldComponent.js';
+import {
+  reconcileChoiceItems,
+  updateNativeSelectChoices,
+} from '../../../common/ChoicePresentation.js';
 import { EjsTransientMenus } from '../../../../runtime/transient-menu.js';
 import type { UiEntryFieldHistory, UiEntryFieldPresentation } from '@manatos/shared-ui';
 
@@ -9,6 +14,7 @@ export class ReferenceField extends EntryFieldComponent {
   readonly templateName = 'ReferenceField';
   private canSelect = false;
   private selector: HTMLElement | null = null;
+  private presentation: UiEntryFieldPresentation | null = null;
   private browseGeneration = 0;
   private browseReady = false;
   private canEditHistory = false;
@@ -93,6 +99,7 @@ export class ReferenceField extends EntryFieldComponent {
     const coordinator = EjsTransientMenus.forDocument(this.root.ownerDocument);
     const anchor = this.root.querySelector<HTMLButtonElement>('[data-entry-reference-open]');
     if (open && this.canSelect && anchor) {
+      if (this.presentation) this.paintSelector(this.presentation);
       panel.hidden = false;
       coordinator.open(panel, anchor, this.root, () => {
         panel.hidden = true;
@@ -245,7 +252,6 @@ export class ReferenceField extends EntryFieldComponent {
     }
     if (target.closest('[data-entry-reference-browse]')) {
       if (!this.browseReady) return;
-      this.toggleSelector(false);
       this.root.dispatchEvent(
         new CustomEvent('manatos:reference-browse', {
           bubbles: true,
@@ -299,6 +305,7 @@ export class ReferenceField extends EntryFieldComponent {
   }
 
   override update(field: UiEntryFieldPresentation): void {
+    this.presentation = field;
     this.canSelect = !field.readOnly && !!field.relatedEntityKey;
     this.canEditHistory = !field.readOnly;
     const wrapper = this.root.querySelector<HTMLElement>('[data-entry-related-entity]');
@@ -310,19 +317,16 @@ export class ReferenceField extends EntryFieldComponent {
       name.textContent =
         field.relatedName ||
         (field.value
-          ? field.language === 'EL'
-            ? 'Άγνωστο'
-            : 'Unknown'
-          : field.language === 'EL'
-            ? field.required
-              ? 'Επιλογή…'
-              : 'Κανένα'
-            : field.required
-              ? 'Choose…'
-              : 'None');
+          ? resolveMetadataText('@UIS.ReferenceUnknown', field.language)
+          : resolveMetadataText(
+              field.required ? '@UIS.ReferenceChoiceRequired' : '@UIS.ReferenceNoSelection',
+              field.language,
+            ));
     }
     const icons = this.root.querySelector<HTMLElement>('[data-entry-reference-icons]');
-    if (icons) {
+    const iconSignature = JSON.stringify(field.relatedIcons ?? []);
+    if (icons && icons.dataset['iconSignature'] !== iconSignature) {
+      icons.dataset['iconSignature'] = iconSignature;
       icons.replaceChildren();
       for (const icon of field.relatedIcons ?? []) {
         if (!/^[a-z][a-z0-9-]*$/.test(icon)) continue;
@@ -337,6 +341,7 @@ export class ReferenceField extends EntryFieldComponent {
       if (field.relatedPhotoUrl && photo.getAttribute('src') !== field.relatedPhotoUrl) {
         photo.src = field.relatedPhotoUrl;
       }
+      if (!field.relatedPhotoUrl) photo.removeAttribute('src');
       photo.hidden = !field.relatedPhotoUrl;
     }
     if (control) {
@@ -346,48 +351,75 @@ export class ReferenceField extends EntryFieldComponent {
     const arrow = this.root.querySelector<HTMLButtonElement>('[data-entry-reference-open-arrow]');
     if (arrow) {
       arrow.disabled = !this.canSelect;
-      arrow.title = field.language === 'EL' ? 'Επιλογή εγγραφής' : 'Select entry';
+      arrow.title = resolveMetadataText('@UIS.ReferenceSelectEntry', field.language);
       arrow.setAttribute('aria-label', arrow.title);
     }
     const view = this.root.querySelector<HTMLButtonElement>('[data-entry-reference-view]');
     if (view) {
       view.disabled = !field.value || field.canViewRelated !== true;
-      view.title = field.language === 'EL' ? 'Προβολή επιλεγμένης εγγραφής' : 'View selected entry';
+      view.title = resolveMetadataText('@UIS.ReferenceViewSelectedEntry', field.language);
       view.setAttribute('aria-label', view.title);
     }
-    for (const [selector, en, el] of [
-      ['[data-entry-reference-undo]', 'Undo', 'Αναίρεση'],
-      ['[data-entry-reference-redo]', 'Redo', 'Επανάληψη'],
+    for (const [selector, reference] of [
+      ['[data-entry-reference-undo]', '@UIS.ReferenceHistoryUndo'],
+      ['[data-entry-reference-redo]', '@UIS.ReferenceHistoryRedo'],
     ] as const) {
       const button = this.root.querySelector<HTMLButtonElement>(selector);
       if (!button) continue;
-      button.title = field.language === 'EL' ? el : en;
+      button.title = resolveMetadataText(reference, field.language);
       button.setAttribute('aria-label', button.title);
     }
-    // Preserve the disabled chevron like NG1; hiding it changes the control geometry.
-    const title = this.root.querySelector<HTMLElement>('[data-entry-reference-title]');
-    if (title) title.textContent = field.label;
+    if (select) {
+      updateNativeSelectChoices(select, [
+        { value: '', label: '' },
+        ...(field.relatedCandidates ?? []).map((candidate) => ({
+          value: candidate.id,
+          label: candidate.name,
+          disabled: candidate.unavailable,
+        })),
+      ]);
+      select.value = typeof field.value === 'string' ? field.value : '';
+      select.disabled = !this.canSelect;
+    }
+    if (!this.canSelect) this.toggleSelector(false);
+    if (this.selector && !this.selector.hidden) this.paintSelector(field);
+    else {
+      // Never retain an unauthorized candidate when deferring a closed menu.
+      const candidates = new Map(
+        (field.relatedCandidates ?? []).map((candidate) => [candidate.id, candidate]),
+      );
+      for (const button of this.selector?.querySelectorAll<HTMLButtonElement>(
+        '[data-entry-reference-choice]',
+      ) ?? []) {
+        const candidate = candidates.get(button.dataset['entryReferenceChoice'] ?? '');
+        if (!candidate || !this.canSelect) button.remove();
+        else {
+          button.disabled = candidate.unavailable;
+          const photo = button.querySelector('img');
+          if (photo && photo.getAttribute('src') !== candidate.photoUrl) photo.remove();
+        }
+      }
+    }
+  }
+
+  private paintSelector(field: UiEntryFieldPresentation): void {
+    // The closed selector uses the latest authorized projection when opened.
     const panel = this.selector;
+    const title = panel?.querySelector<HTMLElement>('[data-entry-reference-title]');
+    if (title) title.textContent = field.label;
     if (panel)
       panel.setAttribute(
         'aria-label',
-        `${field.language === 'EL' ? 'Επιλογή εγγραφής' : 'Select existing entry'}: ${field.label}`,
+        `${resolveMetadataText('@UIS.ReferenceSelectExistingEntry', field.language)}: ${field.label}`,
       );
-    const translated: readonly [string, string][] =
-      field.language === 'EL'
-        ? [
-            ['[data-entry-reference-search]', 'Αναζήτηση εγγραφών…'],
-            ['[data-entry-reference-clear-text]', 'Κενό'],
-            ['[data-entry-reference-add-text]', 'Προσθήκη'],
-            ['[data-entry-reference-browse-text]', 'Αναζήτηση'],
-          ]
-        : [
-            ['[data-entry-reference-search]', 'Search entries…'],
-            ['[data-entry-reference-clear-text]', 'Empty'],
-            ['[data-entry-reference-add-text]', 'Add new…'],
-            ['[data-entry-reference-browse-text]', 'Browse list…'],
-          ];
-    for (const [selector, value] of translated) {
+    const translated: readonly [string, string][] = [
+      ['[data-entry-reference-search]', '@UIS.ReferenceSearchPlaceholder'],
+      ['[data-entry-reference-clear-text]', '@UIS.ReferenceClearValue'],
+      ['[data-entry-reference-add-text]', '@UIS.ReferenceAddEntry'],
+      ['[data-entry-reference-browse-text]', '@UIS.ReferenceBrowseList'],
+    ];
+    for (const [selector, reference] of translated) {
+      const value = resolveMetadataText(reference, field.language);
       const item =
         this.root.querySelector<HTMLElement>(selector) ??
         this.selector?.querySelector<HTMLElement>(selector);
@@ -405,16 +437,19 @@ export class ReferenceField extends EntryFieldComponent {
       catalogue.textContent = !field.relatedCatalogueStatus
         ? ''
         : field.relatedCatalogueStatus === 'unauthorized'
-          ? field.language === 'EL'
-            ? 'Δεν επιτρέπεται η φόρτωση των σχετικών εγγραφών.'
-            : 'You are not authorized to browse the reference catalogue.'
+          ? resolveMetadataText(
+              '@UIS.ReferenceNotAuthorizedBrowseReferenceCatalogue',
+              field.language,
+            )
           : field.relatedCatalogueStatus === 'unavailable'
-            ? field.language === 'EL'
-              ? 'Η φόρτωση των σχετικών εγγραφών απέτυχε. Δοκιμάστε την αναζήτηση σε λίστα.'
-              : 'Reference catalogue unavailable. Try Browse list.'
-            : field.language === 'EL'
-              ? 'Εμφανίζεται μέρος των εγγραφών. Χρησιμοποιήστε τη λίστα για όλες.'
-              : 'Showing a limited selection. Browse list for more.';
+            ? resolveMetadataText(
+                '@UIS.ReferenceReferenceCatalogueUnavailableTryBrowseList',
+                field.language,
+              )
+            : resolveMetadataText(
+                '@UIS.ReferenceShowingLimitedSelectionBrowseListMore',
+                field.language,
+              );
     }
     const canClear = this.canSelect && typeof field.value === 'string' && field.value.length > 0;
     const clear = this.selector?.querySelector<HTMLButtonElement>(
@@ -425,71 +460,75 @@ export class ReferenceField extends EntryFieldComponent {
     if (browse) browse.disabled = !this.browseReady;
     const list = this.selector?.querySelector<HTMLElement>('[data-entry-reference-candidate-list]');
     const candidates = field.relatedCandidates ?? [];
-    const signature = `${field.language}:${JSON.stringify(candidates)}`;
-    if (list && select && list.dataset['candidateSignature'] !== signature) {
-      list.dataset['candidateSignature'] = signature;
-      list.replaceChildren();
-      select.replaceChildren();
-      const blank = select.ownerDocument.createElement('option');
-      blank.value = '';
-      select.append(blank);
-      for (const candidate of candidates) {
-        const option = select.ownerDocument.createElement('option');
-        option.value = candidate.id;
-        option.textContent = candidate.name;
-        option.disabled = candidate.unavailable;
-        select.append(option);
-        const button = list.ownerDocument.createElement('button');
-        button.type = 'button';
-        button.className = 'manatos-reference-candidate';
-        button.setAttribute('role', 'option');
-        button.dataset['entryReferenceChoice'] = candidate.id;
-        button.disabled = candidate.unavailable;
-        if (candidate.unavailableReason) button.title = candidate.unavailableReason;
-        for (const icon of candidate.icons) {
-          if (!/^[a-z][a-z0-9-]*$/.test(icon)) continue;
-          const node = list.ownerDocument.createElement('i');
-          node.className = `bi bi-${icon}`;
-          node.setAttribute('aria-hidden', 'true');
-          button.append(node);
-        }
-        if (candidate.photoUrl && /^\/(?!\/)[^\s<>"']+$/.test(candidate.photoUrl)) {
-          const image = list.ownerDocument.createElement('img');
-          image.className = 'manatos-field-reference-photo';
-          image.src = candidate.photoUrl;
-          image.alt = '';
-          image.loading = 'lazy';
-          button.append(image);
-        }
-        const text = list.ownerDocument.createElement('span');
-        text.textContent = candidate.name;
-        button.append(text);
-        if (candidate.unavailableReason) {
-          const reason = list.ownerDocument.createElement('small');
-          reason.className = 'manatos-reference-unavailable-reason';
-          reason.textContent = candidate.unavailableReason;
-          button.append(reason);
-        }
-        list.append(button);
-      }
+    if (list) {
+      reconcileChoiceItems(
+        list,
+        candidates,
+        (candidate) => candidate.id,
+        (candidate, previous) => {
+          const button =
+            (previous as HTMLButtonElement | undefined) ??
+            list.ownerDocument.createElement('button');
+          button.type = 'button';
+          button.className = 'manatos-reference-candidate';
+          button.setAttribute('role', 'option');
+          button.dataset['entryReferenceChoice'] = candidate.id;
+          button.disabled = candidate.unavailable;
+          button.title = candidate.unavailableReason ?? '';
+          const iconSignature = JSON.stringify(candidate.icons);
+          if (button.dataset['iconSignature'] !== iconSignature) {
+            button.dataset['iconSignature'] = iconSignature;
+            for (const icon of button.querySelectorAll('i')) icon.remove();
+            for (const icon of candidate.icons
+              .filter((name) => /^[a-z][a-z0-9-]*$/.test(name))
+              .reverse()) {
+              const node = list.ownerDocument.createElement('i');
+              node.className = `bi bi-${icon}`;
+              node.setAttribute('aria-hidden', 'true');
+              button.prepend(node);
+            }
+          }
+          let label = button.querySelector('span');
+          if (!label) {
+            label = list.ownerDocument.createElement('span');
+            button.append(label);
+          }
+          label.textContent = candidate.name;
+          let image = button.querySelector('img');
+          if (candidate.photoUrl && /^\/(?!\/)[^\s<>"']+$/.test(candidate.photoUrl)) {
+            if (!image) {
+              image = list.ownerDocument.createElement('img');
+              image.className = 'manatos-field-reference-photo';
+              image.alt = '';
+              image.loading = 'lazy';
+              button.insertBefore(image, label);
+            }
+            if (image.getAttribute('src') !== candidate.photoUrl) image.src = candidate.photoUrl;
+          } else image?.remove();
+          let reason = button.querySelector<HTMLElement>('.manatos-reference-unavailable-reason');
+          if (candidate.unavailableReason) {
+            if (!reason) {
+              reason = list.ownerDocument.createElement('small');
+              reason.className = 'manatos-reference-unavailable-reason';
+              button.append(reason);
+            }
+            reason.textContent = candidate.unavailableReason;
+          } else reason?.remove();
+          return button;
+        },
+      );
       if (!candidates.length) {
         const empty = list.ownerDocument.createElement('p');
         empty.className = 'manatos-reference-selector-empty';
-        empty.textContent =
-          field.language === 'EL' ? 'Δεν βρέθηκαν εγγραφές.' : 'No entries available.';
+        empty.textContent = resolveMetadataText('@UIS.ReferenceNoEntriesAvailable', field.language);
         list.append(empty);
       }
     }
     const empty = list?.querySelector<HTMLElement>('.manatos-reference-selector-empty');
     if (empty)
-      empty.textContent =
-        field.language === 'EL' ? 'Δεν βρέθηκαν εγγραφές.' : 'No entries available.';
+      empty.textContent = resolveMetadataText('@UIS.ReferenceNoEntriesAvailable', field.language);
     const none = list?.querySelector<HTMLButtonElement>('[data-entry-reference-clear]');
     if (none) none.disabled = !canClear;
-    if (select) {
-      select.value = typeof field.value === 'string' ? field.value : '';
-      select.disabled = !this.canSelect;
-    }
     for (const choice of this.selector?.querySelectorAll<HTMLButtonElement>(
       '[data-entry-reference-choice]',
     ) ?? []) {
@@ -498,7 +537,8 @@ export class ReferenceField extends EntryFieldComponent {
         String(choice.dataset['entryReferenceChoice'] === field.value),
       );
     }
-    if (!this.canSelect) this.toggleSelector(false);
+    const search = panel?.querySelector<HTMLInputElement>('[data-entry-reference-search]');
+    this.filter(search?.value ?? '');
   }
 
   override dispose(): void {

@@ -24,12 +24,16 @@ export class FieldToolsMenu implements OnDestroy {
       const inspectAllowed = this.entry.inspectorAllowed();
       const open = this.entry.openToolsField() === field.field;
       if (!host) return;
-      this.view ??= new UiFieldToolsView(host, {
-        mountOverlay: (menu, anchor, dismiss) => this.overlays.mount(menu, anchor, dismiss),
-        perform: (id) => void this.run(id),
-        toggle: () => this.entry.toggleTools(this.field().field),
-        dismissed: () => this.entry.dismissTools(),
-      });
+      this.view ??= new UiFieldToolsView(
+        host,
+        {
+          mountOverlay: (menu, anchor, dismiss) => this.overlays.mount(menu, anchor, dismiss),
+          perform: (id) => void this.run(id),
+          toggle: () => this.entry.toggleTools(this.field().field),
+          dismissed: () => this.entry.dismissTools(),
+        },
+        this.entry.runtimeCatalogue(),
+      );
       this.view.update(field, inspectAllowed);
       this.view.setOpen(open);
     });

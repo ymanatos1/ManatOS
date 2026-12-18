@@ -2,8 +2,10 @@ import { multilingual } from '@manatos/shared-ui';
 import { refreshMultilingualElements } from '../../rendering/multilingual.js';
 import {
   formatCtxPath,
-  type ApplicationState,
+  createCtx2DebuggerContext,
+  Ctx2ApplicationState,
   type CtxCliCommandInput,
+  type CtxDebuggerContext,
   type UiDebuggerMainView,
 } from '@manatos/shared-ui';
 
@@ -33,8 +35,19 @@ export interface DebuggerController {
   destroy(): void;
 }
 
+export type EjsDebuggerApplicationState = Ctx2ApplicationState;
+
+/** Bind the existing CTX2 inspection facade to the one live native owner. */
+export function resolveEjsDebuggerContext(state: EjsDebuggerApplicationState): CtxDebuggerContext {
+  if (!(state instanceof Ctx2ApplicationState))
+    throw new Error('EJS debugger requires a native CTX2 application owner.');
+  return createCtx2DebuggerContext(state.context);
+}
+
 export interface DebuggerOptions {
-  readonly state: ApplicationState;
+  readonly state: EjsDebuggerApplicationState;
+  /** Optional explicit native CTX2 debugger context supplied by the owner. */
+  readonly context?: CtxDebuggerContext;
   readonly expressionCapabilityDelegate?: CtxCliCommandInput['expressionCapabilityDelegate'];
   readonly closeRequested: () => void;
 }
@@ -107,9 +120,10 @@ export function createDebugger(document: Document, options: DebuggerOptions): De
   const targetViews: TargetCtxView[] = [];
   let apiTrafficViewer: ApiTrafficViewerController | null = null;
 
+  const debuggerContext = options.context ?? resolveEjsDebuggerContext(options.state);
   const rootViewer = createCtxViewer(document, {
     state: options.state,
-    context: options.state.context,
+    context: debuggerContext,
     rootPath: 'ctx',
     expressionCapabilityDelegate: options.expressionCapabilityDelegate,
     openPathRequested: openPath,
@@ -182,7 +196,7 @@ export function createDebugger(document: Document, options: DebuggerOptions): De
     const id = `ctx:${path}` as const;
     const controller = createCtxViewer(document, {
       state: options.state,
-      context: options.state.context,
+      context: debuggerContext,
       rootPath: path,
       expressionCapabilityDelegate: options.expressionCapabilityDelegate,
       openPathRequested: openPath,

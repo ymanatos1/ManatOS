@@ -1,0 +1,110 @@
+<div
+  class="manatos-entry-collection-editor"
+  [attr.data-entry-layout-id]="item().layoutId"
+  [style.--manatos-entry-span]="item().span"
+>
+  @if (model(); as editor) {
+  <div class="d-flex align-items-center gap-2 mb-2">
+    @if (editor.collapsible) {
+    <button
+      type="button"
+      class="btn btn-sm btn-outline-secondary"
+      [attr.aria-expanded]="open()"
+      [attr.aria-label]="open() ? editor.labels.collapse : editor.labels.expand"
+      [disabled]="!!editor.draft"
+      (click)="toggle()"
+    >
+      <i [class]="open() ? 'bi bi-chevron-down' : 'bi bi-chevron-right'" aria-hidden="true"></i>
+    </button>
+    }
+    <strong
+      ><i [class]="'bi bi-' + editor.icon + ' me-1'" aria-hidden="true"></i>{{ editor.label
+      }}</strong
+    >
+    @if (editor.canAdd) {
+    <button
+      type="button"
+      class="btn btn-sm btn-outline-primary ms-auto"
+      (click)="run({ kind: 'add' })"
+    >
+      <i class="bi bi-plus-lg" aria-hidden="true"></i> {{ editor.labels.add }}
+    </button>
+    }
+  </div>
+  @if (editor.message) { <small class="text-secondary" role="status">{{ editor.message }}</small> }
+  <div [class.manatos-collection-summary]="!open()">
+    @for (member of editor.rows; track member.key) {
+    <div class="manatos-collection-item">
+      @if (editor.canEdit) {
+      <button
+        type="button"
+        class="btn btn-link p-0 text-start text-decoration-none"
+        [title]="editor.labels.edit"
+        (click)="run({ kind: 'edit', itemKey: member.key })"
+      >
+        <i [class]="'bi bi-' + editor.icon + ' me-1'" aria-hidden="true"></i>{{ member.text }}
+      </button>
+      } @else {
+      <span
+        ><i [class]="'bi bi-' + editor.icon + ' me-1'" aria-hidden="true"></i>{{ member.text
+        }}</span
+      >
+      } @if (open()) { @if (editor.canEdit) {
+      <button
+        type="button"
+        class="btn btn-sm btn-outline-secondary ms-auto"
+        [attr.aria-label]="editor.labels.edit"
+        [title]="editor.labels.edit"
+        (click)="run({ kind: 'edit', itemKey: member.key })"
+      >
+        <i class="bi bi-pencil" aria-hidden="true"></i>
+      </button>
+      } @if (editor.canRemove) {
+      <button
+        type="button"
+        class="btn btn-sm btn-outline-danger"
+        [attr.aria-label]="editor.labels.remove"
+        [title]="editor.labels.remove"
+        (click)="run({ kind: 'remove', itemKey: member.key })"
+      >
+        <i class="bi bi-trash" aria-hidden="true"></i>
+      </button>
+      } }
+    </div>
+    }
+  </div>
+  @if (editor.draft; as draft) {
+  <div #draftElement class="manatos-collection-draft" (keydown)="keydown($event)">
+    <div class="manatos-entry-fields">
+      @for (itemField of draft.fields; track itemField.field.layoutId) {
+      <manatos-form-field
+        [attr.data-entry-layout-id]="itemField.field.layoutId"
+        [field]="itemField.field"
+        [changed]="itemField.field.dirty"
+        [style.--manatos-entry-span]="itemField.span"
+      />
+      }
+    </div>
+    @if (draft.issue) {
+    <div class="text-danger" role="status">{{ draft.issue }}</div>
+    }
+    <div class="d-flex justify-content-end gap-2 mt-2">
+      <button
+        type="button"
+        class="btn btn-sm btn-primary"
+        [disabled]="!draft.canAccept"
+        (click)="run({ kind: 'accept' })"
+      >
+        {{ editor.labels.accept }}
+      </button>
+      <button
+        type="button"
+        class="btn btn-sm btn-outline-secondary"
+        (click)="run({ kind: 'cancel' })"
+      >
+        {{ editor.labels.cancel }}
+      </button>
+    </div>
+  </div>
+  } }
+</div>

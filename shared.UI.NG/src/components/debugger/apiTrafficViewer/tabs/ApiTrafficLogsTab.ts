@@ -1,6 +1,6 @@
 import { multilingual } from '@manatos/shared-ui';
 import { Component, computed, input } from '@angular/core';
-import type { ApiDiagnosticLogEntry } from '@manatos/shared';
+import type { ApiDiagnosticLogEntry } from '@manatos/shared/modern';
 
 const PRIMARY_LOG_FIELDS = new Set(['timestamp', 'level', 'requestId', 'message']);
 

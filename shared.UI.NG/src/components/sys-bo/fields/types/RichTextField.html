@@ -1,11 +1,44 @@
-<!-- RichTextField: Safe text-only preview; untrusted content must never become native innerHTML. -->
 <manatos-field-control-shell [field]="field()">
-  <span
-    data-entry-control
-    class="manatos-form-rich"
-    [textContent]="safePreviewText()"
-    role="textbox"
-    aria-readonly="true"
-    [attr.aria-label]="field().label"
-  ></span>
+  <div
+    class="metadata-rich-text-field"
+    data-rich-text-field
+    [attr.data-rich-text-content-type]="field().presentation?.richText?.contentType ?? 'text/markdown'"
+    [attr.data-rich-text-modes]="modes().join(',')"
+    [attr.data-rich-text-initial-mode]="initialMode()"
+    [attr.data-rich-text-initial-height]="field().presentation?.richText?.height?.initial ?? 160"
+    [attr.data-rich-text-min-height]="field().presentation?.richText?.height?.min ?? 100"
+    [attr.data-rich-text-max-height]="field().presentation?.richText?.height?.max ?? 800"
+    [attr.data-rich-text-resizable]="field().presentation?.richText?.height?.resizable !== false"
+  >
+    <div class="metadata-rich-text-toolbar">
+      @for (mode of modes(); track mode) {
+      <button
+        type="button"
+        class="btn btn-sm btn-outline-secondary"
+        [attr.data-rich-text-mode]="mode === 'markdown' ? 'source' : mode"
+      >
+        {{ mode === 'markdown' ? 'Markdown' : mode === 'visual' ? 'Visual' : 'Preview' }}
+      </button>
+      }
+      <span class="metadata-rich-text-status" data-rich-text-engine-status
+        >Markdown · Milkdown</span
+      >
+    </div>
+    <div class="metadata-rich-text-visual d-none" data-rich-text-visual></div>
+    <textarea
+      [manatosNativeFieldInteraction]="field()"
+      data-entry-control
+      data-rich-text-source
+      class="metadata-rich-text-source"
+      [value]="markdownValue()"
+      [readOnly]="field().readOnly"
+      [attr.aria-label]="field().label"
+      [class.is-fixed-height]="field().presentation?.richText?.height?.resizable === false"
+    ></textarea>
+    <div class="metadata-rich-text-preview d-none" data-rich-text-preview></div>
+    <small class="metadata-rich-text-help">
+      Stored as <code>{{ field().presentation?.richText?.contentType ?? 'text/markdown' }}</code>.
+      Switch views without changing the canonical format.
+    </small>
+  </div>
 </manatos-field-control-shell>

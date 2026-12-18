@@ -1,12 +1,17 @@
 import type { SysBOUIMetadata } from '../../../types.js';
 import {
   generalTab,
+  relatedCollectionSource,
   standardAddAction,
   standardEntryActions,
   standardQuickViewAction,
+  systemFieldOverrides,
+  systemTab,
+  tab,
 } from '../../../common.js';
+import { sysBOGuardShiftAssignmentsMetadata } from '../../../../bo/platforms/panoptes/surveillance/bo-guard-shift-assignments.js';
 
-/** Framework-neutral two-field management UI, shared by EJS0, NG1 and EJS1. */
+/** Standard metadata-driven List, Entry, Quick View and inverse relationships. */
 export const sysBOPostsUIMetadata: SysBOUIMetadata = {
   key: 'sys-posts',
   defaultUIView: 'main',
@@ -19,8 +24,11 @@ export const sysBOPostsUIMetadata: SysBOUIMetadata = {
         readOnly: true,
         tabs: [
           generalTab([
-            { kind: 'field', field: 'id' },
             { kind: 'field', field: 'name' },
+            { kind: 'field', field: 'projectId' },
+            { kind: 'field', field: 'locationId' },
+            { kind: 'field', field: 'minimumGuards' },
+            { kind: 'field', field: 'enabled' },
           ]),
         ],
       },
@@ -28,22 +36,58 @@ export const sysBOPostsUIMetadata: SysBOUIMetadata = {
   },
   list: {
     common: {
-      visibleFields: ['id', 'name'],
+      visibleFields: ['name', 'projectId', 'locationId', 'minimumGuards', 'enabled'],
       filterFields: ['name'],
-      sortableFields: ['name', 'id'],
+      sortableFields: ['name', 'projectId', 'locationId', 'minimumGuards'],
       addAction: standardAddAction(),
       rowActions: { quickView: standardQuickViewAction('sys-posts') },
     },
     views: { main: { label: '@EN.manatos.auth.extAuthProviders.label.Standard' } },
   },
   record: {
-    fieldOverrides: {},
+    fieldOverrides: { ...systemFieldOverrides },
     tabs: [
       generalTab([
-        { kind: 'field', field: 'id' },
-        { kind: 'field', field: 'name' },
+        { kind: 'field', field: 'name', span: 8 },
+        { kind: 'field', field: 'enabled', span: 4 },
+        { kind: 'field', field: 'projectId' },
+        { kind: 'field', field: 'locationId' },
+        { kind: 'field', field: 'minimumGuards' },
+        { kind: 'field', field: 'maximumGuards' },
+        { kind: 'field', field: 'coverageStartTime' },
+        { kind: 'field', field: 'coverageEndTime' },
+        { kind: 'field', field: 'validFrom' },
+        { kind: 'field', field: 'validUntil' },
+        { kind: 'field', field: 'description', span: 12 },
       ]),
+      tab(
+        'assignments',
+        '@EN.platforms.panoptes.guardShiftAssignments.pluralLabel.GuardShiftAssignments',
+        100,
+        {
+          icon: 'list',
+          layout: 'summary',
+          visible: { expression: "mode !== 'create'" },
+          content: [{ kind: 'collection', collection: 'assignments' }],
+        },
+      ),
+      systemTab(),
     ],
     entryActions: standardEntryActions,
+    relatedCollections: {
+      assignments: {
+        label: '@EN.platforms.panoptes.guardShiftAssignments.pluralLabel.GuardShiftAssignments',
+        icon: 'calendar-week',
+        entityKey: 'sys-guard-shift-assignments',
+        source: {
+          ...relatedCollectionSource(sysBOGuardShiftAssignmentsMetadata, 'post'),
+          sort: 'name',
+          direction: 'asc',
+        },
+        layout: 'table-list',
+        rowHref: '/bo/sys-guard-shift-assignments/{id}',
+        fields: { name: {}, guardId: {} },
+      },
+    },
   },
 };

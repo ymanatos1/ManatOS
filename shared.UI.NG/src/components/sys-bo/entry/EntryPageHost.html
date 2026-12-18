@@ -1,15 +1,62 @@
 <!-- EntryPageHost template: Entry Surface lifecycle, dirty-close decisions and action dispatch; embedded children own tabs and field markup. -->
-<div class="manatos-entry-page-host" [attr.data-ui-level-path]="entry.levelPath">
+<div
+  class="manatos-entry-page-host"
+  [attr.data-entry-density]="entry.level()?.control?.invocation?.presentation?.entryDensity ?? null"
+  [attr.data-entry-entity-key]="entityKey()"
+  [attr.data-entry-record-id]="recordId()"
+  [attr.data-entry-provider]="presentedRecord()?.['provider'] ?? ''"
+  [attr.data-entry-tenant]="presentedRecord()?.['tenant'] ?? ''"
+  [attr.data-entry-client-id]="presentedRecord()?.['clientId'] ?? ''"
+  [attr.data-entry-has-client-secret]="presentedRecord()?.['hasClientSecret'] === true ? 'true' : 'false'"
+  [attr.data-entry-secret-updated-at]="presentedRecord()?.['secretUpdatedAt'] ?? ''"
+  [attr.data-entry-saving]="entry.level()?.state?.entry?.saving === true ? 'true' : 'false'"
+  [attr.data-entry-credentials-verified-at]="presentedRecord()?.['credentialsVerifiedAt'] ?? ''"
+  [attr.data-entry-credentials-verified]="presentedRecord()?.['credentialsVerified'] === true ? 'true' : 'false'"
+  [attr.data-ui-level-path]="entry.levelPath"
+  [class.manatos-entry-initializing]="initializationVeil()"
+  [class.manatos-entry-initialization-failed]="initializationFailed()"
+  [attr.aria-busy]="initializationVeil()"
+>
   <section class="manatos-entry" data-entry-layout="Entry">
+    <div
+      class="manatos-entry-initialization-overlay"
+      role="status"
+      [hidden]="!initializationVeil()"
+    >
+      <span class="manatos-entry-initialization-spinner" aria-hidden="true"></span>
+      <span>{{ uiText('EntryLoading', language()) }}</span>
+    </div>
     <header
       class="manatos-entry-header"
       data-entry-layout="Header"
-      [hidden]="!entry.level()?.state?.entry?.loading && !entry.level()?.state?.entry?.error"
+      [hidden]="!entry.level()?.state?.entry?.loading && !entry.level()?.state?.entry?.error && !entry.level()?.state?.entry?.saveNotice && !entry.level()?.state?.entry?.saveRecoveryAction"
     >
-      @if (entry.level()?.state?.entry?.loading) {
-      <span role="status">{{ entry.language() === 'EL' ? 'Φόρτωση…' : 'Loading…' }}</span>
-      } @if (entry.level()?.state?.entry?.error; as error) { <span role="alert">{{ error }}</span> }
+      @if (entry.level()?.state?.entry?.error; as error) {
+      <span class="manatos-entry-notice" data-tone="danger" role="alert">{{ error }}</span>
+      } @if (entry.level()?.state?.entry?.saveNotice; as notice) {
+      <span class="manatos-entry-notice" data-tone="warning" role="status">{{ notice }}</span> } @if
+      (entry.level()?.state?.entry?.saveRecoveryAction; as action) {
+      <button
+        type="button"
+        class="manatos-surface-action"
+        [disabled]="entry.level()?.state?.entry?.saving || entry.level()?.state?.entry?.loading"
+        (click)="surfaceAction('resume-save')"
+      >
+        {{ saveRecoveryCaption(action, language()) }}
+      </button>
+      @if (action === 'confirm') {
+      <button
+        type="button"
+        class="manatos-surface-action"
+        [disabled]="entry.level()?.state?.entry?.saving || entry.level()?.state?.entry?.loading"
+        (click)="surfaceAction('cancel-save-confirmation')"
+      >
+        {{ saveRecoveryCaption('cancel', language()) }}
+      </button>
+      } }
     </header>
+    @if (!entry.level()?.state?.entry?.authorizationRefreshPending && (entry.level()?.data?.current
+    || !entry.level()?.state?.entry?.recoveryFailed)) {
     <manatos-entry-tabs
       [attr.inert]="entry.level()?.state?.entry?.recoveryFailed ? '' : null"
       [hidden]="!entry.viewNavigationVisible()"
@@ -20,35 +67,48 @@
     @for (tab of entry.tabs(); track uiViewKey() + ':' + tab.id; let i = $index) {
     <section
       class="manatos-entry-panel"
+      [manatosEntryTab]="tab.id"
+      #presentation="entryTab"
       [attr.data-entry-tab-index]="i"
+      [attr.data-entry-layout-mode]="tab.layoutMode"
+      [attr.data-entry-readonly]="tab.readOnly === true ? 'true' : null"
       [attr.id]="'entry-panel-' + tab.id"
       role="tabpanel"
       [hidden]="entry.level()?.state?.entry?.activeTab !== tab.id"
       [attr.inert]="entry.level()?.state?.entry?.recoveryFailed ? '' : null"
     >
-      <manatos-entry-layout [items]="tab.layout" />
+      <manatos-entry-layout [items]="presentation.layout()" />
     </section>
-    }
+    } } @if (showEntryActions()) {
     <div class="manatos-entry-action-bar">
-      <manatos-entry-change-status
-        [attr.inert]="entry.level()?.state?.entry?.recoveryFailed ? '' : null"
-        [dirty]="entry.level()?.state?.entry?.dirty === true"
-        [language]="language()"
-        (reviewRequested)="reviewChanges()"
-      />
       <manatos-surface-actions
         kind="entry"
         [hostKind]="hostKind()"
         [entityKey]="entityKey()"
         [language]="language() === 'EL' ? 'EL' : 'EN'"
-        [saveReady]="entry.level()?.state?.entry?.saveReady === true && !entry.level()?.state?.entry?.recoveryFailed"
+        [entryActions]="footerActions()"
+        [commandsReady]="commandsReady()"
+        [entryMode]="entry.level()?.state?.entry?.mode ?? 'view'"
+        [saveReady]="entry.level()?.state?.entry?.saveReady === true && !entry.level()?.state?.entry?.calcsPending && !initializationVeil() && !entry.level()?.state?.entry?.recoveryFailed"
         [dirty]="entry.level()?.state?.entry?.dirty === true"
+        [exitBlocked]="exitBlocked()"
         (actionRequested)="surfaceAction($event)"
         data-entry-layout="Actions"
-      />
+      >
+        <manatos-entry-change-status
+          [hidden]="entry.level()?.state?.entry?.mode === 'view'"
+          [attr.inert]="initializationVeil() || entry.level()?.state?.entry?.recoveryFailed || entry.level()?.state?.entry?.authorizationRefreshPending ? '' : null"
+          [dirty]="entry.level()?.state?.entry?.dirty === true"
+          [valid]="entry.level()?.state?.entry?.valid === true"
+          [mode]="entry.level()?.state?.entry?.mode ?? 'view'"
+          [language]="language()"
+          (reviewRequested)="reviewChanges()"
+        />
+      </manatos-surface-actions>
     </div>
+    }
   </section>
-  @if (entry.pictureRequest(); as picture) {
+  @if (presentedRecord()) { @if (entry.pictureRequest(); as picture) {
   <manatos-picture-editor-popup [request]="picture" [language]="language()" />
-  }
+  } }
 </div>

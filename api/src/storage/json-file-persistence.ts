@@ -1,13 +1,16 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 
 import { dirname, join, resolve } from 'node:path';
 
 import {
   PROTOCRM_PLATFORM_ID,
+  allManatOSStoredObjectDeclarations,
+  allManatOSSubsystemMetadata,
+  convertMetadataStorageFields,
   StorageAppError,
   type SysBOExtAuthProvider,
   type SysBOLicense,
-} from '@manatos/shared';
+} from '@manatos/shared/modern';
 import { operationContext } from '@manatos/shared/node';
 
 import { emptyDatabaseState, type DatabaseState, type PersistedDatabaseState } from './types.js';
@@ -20,11 +23,45 @@ export class JsonFilePersistence {
 
   private readonly binaryRootPath: string;
 
+  private readonly recoveryMarkerPath: string;
+
   constructor(filePath: string, binaryRoot?: string) {
     this.filePath = resolve(process.cwd(), filePath);
+    this.recoveryMarkerPath = `${this.filePath}.recovery-pending`;
     this.binaryRootPath = binaryRoot
       ? resolve(process.cwd(), binaryRoot)
       : join(dirname(this.filePath), 'images');
+  }
+
+  /** Refuse startup when an interrupted or unrecovered write may be on disk.
+   * This marker is deliberately persistent; recovery must be performed by an operator.
+   * The JSON adapter cannot safely replay cross-process compensation on startup. */
+  async assertRecoveryClear(): Promise<void> {
+    try {
+      await readFile(this.recoveryMarkerPath, 'utf8');
+    } catch (error) {
+      if (isNodeError(error) && error.code === 'ENOENT') return;
+      throw error;
+    }
+    throw new StorageAppError(
+      `Datastore recovery required: '${this.recoveryMarkerPath}' exists. ` +
+        'Review and restore the JSON and picture files before restarting the API.',
+    );
+  }
+
+  /** Arm a durable fail-closed marker before a write or explicit transaction starts. */
+  async markRecoveryPending(reason: string): Promise<void> {
+    await mkdir(dirname(this.recoveryMarkerPath), { recursive: true });
+    await writeFile(this.recoveryMarkerPath, `${new Date().toISOString()} ${reason}\n`, {
+      encoding: 'utf8',
+      flag: 'wx',
+      flush: true,
+    });
+  }
+
+  /** Only call once all coordinated writes/compensation completed successfully. */
+  async clearRecoveryPending(): Promise<void> {
+    await rm(this.recoveryMarkerPath);
   }
 
   /** Binary assets belonging to the JSON-backed adapter use the configured filesystem root. */
@@ -49,41 +86,70 @@ export class JsonFilePersistence {
         const raw = JSON.parse(serialized) as PersistedDatabaseState;
         const identityMigrationChanged = migrateLegacyUserPrincipalIdentity(raw);
         const principalRootMigrationChanged = migrateLegacyPrincipalRootField(raw);
+        convertStorageSnapshotFields(raw, 'from-storage');
 
-        const state: DatabaseState = {
-          sysUsers: fromPersistedRecords(raw.sysUsers),
-
-          sysPrincipals: fromPersistedRecords(raw.sysPrincipals),
-
-          sysEmailAddresses: fromPersistedRecords(raw.sysEmailAddresses),
-          sysPrincipalEmailAddresses: fromPersistedRecords(raw.sysPrincipalEmailAddresses),
-          sysTelephoneNumbers: fromPersistedRecords(raw.sysTelephoneNumbers),
-          sysPrincipalTelephoneNumbers: fromPersistedRecords(raw.sysPrincipalTelephoneNumbers),
-          sysAddresses: fromPersistedRecords(raw.sysAddresses),
-          sysPrincipalAddresses: fromPersistedRecords(raw.sysPrincipalAddresses),
-
-          sysApplications: fromPersistedRecords(raw.sysApplications),
-          sysGuards: fromPersistedRecords(raw.sysGuards),
-          sysProjects: fromPersistedRecords(raw.sysProjects),
-          sysPosts: fromPersistedRecords(raw.sysPosts),
-
-          sysConfigurations: fromPersistedRecords(raw.sysConfigurations),
-
-          sysLicenses: normalizeLegacyLicenses(fromPersistedRecords(raw.sysLicenses)),
-
-          sysExtAuthProviders: normalizeLegacyExternalAuthProviders(
-            fromPersistedRecords(raw.sysExtAuthProviders),
-          ),
-
-          sysExternalIdentities: fromPersistedRecords(raw.sysExternalIdentities),
-
-          sysUserInvitations: fromPersistedRecords(raw.sysUserInvitations),
-        };
+        const state = emptyDatabaseState();
+        const receipts = raw.recordSavingReceipts;
+        if (receipts !== undefined) {
+          if (!receipts || typeof receipts !== 'object' || Array.isArray(receipts))
+            throw new Error('Malformed Record Saving receipts.');
+          for (const [id, receipt] of Object.entries(receipts)) {
+            if (receipt?.cancelled === true) {
+              if (
+                typeof receipt.scope !== 'string' ||
+                !/^[0-9a-f]{64}$/.test(receipt.scope) ||
+                Object.keys(receipt).length !== 2
+              )
+                throw new Error('Malformed cancelled Record Saving receipt.');
+              state.recordSavingReceipts.set(id, receipt);
+              continue;
+            }
+            if (
+              !receipt ||
+              typeof receipt.recordId !== 'string' ||
+              typeof receipt.fingerprint !== 'string' ||
+              !/^[0-9a-f]{64}$/.test(receipt.fingerprint) ||
+              (receipt.scope !== undefined &&
+                (typeof receipt.scope !== 'string' || !/^[0-9a-f]{64}$/.test(receipt.scope))) ||
+              (receipt.revision !== undefined &&
+                (typeof receipt.revision !== 'string' || !receipt.revision)) ||
+              (receipt.notice !== undefined && typeof receipt.notice !== 'string') ||
+              (receipt.collectionKeys !== undefined &&
+                (!Array.isArray(receipt.collectionKeys) ||
+                  !receipt.collectionKeys.every((key) => typeof key === 'string')))
+            )
+              throw new Error('Malformed Record Saving receipt.');
+            state.recordSavingReceipts.set(id, receipt);
+          }
+        }
+        state.extensions = Object.fromEntries(
+          Object.entries(raw.extensions ?? {}).map(([collection, records]) => {
+            if (!records || typeof records !== 'object' || Array.isArray(records))
+              throw new Error(`Malformed extension collection '${collection}'.`);
+            for (const [id, value] of Object.entries(records)) {
+              if (!value || typeof value !== 'object' || Array.isArray(value))
+                throw new Error(`Malformed extension record '${collection}.${id}'.`);
+            }
+            return [collection, fromPersistedRecords(records)];
+          }),
+        );
+        for (const { name } of Object.values(allManatOSStoredObjectDeclarations)) {
+          const records = raw[name];
+          if (records != null && (typeof records !== 'object' || Array.isArray(records)))
+            throw new Error(`Malformed datastore collection '${name}'.`);
+          state[name] = fromPersistedRecords(records as Record<string, { id: string }> | undefined);
+        }
+        const legacyLicenseMigrationChanged = normalizeLegacyLicenses(state.sysLicenses);
+        state.sysExtAuthProviders = normalizeLegacyExternalAuthProviders(state.sysExtAuthProviders);
 
         // 18B is a persisted-schema migration, not merely a runtime normalization.
         // Once a legacy User.principalId has been moved to Principal.userId, make
         // the canonical shape durable immediately during startup.
-        if (identityMigrationChanged || principalRootMigrationChanged) {
+        if (
+          identityMigrationChanged ||
+          principalRootMigrationChanged ||
+          legacyLicenseMigrationChanged
+        ) {
           await this.save(state);
         }
 
@@ -113,33 +179,25 @@ export class JsonFilePersistence {
     await operationContext.run('Persist datastore snapshot', async (scope) => {
       scope.comment('filePath', this.filePath);
 
-      const persisted: PersistedDatabaseState = {
-        sysUsers: toPersistedRecords(state.sysUsers),
+      const persisted = Object.fromEntries(
+        Object.values(allManatOSStoredObjectDeclarations).map(({ name }) => [
+          name,
+          toPersistedRecords(state[name] as Map<string, { id: string }>),
+        ]),
+      ) as PersistedDatabaseState;
+      if (Object.keys(state.extensions).length) {
+        persisted.extensions = Object.fromEntries(
+          Object.entries(state.extensions).map(([collection, records]) => [
+            collection,
+            toPersistedRecords(records as Map<string, { id: string }>),
+          ]),
+        );
+      }
 
-        sysPrincipals: toPersistedRecords(state.sysPrincipals),
+      if (state.recordSavingReceipts.size)
+        persisted.recordSavingReceipts = Object.fromEntries(state.recordSavingReceipts);
 
-        sysEmailAddresses: toPersistedRecords(state.sysEmailAddresses),
-        sysPrincipalEmailAddresses: toPersistedRecords(state.sysPrincipalEmailAddresses),
-        sysTelephoneNumbers: toPersistedRecords(state.sysTelephoneNumbers),
-        sysPrincipalTelephoneNumbers: toPersistedRecords(state.sysPrincipalTelephoneNumbers),
-        sysAddresses: toPersistedRecords(state.sysAddresses),
-        sysPrincipalAddresses: toPersistedRecords(state.sysPrincipalAddresses),
-
-        sysApplications: toPersistedRecords(state.sysApplications),
-        sysGuards: toPersistedRecords(state.sysGuards),
-        sysProjects: toPersistedRecords(state.sysProjects),
-        sysPosts: toPersistedRecords(state.sysPosts),
-
-        sysConfigurations: toPersistedRecords(state.sysConfigurations),
-
-        sysLicenses: toPersistedRecords(state.sysLicenses),
-
-        sysExtAuthProviders: toPersistedRecords(state.sysExtAuthProviders),
-
-        sysExternalIdentities: toPersistedRecords(state.sysExternalIdentities),
-
-        sysUserInvitations: toPersistedRecords(state.sysUserInvitations),
-      };
+      convertStorageSnapshotFields(persisted, 'to-storage');
 
       const temporaryFilePath = `${this.filePath}.tmp`;
 
@@ -159,6 +217,27 @@ export class JsonFilePersistence {
         throw new StorageAppError(`Failed to persist '${this.filePath}'.`, error);
       }
     });
+  }
+}
+
+/** Persisted JSON is not the API/CTX Field-value representation. */
+function convertStorageSnapshotFields(
+  snapshot: PersistedDatabaseState,
+  direction: 'to-storage' | 'from-storage',
+): void {
+  for (const metadata of Object.values(allManatOSStoredObjectDeclarations)) {
+    const collection = snapshot[metadata.name as keyof PersistedDatabaseState];
+    if (!collection) continue;
+    for (const record of Object.values(collection)) {
+      convertMetadataStorageFields(metadata.metadata, record as Record<string, unknown>, direction);
+    }
+  }
+  for (const subsystem of Object.values(allManatOSSubsystemMetadata)) {
+    for (const extension of Object.values(subsystem.entityExtensions ?? {})) {
+      if (!extension.storage) continue;
+      for (const record of Object.values(snapshot.extensions?.[extension.storage.collection] ?? {}))
+        convertMetadataStorageFields(extension, record, direction);
+    }
   }
 }
 
@@ -318,17 +397,27 @@ function isNodeError(error: unknown): error is NodeJS.ErrnoException {
  * the migration is deterministic and does not require a
  * destructive database rebuild.
  */
-function normalizeLegacyLicenses(records: Map<string, SysBOLicense>): Map<string, SysBOLicense> {
+function normalizeLegacyLicenses(records: Map<string, SysBOLicense>): boolean {
+  let changed = false;
   for (const [id, license] of records) {
-    if (!license.platformId || license.platformId === 'mcrm') {
+    // Older snapshots used platformId for the licensed platform. In the new
+    // canonical model platformId is the common immutable creation origin.
+    const legacy = license as SysBOLicense & { platformId?: string | null };
+    if (!license.licensedPlatformId) {
+      const target = legacy.platformId;
       records.set(id, {
         ...license,
+        licensedPlatformId: target && target !== 'mcrm' ? target : PROTOCRM_PLATFORM_ID,
         platformId: PROTOCRM_PLATFORM_ID,
       });
+      changed = true;
+    } else if (license.licensedPlatformId === 'mcrm') {
+      records.set(id, { ...license, licensedPlatformId: PROTOCRM_PLATFORM_ID });
+      changed = true;
     }
   }
 
-  return records;
+  return changed;
 }
 
 /**

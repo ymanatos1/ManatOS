@@ -4,6 +4,7 @@
  * from @manatos/shared without depending on the internal folder structure.
  */
 export * from './types.js';
+export * from './create-defaults.js';
 export * from './relationships.js';
 export * from './manatos/contacts/bo-email-addresses.js';
 export * from './manatos/principals/bo-principal-email-addresses.js';

@@ -1,3 +1,5 @@
+import { UiTransportFailure } from '@manatos/shared-ui';
+import { AuthApiFailure, fetchUiHostTransport } from '@manatos/shared-ui/node';
 import express, { Router, type Request, type Response } from 'express';
 
 import type { Ejs1Config } from './config.js';
@@ -127,11 +129,13 @@ async function forwardAdministrationRequest(
       return;
     }
 
-    // Browser request headers, query strings and URLs are never forwarded.
+    // Forward only the selected platform; credentials and other headers stay server-owned.
+    const platformId = req.get('x-manatos-platform-id');
     const headers: Record<string, string> = {
       authorization: `Bearer ${session.accessToken}`,
       accept: 'application/json',
       'x-client-name': 'ManatOS EJS1',
+      ...(platformId ? { 'x-manatos-platform-id': platformId } : {}),
     };
     const requestOptions: RequestInit = {
       method: req.method,
@@ -144,16 +148,26 @@ async function forwardAdministrationRequest(
       requestOptions.body = JSON.stringify(req.body ?? {});
     }
 
-    const answer = await fetch(config.apiBaseUrl + upstream, requestOptions);
-    const responseBody = await answer.text();
+    const exchange = await fetchUiHostTransport(
+      'host-admin',
+      config.apiBaseUrl + upstream,
+      requestOptions,
+    );
+    const answer = exchange.response;
+    const responseBody = await exchange.read((value) => value.text());
 
     if (responseBody.length > 2 * 1024 * 1024) {
       throw new Error('Administration response exceeds limit.');
     }
 
     res.status(answer.status).type('application/json').send(responseBody);
-  } catch {
-    errorResponse(res, 503, 'ADMIN_API_UNAVAILABLE', 'Administration service unavailable.');
+  } catch (error) {
+    const code =
+      error instanceof UiTransportFailure ||
+      (error instanceof AuthApiFailure && error.code === 'API_UNAVAILABLE')
+        ? 'API_UNAVAILABLE'
+        : 'ADMIN_API_UNAVAILABLE';
+    errorResponse(res, 503, code, 'Administration service unavailable.');
   }
 }
 

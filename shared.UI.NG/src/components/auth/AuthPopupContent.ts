@@ -5,7 +5,7 @@ import type {
   UiPopupContentDefinition,
   UiPopupTabDefinition,
 } from '@manatos/shared-ui';
-import type { MetadataLanguage } from '@manatos/shared';
+import type { MetadataLanguage } from '@manatos/shared/modern';
 import { PopupContext } from '../surfaces/PopupContext';
 import { AuthCredentials } from './embedded/AuthCredentials';
 import {

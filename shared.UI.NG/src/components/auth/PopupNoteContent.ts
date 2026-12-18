@@ -1,5 +1,5 @@
 import { Component, computed } from '@angular/core';
-import { type UiPopupNoteDefinition } from '@manatos/shared-ui';
+import { resolvePopupTextParts, type UiPopupNoteDefinition } from '@manatos/shared-ui';
 import { ContentItemBase } from './PopupContentBase';
 
 /**
@@ -11,7 +11,11 @@ import { ContentItemBase } from './PopupContentBase';
   standalone: true,
   host: { style: 'display: contents' },
   templateUrl: './PopupNoteContent.html',
+  styles: ['.auth-popup-top-note > .bi { margin-inline-end: 0.4em; }'],
 })
 export class PopupNoteContent extends ContentItemBase {
   protected readonly item = computed(() => this.definition() as UiPopupNoteDefinition);
+  protected readonly parts = computed(() =>
+    resolvePopupTextParts(this.item().text, this.language()),
+  );
 }

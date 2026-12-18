@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import type { UiAuthenticationMethod } from '@manatos/shared/modern';
 import { credentialId, makeCredential, matchesCredential } from './credential.js';
 
 /** Server-only data: never serialize this type to a browser. */
@@ -7,6 +8,7 @@ export interface BrowserAuthSession {
   readonly csrfToken: string;
   readonly expiresAt: number;
   readonly userId: string | null;
+  readonly authMethod: UiAuthenticationMethod | null;
   readonly apiAccessToken: string | null;
 }
 
@@ -39,6 +41,7 @@ export class BrowserAuthSessions {
     apiAccessToken: string,
     apiExpiresAt: number,
     lifetimeMs = 30 * 60_000,
+    authMethod: UiAuthenticationMethod | null = null,
   ): IssuedBrowserSession {
     if (!userId || !apiAccessToken || apiExpiresAt <= this.now()) {
       throw new Error('A valid API session is required.');
@@ -48,6 +51,7 @@ export class BrowserAuthSessions {
       userId,
       apiAccessToken,
       Math.min(lifetimeMs, apiExpiresAt - this.now()),
+      authMethod,
     );
 
     if (previousCookie) this.revoke(previousCookie);
@@ -103,6 +107,7 @@ export class BrowserAuthSessions {
     userId: string | null,
     token: string | null,
     lifetimeMs: number,
+    authMethod: UiAuthenticationMethod | null = null,
   ): IssuedBrowserSession {
     if (!Number.isSafeInteger(lifetimeMs) || lifetimeMs <= 0) {
       throw new Error('Invalid session lifetime.');
@@ -120,6 +125,7 @@ export class BrowserAuthSessions {
         csrfToken: randomBytes(32).toString('base64url'),
         expiresAt,
         userId,
+        authMethod,
         apiAccessToken: token,
       },
     });

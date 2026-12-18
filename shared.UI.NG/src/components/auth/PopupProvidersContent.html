@@ -1,6 +1,7 @@
 <!-- PopupProvidersContent template: the external-provider child placeholder; the embedded provider component renders the methods. -->
 <manatos-external-providers
   [purpose]="item().purpose"
+  [enabledProvider]="item().enabledProvider ?? null"
   [language]="language()"
   [tabId]="tabId()"
   [popup]="popup()"

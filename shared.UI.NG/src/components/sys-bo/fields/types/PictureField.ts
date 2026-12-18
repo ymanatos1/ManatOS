@@ -11,7 +11,7 @@ import { EntryFieldRendererBase } from '../EntryFieldRendererBase';
 import { FieldControlShell } from '../FieldControlShell';
 import { EntryContext } from '../../entry/EntryContext';
 import { pictureEditorPolicy } from '@manatos/shared-ui';
-import { resolveMetadataText } from '@manatos/shared';
+import { resolveMetadataText } from '@manatos/shared/modern';
 
 /** Scalar picture thumbnail owns Choose and Delete; EntryContext owns the mutation. */
 @Component({
@@ -67,7 +67,11 @@ export class PictureField extends EntryFieldRendererBase implements OnDestroy {
     return this.entry.canRedo(this.field().field);
   }
   protected helpText(): string {
-    const policy = pictureEditorPolicy(this.field().entityKey, this.field().field);
+    const policy = pictureEditorPolicy(
+      this.field().entityKey,
+      this.field().field,
+      this.entry.runtimeCatalogue(),
+    );
     return resolveMetadataText('@CM.PictureHelp', this.field().language)
       .replace('{maxMb}', String(Math.round(policy.maxSourceBytes / 1_000_000)))
       .replace('{size}', String(policy.outputSize));

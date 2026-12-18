@@ -2,12 +2,16 @@
   class="primary-navigation-dropdown"
   [class.primary-navigation-top-level]="depth() === 0"
   [class.primary-navigation-nested]="depth() > 0"
+  (mouseenter)="hovered.set(true)"
+  (mouseleave)="hovered.set(false)"
+  (focusin)="focused.set(true)"
+  (focusout)="focusLeft($event)"
 >
   @if (item().children.length) {
   <button
     type="button"
     class="primary-navigation-item"
-    [title]="item().tooltip ?? item().label"
+    [title]="description().tooltip ?? description().label"
     [attr.aria-expanded]="depth() === 0 ? open() : null"
     (click)="depth() === 0 ? toggle($event) : $event.preventDefault()"
   >
@@ -15,7 +19,7 @@
     <i [class]="'bi ' + item().icon" aria-hidden="true"></i>
     }
 
-    <span>{{ item().label }}</span>
+    <span>{{ description().label }}</span>
 
     <i
       [class]="
@@ -39,6 +43,7 @@
     <manatos-primary-navigation-item
       [item]="child"
       [depth]="depth() + 1"
+      [visible]="menuVisible()"
       (itemSelected)="selectChild($event)"
     />
     }
@@ -47,14 +52,14 @@
   <button
     type="button"
     class="primary-navigation-item"
-    [title]="item().tooltip ?? item().label"
+    [title]="description().tooltip ?? description().label"
     (click)="select($event)"
   >
     @if (item().icon) {
     <i [class]="'bi ' + item().icon" aria-hidden="true"></i>
     }
 
-    <span>{{ item().label }}</span>
+    <span>{{ description().label }}</span>
   </button>
   }
 </div>

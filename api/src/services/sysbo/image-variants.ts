@@ -1,4 +1,5 @@
-import { allSysBOMetadata, apiPathFor, entryPhotoField } from '@manatos/shared';
+import { apiPathFor, entryPhotoField, type ManatOSObjectMetadata } from '@manatos/shared/modern';
+import { apiContextRuntime } from '../../context/api-context-runtime.js';
 
 export type ImageVariant = 'none' | 'thumbnail' | 'original';
 export type ImageVariantMap = Record<
@@ -28,7 +29,9 @@ export function imageVariantMap(
   const result: ImageVariantMap = Object.create(null);
   if (variant === 'none') return result;
   const append = (key: string, rows: readonly Readonly<Record<string, unknown>>[]): void => {
-    const metadata = allSysBOMetadata[key as keyof typeof allSysBOMetadata];
+    const metadata = apiContextRuntime.entityMetadata(
+      key,
+    ) as unknown as ManatOSObjectMetadata<unknown> | null;
     if (!metadata) return;
     const imageField = entryPhotoField(metadata);
     if (!imageField) return;

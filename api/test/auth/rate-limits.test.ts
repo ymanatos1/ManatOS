@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { awaitVerificationStep } from '../../../shared/test/support/verification-timeouts.mjs';
 import request from 'supertest';
 
 import { AuthenticationError } from '@manatos/shared';
@@ -136,12 +137,7 @@ describe('API public authentication rate limits', () => {
     );
 
     try {
-      await Promise.race([
-        ready,
-        new Promise<never>((_resolve, reject) =>
-          setTimeout(() => reject(new Error('Credential calls did not start')), 5000),
-        ),
-      ]);
+      await awaitVerificationStep(ready, 'Credential calls did not start');
       const sixth = await login('parallel@example.test');
       expect(sixth.status).toBe(429);
       expect(verify).toHaveBeenCalledTimes(5);

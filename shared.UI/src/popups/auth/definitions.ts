@@ -180,6 +180,66 @@ export const SIGN_IN_POPUP = {
   ],
 } as const satisfies UiPopupDefinition;
 
+/** Same Sign In popup, with only the ReSignIn welcome and enabled controls changed. */
+export function signInPopupDefinition(invocation: {
+  readonly params?: Readonly<Record<string, unknown>>;
+}): UiPopupDefinition {
+  if (invocation.params?.['authMode'] !== 'resignin') return SIGN_IN_POPUP;
+  const username = invocation.params['username'];
+  const method = invocation.params['method'];
+  if (
+    typeof username !== 'string' ||
+    !username.trim() ||
+    username.length > 320 ||
+    !(
+      method === null ||
+      (typeof method === 'string' &&
+        ['password', 'google', 'facebook', 'github', 'microsoft'].includes(method))
+    )
+  )
+    throw new Error('ReSignIn requires the verified original username and method.');
+  const signin = SIGN_IN_POPUP.tabs[0]!;
+  return {
+    ...SIGN_IN_POPUP,
+    fields: SIGN_IN_POPUP.fields.map((field) =>
+      field.id === 'identity'
+        ? { ...field, initialValue: username, readOnly: true }
+        : field.id === 'password'
+          ? { ...field, disabled: method !== 'password' }
+          : field,
+    ),
+    tabs: [
+      {
+        ...signin,
+        title: {
+          ...signin.title,
+          title: { EN: 'Sign in again', EL: 'Συνδεθείτε ξανά' },
+        },
+        content: signin.content.map((item) => {
+          if (item.kind === 'intro') return { ...item, reSignInWelcome: true };
+          if (item.kind !== 'section') return item;
+          return {
+            ...item,
+            children: item.children.map((child) =>
+              child.kind === 'external-providers'
+                ? { ...child, enabledProvider: method === 'password' ? '' : (method ?? '') }
+                : child.kind === 'auth-credentials'
+                  ? { ...child, recoveryDisabled: true }
+                  : child,
+            ),
+          };
+        }),
+        actions: signin.actions.map((action) =>
+          action.id === 'signin' && method !== 'password'
+            ? { ...action, enabledWhen: 'false' }
+            : action,
+        ),
+      },
+      SIGN_IN_POPUP.tabs[1]!,
+    ],
+  };
+}
+
 /**
  * Registration: ONE popup with TWO hidden tabs and ONE #level.
  *

@@ -1,5 +1,5 @@
 import type { SysBOUIMetadata } from '../../types.js';
-import { standardAddAction, tab } from '../../common.js';
+import { standardAddAction, systemFieldOverrides, systemTab, tab } from '../../common.js';
 
 export const sysBOTelephoneNumbersUIMetadata: SysBOUIMetadata = {
   key: 'sys-telephone-numbers',
@@ -51,7 +51,8 @@ export const sysBOTelephoneNumbersUIMetadata: SysBOUIMetadata = {
           { kind: 'field', field: 'number', span: 8 },
         ],
       }),
+      systemTab(),
     ],
-    fieldOverrides: {},
+    fieldOverrides: { ...systemFieldOverrides },
   },
 };

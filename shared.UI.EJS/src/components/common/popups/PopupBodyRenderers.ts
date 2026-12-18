@@ -1,3 +1,4 @@
+import type { PopupPresentationRuntime } from '../../surfaces/PopupPresentationContracts.js';
 /** UIS boundary: The registry selects body-specific native presenters and credentials policy; the PopupBase host only mounts and manages lifetimes. This ownership separation is intentional; preserve it in future migrations. */
 /**
  * EJS Popup body capability registry.
@@ -8,8 +9,6 @@
 import {
   type UiPopupPresentation,
   type UiPopupTabDefinition,
-  type UiChangeReport,
-  UiPopupRuntime,
   type UiPageTemplateContext,
 } from '@manatos/shared-ui';
 import { AuthPopupContent } from '../../auth/AuthPopupContent.js';
@@ -18,11 +17,11 @@ import {
   type PopupCredentialReader,
 } from '../../auth/AuthCredentialAccess.js';
 import { MessagePopupContent } from './MessagePopupContent.js';
-import { renderHierarchicalReport } from '../change-report/HierarchicalReport.js';
+import { ChangeReportContent } from '../change-report/ChangeReportContent.js';
 
 export interface PopupBodyRenderContext {
   readonly root: HTMLElement;
-  readonly runtime: UiPopupRuntime;
+  readonly runtime: PopupPresentationRuntime;
   readonly tab: UiPopupTabDefinition;
   readonly inputs: Map<string, HTMLInputElement>;
   readonly render: () => void;
@@ -31,10 +30,10 @@ export interface PopupBodyRenderContext {
 export interface PopupBodyRenderer {
   mount(context: PopupBodyRenderContext): void;
   readonly credentials?: PopupCredentialReader;
-  update?(root: HTMLElement, runtime: UiPopupRuntime): void;
+  update?(root: HTMLElement, runtime: PopupPresentationRuntime): void;
   refreshLanguage?(
     root: HTMLElement,
-    runtime: UiPopupRuntime,
+    runtime: PopupPresentationRuntime,
     language: 'EN' | 'EL',
     reconcile: (tabId: string) => void,
   ): void;
@@ -63,31 +62,16 @@ export function createPopupBodyRenderers(
   // never by the generic modal/CTX host.
   const auth = new AuthPopupContent(language, pageContext);
   const message = new MessagePopupContent(language);
+  const changeReport = new ChangeReportContent();
   return new PopupBodyRendererRegistry()
     .register('standard', {
       mount({ root, tab, runtime, inputs, render, reconcile }) {
-        const body = document.createElement('div');
-        body.className = 'sign-in-body';
-        root.append(body);
-        const sectionHost = document.createElement('div');
-        const methods = tab.id === 'signin' || tab.id === 'methods';
-        sectionHost.className = methods ? 'auth-methods-grid' : 'auth-detail-sections';
-        const itemsIn = (slot: 'intro' | 'sections' | 'tail') =>
-          tab.content.filter((item) => auth.renderers.slot(item.kind) === slot);
-        for (const item of itemsIn('intro'))
-          auth.appendContent(item, body, runtime, inputs, render, reconcile, tab);
-        const sections = itemsIn('sections');
-        for (const item of sections)
-          auth.appendContent(item, sectionHost, runtime, inputs, render, reconcile, tab);
-        if (sections.length) body.append(sectionHost);
-        for (const item of itemsIn('tail'))
-          auth.appendContent(item, body, runtime, inputs, render, reconcile, tab);
+        auth.mount(root, tab, runtime, inputs, render, reconcile);
       },
       credentials: authCredentialReader,
       update(root, runtime) {
         auth.updateProviders(root, runtime);
-        const notice = root.querySelector<HTMLElement>('[data-ejs-popup-notice]');
-        if (notice) notice.textContent = runtime.level.state.notice ?? '';
+        auth.updateNotice(root, runtime);
       },
       refreshLanguage(root, runtime, _language, reconcile) {
         auth.refreshLanguage(root, runtime, reconcile);
@@ -108,25 +92,10 @@ export function createPopupBodyRenderers(
     })
     .register('change-report', {
       mount({ root, runtime }) {
-        const report = runtime.level.data.content['report'];
-        if (report && typeof report === 'object' && !Array.isArray(report))
-          renderHierarchicalReport(root, report as UiChangeReport, language());
+        changeReport.mount(root, runtime, language());
       },
-      refreshLanguage(root, runtime, language) {
-        const report = runtime.level.data.content['report'];
-        if (!report || typeof report !== 'object' || Array.isArray(report)) return;
-        const content = root.querySelector<HTMLElement>(
-          `[data-popup-tab="${runtime.activeTab.id}"].ejs-semantic-popup-content`,
-        );
-        if (!content) return;
-        const expansion = new Map<string, boolean>();
-        for (const node of content.querySelectorAll<HTMLDetailsElement>(
-          'details[data-change-node-path]',
-        ))
-          if (node.dataset['changeNodePath'])
-            expansion.set(node.dataset['changeNodePath']!, node.open);
-        content.querySelector('.ejs-change-report-frame')?.remove();
-        renderHierarchicalReport(content, report as UiChangeReport, language, expansion);
+      refreshLanguage(root, runtime, nextLanguage) {
+        changeReport.refreshLanguage(root, runtime, nextLanguage);
       },
     });
 }

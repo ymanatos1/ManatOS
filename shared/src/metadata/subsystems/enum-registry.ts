@@ -1,4 +1,5 @@
-import { evaluateExpression } from '../../expressions/evaluator.js';
+import { evaluateExpression } from '../../expressions/evaluator-core.js';
+import { recordEvalEnvironment } from '../../expressions/record-eval-environment.js';
 import type { SysBOEnumItemMetadata, SysBOFieldMetadata } from '../bo/types.js';
 import { allManatOSSubsystemMetadata } from './registry.js';
 import type { ManatOSEnumMetadata, ManatOSSubsystemMetadata } from './types.js';
@@ -26,11 +27,17 @@ export function canonicalEnumItems(enumKey: string | undefined): readonly SysBOE
   return Object.entries(definition.values).map(([valueKey, value]) => {
     const resolved: Record<string, unknown> = { ...value };
     for (const [property, calculation] of Object.entries(definition.calculatedProperties ?? {})) {
-      resolved[property] = evaluateExpression(calculation.expression, resolved, resolved, {
-        source: 'other',
-        sourcePath: `$enums.${definition.name}.values.${valueKey}.${property}`,
-        purpose: 'calculate enum property',
-      });
+      resolved[property] = evaluateExpression(
+        calculation.expression,
+        resolved,
+        resolved,
+        {
+          source: 'other',
+          sourcePath: `$enums.${definition.name}.values.${valueKey}.${property}`,
+          purpose: 'calculate enum property',
+        },
+        { environment: recordEvalEnvironment },
+      );
     }
     return Object.freeze(resolved) as SysBOEnumItemMetadata;
   });

@@ -1,0 +1,599 @@
+/**
+ * Step 15D — native CTX2 List Page / selector Popup content.
+ *
+ * Reuse the existing UiListContentRuntime + EntityListRuntime for ALL query,
+ * selection, validation and retry policy. Only the UiSurfaceContentContext
+ * boundary changes: one real CTX2 surface, live physical List fields, named
+ * rows (including ordinal rebinding), and on-demand presentation snapshots.
+ * No second row/query model or parallel legacy context is retained.
+ * The production UIS still uses the legacy host until the coordinated cutover.
+ */
+import { type Ctx2Node, type CtxValue } from '@manatos/shared/context2';
+import { resolveSysBOUIListView } from '@manatos/shared/modern';
+import { Ctx2UiRoot } from '../../runtime/ctx2-ui-root.js';
+import { Ctx2UiSurfaceRuntime } from '../../runtime/surface/ctx2-surface-runtime.js';
+import { Ctx2UiEmbeddedRuntime } from '../../runtime/surface/ctx2-embedded-runtime.js';
+import { createUiSemanticLayoutNode } from '../../runtime/layout/node.js';
+import {
+  createUiEntityInvocation,
+  uiNativeInvocationCaller,
+  type UiEntityInvocationOpening,
+  createUiSurfaceResult,
+} from '../../runtime/surface/invocation.js';
+import type { UiSurfaceContentContext } from '../../runtime/surface/content-contract.js';
+import type { UiSurfaceResourcePort } from '../../runtime/surface/resource-port.js';
+import type { EntityListSelectionMode } from './data/entity-list-contracts.js';
+import { createListEmbeddedRegistry } from './embedded/registry.js';
+import { listPlacement, type UiListEffect } from './embedded/base.js';
+import { UiEmbeddedEffectDispatcher } from '../../runtime/effect-dispatcher.js';
+import { UI_COMPONENT_RUNTIME_CATALOGUE } from '../../runtime/component.js';
+import type {
+  UiEmbeddedInteractionEvent,
+  UiEmbeddedDispatchResult,
+} from '../../runtime/component.js';
+import {
+  UiListContentRuntime,
+  initializeList,
+  createUiListEffectDispatcher,
+  type UiListPageLevel,
+} from './ListContentRuntime.js';
+import { uiListSuperFilterGroups } from './ListSuperFilters.js';
+import { uiListResolvedColumns } from './ListMetadata.js';
+import { createUiFieldBehavior } from '../fields/registry.js';
+import type { UiFieldBehavior } from '../fields/field-types.js';
+
+const ID_KEY = 'id';
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const FORBIDDEN_KEY = new Set(['__proto__', 'constructor', 'prototype']);
+
+/** Read only at point of use. Never turn this into a mutable CTX authority. */
+function read(node: Ctx2Node): unknown {
+  if (node.getKind() === 'ui-invocation') return node.snapshotValue();
+  if (node.getKind() === 'ui-list-rows') return node.getChildren().map(read);
+  const children = node.getChildren();
+  if (children.length) {
+    const value: Record<string, unknown> = Object.create(null);
+    for (const child of children) value[String(child.getName())] = read(child);
+    return value;
+  }
+  const value = node.getValue();
+  return value === undefined ? undefined : structuredClone(value);
+}
+
+/** Validate the entire result BEFORE touching the physical row collection. */
+function checkedRows(
+  rows: readonly Record<string, unknown>[],
+  entityKey: string,
+  root: Ctx2UiRoot,
+): readonly Readonly<Record<string, CtxValue>>[] {
+  if (!Array.isArray(rows)) throw new Error('Invalid native List result');
+  const result: Readonly<Record<string, CtxValue>>[] = [];
+  const ids = new Set<string>();
+  const metadata = root.entityMetadata(entityKey);
+  if (!metadata) throw new Error('Unknown native List entity metadata');
+  for (const source of rows) {
+    if (
+      !source ||
+      typeof source !== 'object' ||
+      Array.isArray(source) ||
+      (Object.getPrototypeOf(source) !== Object.prototype && Object.getPrototypeOf(source) !== null)
+    ) {
+      throw new Error('Invalid native List row');
+    }
+    const properties = Object.getOwnPropertyDescriptors(source);
+    const record: Record<string, CtxValue> = Object.create(null);
+    for (const key of Reflect.ownKeys(properties)) {
+      if (typeof key !== 'string' || FORBIDDEN_KEY.has(key))
+        throw new Error('Unsafe native List field');
+      if (metadata.fieldDefinition[key]?.sensitive === true) {
+        throw new Error('Sensitive native List result field is not permitted');
+      }
+      const property = properties[key]!;
+      if (!property.enumerable) continue;
+      if (
+        !('value' in property) ||
+        typeof property.value === 'function' ||
+        typeof property.value === 'symbol'
+      ) {
+        throw new Error('Invalid native List field value');
+      }
+      // Clone, both to validate nested copyability and prevent mutable API
+      // payload references from becoming permanent CTX leaf authorities.
+      record[key] = structuredClone(property.value) as CtxValue;
+    }
+    const id = record[ID_KEY];
+    if (typeof id !== 'string' || !id.trim() || ids.has(id)) {
+      throw new Error('Missing or duplicate native List row ID');
+    }
+    ids.add(id);
+    result.push(record);
+  }
+  return result;
+}
+
+/** Write one existing structural namespace's scalar leafs; stable identities survive updates. */
+function assignLeaves(parent: Ctx2Node, values: Readonly<Record<string, unknown>>): void {
+  for (const [key, value] of Object.entries(values)) {
+    if (!/^[A-Za-z][A-Za-z0-9]*$/.test(key) || FORBIDDEN_KEY.has(key)) {
+      throw new Error('Invalid native List state field');
+    }
+    const node = parent.getChild(key);
+    if (node) node.setValue(value as CtxValue);
+    else parent.addChild(key, value as CtxValue);
+  }
+}
+
+/** Name/ordinal ordering is the core's existing Ctx2Ordering, not an app-side map. */
+function publishRows(
+  collection: Ctx2Node,
+  records: readonly Readonly<Record<string, CtxValue>>[],
+): void {
+  const wanted = new Set(records.map((row) => row.id as string));
+  for (const child of collection.getChildren()) {
+    if (!wanted.has(String(child.getName())) && !child.delete()) {
+      throw new Error('Native List row is being deleted');
+    }
+  }
+  // Populate only the ID projections. All other row fields remain physical
+  // leaf nodes, and both the collection and row own-values are kept empty.
+  const ids = records.map((row) => ({ id: row.id }));
+  collection.populate(ids, false, undefined, ID_KEY);
+  collection.setValue(undefined);
+  for (const record of records) {
+    const row = collection.getChild(record.id as string);
+    if (!row) throw new Error('Native List row retired during publication');
+    row.setValue(undefined);
+    const keys = new Set(Object.keys(record));
+    for (const field of row.getChildren()) {
+      if (!keys.has(String(field.getName())) && !field.delete()) {
+        throw new Error('Native List field is being deleted');
+      }
+    }
+    assignLeaves(row, record);
+  }
+}
+
+/** Implements exactly the pre-existing List content host; no policy copied. */
+class NativeListContentHost implements UiSurfaceContentContext<UiListPageLevel> {
+  readonly levelPath: string;
+  readonly #surface: Ctx2UiSurfaceRuntime;
+  readonly #root: Ctx2UiRoot;
+  readonly #generation: number;
+  readonly #entityKey: string;
+  readonly #embedded: Ctx2UiEmbeddedRuntime;
+  #publishing = false;
+  readonly #pendingListeners = new Set<() => void>();
+  constructor(
+    root: Ctx2UiRoot,
+    surface: Ctx2UiSurfaceRuntime,
+    embedded: Ctx2UiEmbeddedRuntime,
+    entityKey: string,
+  ) {
+    this.#root = root;
+    this.#surface = surface;
+    this.#embedded = embedded;
+    this.#generation = root.sessionGeneration;
+    this.#entityKey = entityKey;
+    this.levelPath = surface.levelPath;
+  }
+  get isActive(): boolean {
+    return this.#surface.isActive && this.#root.sessionGeneration === this.#generation;
+  }
+  get savingUserId(): string | null {
+    const id = this.#root.context.getNode('$user.fields.id.value')?.getValue();
+    return typeof id === 'string' && id ? id : null;
+  }
+  get level(): UiListPageLevel {
+    const nodes = this.#surface.nodes;
+    // List content usually needs only State or Control. A Page with many
+    // mounted Cell nodes must not allocate a full layout/row projection just
+    // because the query runtime checks a page number or panel flag.
+    return {
+      get control() {
+        return read(nodes.control) as UiListPageLevel['control'];
+      },
+      get state() {
+        return read(nodes.state) as UiListPageLevel['state'];
+      },
+      get layout() {
+        return read(nodes.layout) as UiListPageLevel['layout'];
+      },
+      get data() {
+        return read(nodes.data) as UiListPageLevel['data'];
+      },
+    };
+  }
+  subscribe(listener: (level: UiListPageLevel) => void, label: string): () => void {
+    if (!this.isActive) return () => {};
+    const emit = (): void => {
+      if (this.isActive) listener(this.level);
+    };
+    const stop = this.#surface.subscribe(() => {
+      if (!this.isActive) return;
+      if (this.#publishing) this.#pendingListeners.add(emit);
+      else emit();
+    }, label);
+    return () => {
+      this.#pendingListeners.delete(emit);
+      stop();
+    };
+  }
+  set(relativePath: string, value: unknown): void {
+    if (!this.isActive) return;
+    if (relativePath === 'state.list') {
+      if (!value || typeof value !== 'object' || Array.isArray(value))
+        throw new Error('Invalid List state');
+      this.#surface.publish((state) =>
+        assignLeaves(state.getChild('list')!, value as Record<string, unknown>),
+      );
+    } else if (relativePath === 'data.listModel') {
+      this.#surface.set(relativePath, value as CtxValue);
+    } else if (/^data\.filters\.[A-Za-z][A-Za-z0-9]*$/.test(relativePath)) {
+      const key = relativePath.slice('data.filters.'.length);
+      const node = this.#surface.nodes.data.getChild('filters')!;
+      const target = node.getChild(key);
+      if (target) target.setValue(value as CtxValue);
+      else node.addChild(key, value as CtxValue);
+    } else {
+      this.#surface.set(relativePath, value as CtxValue);
+    }
+  }
+  publish(state: UiListPageLevel['state'], data: UiListPageLevel['data']): void {
+    if (!this.isActive) return;
+    let rows: readonly Readonly<Record<string, CtxValue>>[];
+    try {
+      rows = checkedRows(data.list, this.#entityKey, this.#root);
+    } catch (error) {
+      // Invalid server rows are a rejected native publication, not a partially
+      // healthy List. In particular, a same-query refresh can retain invalid
+      // entries in the existing query engine until explicitly reloaded.
+      try {
+        this.#surface.dispose();
+      } catch {
+        /* keep the actual input error */
+      }
+      throw error;
+    }
+    this.#publishing = true;
+    try {
+      this.#embedded.withCoordinatedPresentation(() =>
+        this.#surface.publish((stateNode, dataNode) => {
+          assignLeaves(stateNode.getChild('list')!, state.list);
+          publishRows(dataNode.getChild('list')!, rows);
+          dataNode.getChild('references')!.setValue(data.references as CtxValue);
+          dataNode.getChild('imageVariants')!.setValue(data.imageVariants as CtxValue);
+          dataNode.getChild('listModel')!.setValue(data.listModel as CtxValue);
+        }),
+      );
+    } catch (error) {
+      // A CTX2 consolidated mutation is NOT rollback-capable. A failed
+      // structural publication may have committed some deletes: retire owner.
+      try {
+        this.#surface.dispose();
+      } catch {
+        /* retain original failure */
+      }
+      throw error;
+    } finally {
+      this.#publishing = false;
+      const pending = [...this.#pendingListeners];
+      this.#pendingListeners.clear();
+      if (this.isActive)
+        for (const notify of pending) {
+          // CTX2 isolates listener failures. A presentation subscriber must not
+          // turn an already-committed authorized List result into a query error.
+          try {
+            notify();
+          } catch {
+            /* independent renderer failure */
+          }
+        }
+    }
+  }
+}
+
+let nextNativeList = 0;
+export interface Ctx2UiListOptions {
+  readonly host?: 'page' | 'popup';
+  readonly parent?: Ctx2UiSurfaceRuntime | null;
+  readonly invocation?: UiEntityInvocationOpening;
+  readonly canCreate?: () => boolean;
+  readonly onCreateRequested?: () => void;
+}
+
+export class Ctx2UiListRuntime {
+  readonly surface: Ctx2UiSurfaceRuntime;
+  readonly content: UiListContentRuntime;
+  readonly embedded: Ctx2UiEmbeddedRuntime;
+  readonly #host: NativeListContentHost;
+  readonly #root: Ctx2UiRoot;
+  readonly #effectDispatcher: UiEmbeddedEffectDispatcher<UiListEffect>;
+  readonly #eventPaths = new Map<string, string>();
+  readonly #fieldBehaviors = new Map<string, UiFieldBehavior>();
+  readonly #fieldEntityKey: string;
+  #disposed = false;
+
+  constructor(
+    root: Ctx2UiRoot,
+    entityKey: string,
+    resourcePort?: UiSurfaceResourcePort,
+    options: Ctx2UiListOptions = {},
+  ) {
+    const metadata = /^[a-z][a-z0-9-]*$/.test(entityKey) ? root.entityUIMetadata(entityKey) : null;
+    if (!metadata) {
+      throw new Error('Invalid native List entity key');
+    }
+    if (!root.entityMetadata(entityKey)) throw new Error('Unknown native List entity');
+    this.#root = root;
+    this.#fieldEntityKey = entityKey;
+    const opening = options.invocation ?? {};
+    const view = resolveSysBOUIListView(metadata, opening.presentation?.view).key;
+    const selection: EntityListSelectionMode = opening.behavior?.selection ?? 'none';
+    const purpose = opening.purpose ?? (selection === 'none' ? 'browse' : 'select');
+    if (purpose !== (selection === 'none' ? 'browse' : 'select'))
+      throw new Error('Invalid List invocation purpose');
+    const host = options.host ?? 'page';
+    const invocation = createUiEntityInvocation({
+      ...opening,
+      entityName: root.entityMetadata(entityKey)!.name,
+      purpose,
+      caller: uiNativeInvocationCaller(options.parent),
+      presentation: { showControls: true, ...opening.presentation, layout: 'list', view },
+      behavior: { ...opening.behavior, selection },
+    });
+    const instanceId = `native-list-${++nextNativeList}`;
+    let embedded: Ctx2UiEmbeddedRuntime | null = null;
+    let content: UiListContentRuntime | null = null;
+    const requiredStops: Array<() => void> = [];
+    const surface = new Ctx2UiSurfaceRuntime(
+      root,
+      { host, kind: 'list', instanceId },
+      (nodes) => {
+        const controlInvocation = nodes.control.addChild(
+          'invocation',
+          undefined,
+          null,
+          'ui-invocation',
+        );
+        controlInvocation.reconcile(invocation);
+        const result = nodes.control.addChild('result', undefined, null, 'ui-result');
+        result.populate(createUiSurfaceResult());
+        const entity = root.entityMetadata(entityKey);
+        nodes.control.addChild('entityName', entity?.pluralLabel ?? entityKey);
+        const initial = initializeList(
+          uiListSuperFilterGroups(entityKey, root, undefined, invocation.rules.query.filter),
+          view,
+        );
+        const list = nodes.state.addChild('list', undefined, null, 'ui-list-state');
+        assignLeaves(list, { ...initial.state.list, selectionMode: selection });
+        const errors = nodes.state.addChild('embeddedErrors', {});
+        const rows = nodes.data.addChild('list', undefined, null, 'ui-list-rows');
+        rows.populate([], false, undefined, ID_KEY);
+        rows.setValue(undefined);
+        nodes.data.addChild('filters', undefined, null, 'ui-list-filters').addChild('search', '');
+        nodes.data.addChild('references', {});
+        nodes.data.addChild('imageVariants', {});
+        nodes.data.addChild('listModel', initial.data.listModel);
+        embedded = new Ctx2UiEmbeddedRuntime(root.context, nodes, createListEmbeddedRegistry(), {
+          createNode: (kind, id, selector, field) =>
+            createUiSemanticLayoutNode(kind, id, `list:${id}`, selector, {}, field),
+          errorsNode: errors,
+          services: new Map([[UI_COMPONENT_RUNTIME_CATALOGUE.id, () => root]]),
+        });
+        embedded.mountRoot(
+          listPlacement('List', 'list', '[data-list-layout="List"]', entityKey, {
+            showActions: host === 'popup',
+            allowClear: invocation.behavior.allowClear && selection !== 'none',
+          }),
+        );
+      },
+      options.parent ?? null,
+      () => {
+        for (const stop of requiredStops.splice(0)) stop();
+        content?.dispose();
+        embedded?.dispose();
+      },
+    );
+    this.surface = surface;
+    try {
+      // These structural locations are the actual List contract. An external
+      // deletion invalidates this content even though the four host namespaces
+      // still exist. Exact native path watches survive child replacement and
+      // are torn down with this surface, never left as global List watchers.
+      for (const path of [
+        '.control.invocation',
+        '.state.list',
+        '.data.list',
+        '.data.filters',
+        '.data.listModel',
+      ]) {
+        const canonical = surface.levelPath + path;
+        requiredStops.push(
+          root.context.subscribe(
+            canonical,
+            'deleted',
+            (event) => {
+              if (event.path === canonical) surface.dispose();
+            },
+            { includeDescendants: false, label: 'native-ui:list-required' },
+          ),
+        );
+      }
+      if (!embedded) throw new Error('Native List embedded runtime missing');
+      this.embedded = embedded;
+      this.embedded.attach(surface);
+      this.#host = new NativeListContentHost(root, surface, this.embedded, entityKey);
+      this.content = new UiListContentRuntime(this.#host, resourcePort, root);
+      content = this.content;
+      if (resourcePort) surface.onRecordCommitted(() => this.content.invalidateRecords());
+      // Reuse the one legacy/native List effect policy table; no drift.
+      this.#effectDispatcher = createUiListEffectDispatcher(
+        this.content,
+        host,
+        selection,
+        options.canCreate,
+        options.onCreateRequested,
+      );
+      if (!surface.isActive) throw new Error('Native List surface retired during mount');
+    } catch (error) {
+      surface.dispose();
+      throw error;
+    }
+  }
+
+  get runtimeCatalogue(): import('../../runtime/ctx2-ui-root.js').UiRuntimeCatalogue {
+    return this.#root;
+  }
+  get isActive(): boolean {
+    return !this.#disposed && this.#host.isActive;
+  }
+  get levelPath(): string {
+    return this.surface.levelPath;
+  }
+  get level(): UiListPageLevel {
+    if (!this.isActive) throw new Error('Native List is retired');
+    return this.#host.level;
+  }
+  subscribe(listener: (level: UiListPageLevel) => void): () => void {
+    if (!this.isActive) return () => {};
+    return this.content.subscribe(listener);
+  }
+  /** Same registered Field service used by the legacy EJS/NG List renderer. */
+  fieldBehaviorForColumn(index: number): UiFieldBehavior | undefined {
+    if (!this.isActive) return undefined;
+    const column = uiListResolvedColumns(
+      this.#fieldEntityKey,
+      this.level.state.list.view,
+      'EN',
+      this.#root,
+    )[index];
+    if (!column) return undefined;
+    let behavior = this.#fieldBehaviors.get(column.field);
+    if (!behavior) {
+      behavior = createUiFieldBehavior(this.#fieldEntityKey, column.field, this.#root);
+      this.#fieldBehaviors.set(column.field, behavior);
+    }
+    return behavior;
+  }
+  refresh(): void {
+    if (this.isActive) this.content.refresh();
+  }
+  setPage(page: number): void {
+    if (this.isActive) this.content.setPage(page);
+  }
+  setPageSize(size: number): void {
+    if (this.isActive) this.content.setPageSize(size);
+  }
+  setSort(field: string): void {
+    if (this.isActive) this.content.setSort(field);
+  }
+  setView(view: string): void {
+    if (this.isActive) this.content.setView(view);
+  }
+  setSearch(value: string): void {
+    if (this.isActive) this.content.setSearch(value);
+  }
+  setFilter(name: string, value: string): void {
+    if (this.isActive) this.content.setFilter(name, value);
+  }
+  setFiltersVisible(visible: boolean): void {
+    if (this.isActive) this.content.setFiltersVisible(visible);
+  }
+  setFiltersDocked(value: boolean): void {
+    if (this.isActive) this.content.setFiltersDocked(value);
+  }
+  setViewsOpen(value: boolean): void {
+    if (this.isActive) this.content.setViewsOpen(value);
+  }
+  selectRow(id: string): boolean {
+    if (!this.isActive || !UUID.test(id)) return false;
+    const level = this.level;
+    if (
+      level.state.list.loading ||
+      level.state.list.selectionMode === 'none' ||
+      !level.data.list.some((row) => row.id === id)
+    )
+      return false;
+    return this.content.select(id);
+  }
+  deselect(id: string): void {
+    if (this.isActive) this.content.deselect(id);
+  }
+  clearSelection(): void {
+    if (this.isActive) this.content.clearSelection();
+  }
+  /** Route through the already-mounted semantic component, never a new UI rule switch. */
+  dispatchEvent(targetPath: string, event: UiEmbeddedInteractionEvent): UiEmbeddedDispatchResult {
+    if (!this.isActive)
+      return { handled: false, consumed: false, preventDefault: false, effects: [] };
+    const result = this.embedded.dispatchEvent(targetPath, event);
+    this.#effectDispatcher.dispatch(result.effects as readonly UiListEffect[]);
+    return result;
+  }
+  /** Framework compatibility: resolve the actual typed component, not a free-form DOM selector. */
+  dispatchInteraction(
+    kind: string,
+    event: UiEmbeddedInteractionEvent,
+    field?: string,
+  ): UiEmbeddedDispatchResult {
+    const empty: UiEmbeddedDispatchResult = {
+      handled: false,
+      consumed: false,
+      preventDefault: false,
+      effects: [],
+    };
+    if (!this.isActive) return empty;
+    const key = `${kind}\u0000${field ?? ''}`;
+    let path = this.#eventPaths.get(key);
+    const matches = (node: Ctx2Node): boolean => {
+      const metadata = node.getValue();
+      return (
+        metadata !== null &&
+        typeof metadata === 'object' &&
+        !Array.isArray(metadata) &&
+        (metadata as Record<string, unknown>).kind === kind &&
+        (!field || (metadata as Record<string, unknown>).field === field)
+      );
+    };
+    if (!path || !this.#rootNodeAt(path) || !matches(this.#rootNodeAt(path)!)) {
+      path = undefined;
+      const pending = [this.surface.nodes.layout];
+      while (pending.length) {
+        const next = pending.shift()!;
+        if (matches(next)) {
+          path = next.getPath();
+          break;
+        }
+        pending.push(...next.getChildren());
+      }
+      if (!path) return empty;
+      this.#eventPaths.set(key, path);
+    }
+    return this.dispatchEvent(path, event);
+  }
+  #rootNodeAt(path: string): Ctx2Node | null {
+    try {
+      return this.surface.nodes.level.getNode(path);
+    } catch {
+      return null;
+    }
+  }
+  dispatchAction(kind: string, action: string, field?: string): void {
+    this.dispatchInteraction(kind, { type: 'action', action, ...(field ? { field } : {}) }, field);
+  }
+  dispatchControl(kind: string, value: string, field?: string): void {
+    this.dispatchInteraction(
+      kind,
+      { type: 'control-input', control: 'text', value, ...(field ? { field } : {}) },
+      field,
+    );
+  }
+  requestCreate(): void {
+    if (this.isActive) this.#effectDispatcher.dispatch([{ type: 'request-create' }]);
+  }
+  dispose(): void {
+    if (this.#disposed) return;
+    this.#disposed = true;
+    this.surface.dispose();
+  }
+}

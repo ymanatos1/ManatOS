@@ -1,14 +1,17 @@
+import { PANOPTES_EN_TEXT } from './platforms/panoptes/en.js';
+
+const principal = { EN: 'Principal', EL: 'Οντότητα' } as const;
+const principalGenitive = { EN: principal.EN, EL: 'Οντότητας' } as const;
+const principals = { EN: 'Principals', EL: 'Οντότητες' } as const;
+const principalsGenitive = { EN: principals.EN, EL: 'Οντοτήτων' } as const;
+const licenses = { EN: 'Licenses', EL: 'Άδειες χρήσης' } as const;
 /** ManatOS metadata text catalogue. Source-owned, shared by API and UI builds. */
 export const EN_TEXT = {
-  'platforms.panoptes.surveillance.guards.label.Guard': { EN: 'Guard', EL: 'Φύλακας' },
-  'platforms.panoptes.surveillance.guards.pluralLabel.Guards': { EN: 'Guards', EL: 'Φύλακες' },
-  'platforms.panoptes.surveillance.projects.label.Project': { EN: 'Project', EL: 'Έργο' },
-  'platforms.panoptes.surveillance.projects.pluralLabel.Projects': { EN: 'Projects', EL: 'Έργα' },
-  'platforms.panoptes.surveillance.posts.label.Post': { EN: 'Post', EL: 'Θέση' },
-  'platforms.panoptes.surveillance.posts.pluralLabel.Posts': { EN: 'Posts', EL: 'Θέσεις' },
+  ...PANOPTES_EN_TEXT,
   'common.label.Id': { EN: 'Id', EL: 'Αναγνωριστικό' },
   'common.label.Name': { EN: 'Name', EL: 'Όνομα' },
-  'common.label.Enabled': { EN: 'Enabled', EL: 'Ενεργοποιημένο' },
+  'common.label.Enabled': { EN: 'Enabled', EL: 'Ενεργό' },
+  'common.label.Platform': { EN: 'Platform', EL: 'Πλατφόρμα' },
   'common.label.Created': { EN: 'Created', EL: 'Δημιουργήθηκε' },
   'common.label.CreatedBy': { EN: 'Created by', EL: 'Δημιουργήθηκε από' },
   'common.label.Updated': { EN: 'Updated', EL: 'Ενημερώθηκε' },
@@ -83,7 +86,7 @@ export const EN_TEXT = {
     EL: 'Προσκλήσεις χρηστών',
   },
   'manatos.auth.userInvitations.label.Email': { EN: 'Email', EL: 'Email' },
-  'manatos.auth.userInvitations.label.Principal': { EN: 'Principal', EL: 'Οντότητα' },
+  'manatos.auth.userInvitations.label.Principal': principal,
   'manatos.auth.userInvitations.label.RequestedRole': {
     EN: 'Requested role',
     EL: 'Αιτούμενος ρόλος',
@@ -103,7 +106,7 @@ export const EN_TEXT = {
     EL: 'Τοπικός κωδικός πρόσβασης',
   },
   'manatos.auth.users.label.UserName': { EN: 'User name', EL: 'Όνομα χρήστη' },
-  'manatos.auth.users.label.Principal': { EN: 'Principal', EL: 'Οντότητα' },
+  'manatos.auth.users.label.Principal': principal,
   'manatos.auth.users.label.Email': { EN: 'Email', EL: 'Email' },
   'manatos.auth.users.label.TelephoneNumber': { EN: 'Telephone number', EL: 'Τηλεφωνικός αριθμός' },
   'manatos.auth.users.label.Photo': { EN: 'Photo', EL: 'Φωτογραφία' },
@@ -226,8 +229,12 @@ export const EN_TEXT = {
     EL: 'Τηλεφωνικός αριθμός',
   },
   'manatos.contacts.telephoneNumbers.label.FullNumber': { EN: 'Full number', EL: 'Πλήρης αριθμός' },
-  'manatos.licensing.licenses.label.License': { EN: 'License', EL: 'Άδεια' },
-  'manatos.licensing.licenses.pluralLabel.Licenses': { EN: 'Licenses', EL: 'Άδειες' },
+  'manatos.licensing.licenses.label.License': { EN: 'License', EL: 'Άδεια χρήσης' },
+  'manatos.licensing.licenses.pluralLabel.Licenses': licenses,
+  'manatos.licensing.licenses.pluralLabel.LicensesGenitive': {
+    EN: licenses.EN,
+    EL: 'Αδειών χρήσης',
+  },
   'manatos.licensing.licenses.label.Customer': { EN: 'Customer', EL: 'Πελάτης' },
   'manatos.licensing.licenses.label.Platform': { EN: 'Platform', EL: 'Πλατφόρμα' },
   'manatos.licensing.licenses.label.Application': { EN: 'Application', EL: 'Εφαρμογή' },
@@ -243,84 +250,73 @@ export const EN_TEXT = {
   'manatos.licensing.licenses.label.Quantity': { EN: 'Quantity', EL: 'Ποσότητα' },
   'manatos.licensing.licenses.label.Description': { EN: 'Description', EL: 'Περιγραφή' },
   'manatos.principals.principalAddresses.label.PrincipalAddress': {
-    EN: 'Principal address',
-    EL: 'Διεύθυνση οντότητας',
+    EN: `${principal.EN} address`,
+    EL: `Διεύθυνση ${principalGenitive.EL.toLowerCase()}`,
   },
   'manatos.principals.principalAddresses.pluralLabel.PrincipalAddresses': {
-    EN: 'Principal addresses',
-    EL: 'Διευθύνσεις οντοτήτων',
+    EN: `${principal.EN} addresses`,
+    EL: `Διευθύνσεις ${principalsGenitive.EL.toLowerCase()}`,
   },
   'manatos.principals.principalAddresses.label.RelationshipKey': {
     EN: 'Relationship key',
     EL: 'Κλειδί σχέσης',
   },
-  'manatos.principals.principalAddresses.label.Principal': {
-    EN: 'Principal',
-    EL: 'Οντότητα',
-  },
+  'manatos.principals.principalAddresses.label.Principal': principal,
   'manatos.principals.principalAddresses.label.Address': { EN: 'Address', EL: 'Διεύθυνση' },
   'manatos.principals.principalEmailAddresses.label.PrincipalEmailAddress': {
-    EN: 'Principal email address',
-    EL: 'Διεύθυνση Email οντότητας',
+    EN: `${principal.EN} email address`,
+    EL: `Διεύθυνση Email ${principalGenitive.EL.toLowerCase()}`,
   },
   'manatos.principals.principalEmailAddresses.pluralLabel.PrincipalEmailAddresses': {
-    EN: 'Principal email addresses',
-    EL: 'Διευθύνσεις Email οντοτήτων',
+    EN: `${principal.EN} email addresses`,
+    EL: `Διευθύνσεις Email ${principalsGenitive.EL.toLowerCase()}`,
   },
   'manatos.principals.principalEmailAddresses.label.RelationshipKey': {
     EN: 'Relationship key',
     EL: 'Κλειδί σχέσης',
   },
-  'manatos.principals.principalEmailAddresses.label.Principal': {
-    EN: 'Principal',
-    EL: 'Οντότητα',
-  },
+  'manatos.principals.principalEmailAddresses.label.Principal': principal,
   'manatos.principals.principalEmailAddresses.label.EmailAddress': {
     EN: 'Email address',
     EL: 'Διεύθυνση Email',
   },
   'manatos.principals.principalTelephoneNumbers.label.PrincipalTelephoneNumber': {
-    EN: 'Principal telephone number',
-    EL: 'Τηλέφωνο οντότητας',
+    EN: `${principal.EN} telephone number`,
+    EL: `Τηλέφωνο ${principalGenitive.EL.toLowerCase()}`,
   },
   'manatos.principals.principalTelephoneNumbers.pluralLabel.PrincipalTelephoneNumbers': {
-    EN: 'Principal telephone numbers',
-    EL: 'Τηλέφωνα οντοτήτων',
+    EN: `${principal.EN} telephone numbers`,
+    EL: `Τηλέφωνα ${principalsGenitive.EL.toLowerCase()}`,
   },
   'manatos.principals.principalTelephoneNumbers.label.RelationshipKey': {
     EN: 'Relationship key',
     EL: 'Κλειδί σχέσης',
   },
-  'manatos.principals.principalTelephoneNumbers.label.Principal': {
-    EN: 'Principal',
-    EL: 'Οντότητα',
-  },
+  'manatos.principals.principalTelephoneNumbers.label.Principal': principal,
   'manatos.principals.principalTelephoneNumbers.label.TelephoneNumber': {
     EN: 'Telephone number',
     EL: 'Τηλεφωνικός αριθμός',
   },
-  'manatos.principals.principals.label.Principal': { EN: 'Principal', EL: 'Οντότητα' },
-  'manatos.principals.principals.label.PrincipalGenitive': { EN: 'Principal', EL: 'Οντότητας' },
-  'manatos.principals.principals.pluralLabel.Principals': {
-    EN: 'Principals',
-    EL: 'Οντότητες',
-  },
+  'manatos.principals.principals.label.Principal': principal,
+  'manatos.principals.principals.label.PrincipalGenitive': principalGenitive,
+  'manatos.principals.principals.pluralLabel.Principals': principals,
+  'manatos.principals.principals.pluralLabel.PrincipalsGenitive': principalsGenitive,
   'manatos.principals.principals.label.FullName': { EN: 'Full name', EL: 'Ονοματεπώνυμο' },
   'manatos.principals.principals.label.FirstName': { EN: 'First name', EL: 'Όνομα' },
   'manatos.principals.principals.label.LastName': { EN: 'Last name', EL: 'Επώνυμο' },
   'manatos.principals.principals.label.Photo': { EN: 'Photo', EL: 'Φωτογραφία' },
   'manatos.principals.principals.label.PrincipalType': {
-    EN: 'Principal type',
-    EL: 'Τύπος οντότητας',
+    EN: `${principal.EN} type`,
+    EL: `Τύπος ${principalGenitive.EL.toLowerCase()}`,
   },
   'manatos.principals.principals.label.User': { EN: 'User', EL: 'Χρήστης' },
   'manatos.principals.principals.label.ParentPrincipal': {
-    EN: 'Parent principal',
-    EL: 'Γονική οντότητα',
+    EN: `Parent ${principal.EN.toLowerCase()}`,
+    EL: `Γονική ${principal.EL.toLowerCase()}`,
   },
   'manatos.principals.principals.label.RootPrincipal': {
-    EN: 'Root principal',
-    EL: 'Ριζική οντότητα',
+    EN: `Root ${principal.EN.toLowerCase()}`,
+    EL: `Ριζική ${principal.EL.toLowerCase()}`,
   },
   'manatos.principals.principals.label.Description': { EN: 'Description', EL: 'Περιγραφή' },
   'platforms.protocrm.applications.applications.label.Application': {
@@ -352,7 +348,7 @@ export const EN_TEXT = {
   'common.title.QuickView': { EN: 'Quick view', EL: 'Γρήγορη προβολή' },
   'common.label.DeleteEntry': { EN: 'Delete entry', EL: 'Διαγραφή εγγραφής' },
   'common.label.Save': { EN: 'Save', EL: 'Αποθήκευση' },
-  'common.label.Licenses': { EN: 'Licenses', EL: 'Άδειες' },
+  'common.label.Licenses': licenses,
   'common.label.Application': { EN: 'Application', EL: 'Εφαρμογή' },
   'common.label.Customer': { EN: 'Customer', EL: 'Πελάτης' },
   'manatos.auth.extAuthProviders.label.Standard': { EN: 'Standard', EL: 'Τυπική' },

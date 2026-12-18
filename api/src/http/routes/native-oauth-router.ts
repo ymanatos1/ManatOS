@@ -5,7 +5,7 @@ import {
   EXTERNAL_PROVIDER_KEYS,
   InMemoryRateLimiter,
   type ExternalProviderKey,
-} from '@manatos/shared';
+} from '@manatos/shared/modern';
 import { NativeOAuthService } from '../../auth/native-oauth-service.js';
 
 function providerKey(value: unknown): ExternalProviderKey | null {

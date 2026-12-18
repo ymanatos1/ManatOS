@@ -1,4 +1,4 @@
-import type { MetadataLanguage } from '@manatos/shared';
+import type { MetadataLanguage } from '@manatos/shared/modern';
 import { uiEmbeddedScopeId } from '../../../runtime/component.js';
 import { popupComponentLayout, popupSelector } from '../../embedded/PopupComponents.js';
 import { multilingual } from '../../../multilingual/ui-language.js';

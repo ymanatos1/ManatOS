@@ -10,7 +10,7 @@ import { EntryContext } from '../../entry/EntryContext';
 
 /**
  * The three year/month/day controls are declared here as semantic parts, not as three
- * independent Entry fields. This control assembles one ISO duration and sends
+ * independent Entry fields. This control assembles one typed Duration input event and sends
  * typed intent to its registered UIS owner. The parts never become separate
  * #data values; generic event transport stays shared.
  */

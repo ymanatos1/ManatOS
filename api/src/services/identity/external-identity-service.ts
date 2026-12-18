@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { ConflictError, NotFoundError, type SysBOExternalIdentity } from '@manatos/shared';
+import { ConflictError, NotFoundError, type SysBOExternalIdentity } from '@manatos/shared/modern';
 import { operationContext } from '@manatos/shared/node';
 
 import type { InMemoryDataStore } from '../../storage/in-memory-data-store.js';

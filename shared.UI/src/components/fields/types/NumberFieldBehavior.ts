@@ -1,4 +1,4 @@
-import type { MetadataLanguage } from '@manatos/shared';
+import type { MetadataLanguage } from '@manatos/shared/modern';
 import { UiSimpleFieldBehavior, escapeFieldHtml } from '../field-types.js';
 
 /** Behavior display skeleton for EJS0's canonical number field component.
@@ -19,6 +19,9 @@ export class NumberFieldBehavior extends UiSimpleFieldBehavior {
     if (event.value === '') return null;
     const value = Number(event.value);
     return Number.isFinite(value) ? value : undefined;
+  }
+  override toolValue(action: string): unknown | undefined {
+    return action === 'zero' ? 0 : undefined;
   }
   protected override formatValueHtml(value: unknown, language: MetadataLanguage): string {
     if (value === null || value === undefined || value === '') return '—';

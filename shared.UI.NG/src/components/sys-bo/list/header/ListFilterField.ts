@@ -1,3 +1,4 @@
+import { resolveMetadataText } from '@manatos/shared/modern';
 import { Component, inject, input } from '@angular/core';
 import { ListContext } from '../ListContext';
 
@@ -12,6 +13,11 @@ import { ListContext } from '../ListContext';
   templateUrl: './ListFilterField.html',
 })
 export class ListFilterField {
+  /** Resolve native presentation text without changing UIS state. */
+  protected uiText(key: string, language: 'EN' | 'EL'): string {
+    return resolveMetadataText(`@UIS.${key}`, language);
+  }
+
   readonly filter = input.required<ReturnType<ListContext['filterFields']>[number]>();
   protected readonly context = inject(ListContext);
 

@@ -5,6 +5,7 @@
     data-entry-control
     class="manatos-form-input"
     [type]="nativeInputType"
+    [attr.placeholder]="field().placeholder ?? null"
     [value]="displayText()"
     [readOnly]="field().readOnly"
     [attr.aria-label]="field().label"

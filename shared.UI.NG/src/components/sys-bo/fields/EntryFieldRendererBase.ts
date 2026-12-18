@@ -1,4 +1,6 @@
-import { Directive, input, type OnChanges } from '@angular/core';
+import { resolveMetadataText } from '@manatos/shared/modern';
+import { Directive, inject, input, type OnChanges } from '@angular/core';
+import { EntryContext } from '../entry/EntryContext';
 import {
   createUiFieldBehavior,
   type UiFieldBehavior,
@@ -17,15 +19,25 @@ import {
 export abstract class EntryFieldRendererBase implements OnChanges {
   readonly field = input.required<UiEntryFieldPresentation>();
   protected behavior: UiFieldBehavior | null = null;
+  protected readonly catalogueOwner = inject(EntryContext);
   private behaviorKey = '';
 
   ngOnChanges(): void {
     const model = this.field();
     const key = `${model.entityKey}.${model.field}`;
     if (this.behaviorKey !== key) {
-      this.behavior = createUiFieldBehavior(model.entityKey, model.field);
+      this.behavior = createUiFieldBehavior(
+        model.entityKey,
+        model.field,
+        this.catalogueOwner.runtimeCatalogue(),
+      );
       this.behaviorKey = key;
     }
+  }
+
+  /** Derived Field copy only: never writes translated text into canonical Entry state. */
+  protected uiText(key: string): string {
+    return resolveMetadataText(`@UIS.${key}`, this.field().language);
   }
 
   protected displayText(): string {

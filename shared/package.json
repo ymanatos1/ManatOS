@@ -9,6 +9,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./modern": {
+      "types": "./dist/modern.d.ts",
+      "import": "./dist/modern.js"
+    },
     "./node": {
       "types": "./dist/node.d.ts",
       "import": "./dist/node.js"
@@ -24,6 +28,10 @@
     "./expressions": {
       "types": "./dist/expressions/index.d.ts",
       "import": "./dist/expressions/index.js"
+    },
+    "./context2": {
+      "types": "./dist/context2/index.d.ts",
+      "import": "./dist/context2/index.js"
     },
     "./presentation/entry-representation": {
       "types": "./dist/presentation/entry-representation.d.ts",
@@ -43,12 +51,28 @@
     }
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "dev": "tsc -p tsconfig.json --watch --preserveWatchOutput",
-    "test": "vitest run"
+    "build": "node scripts/compile.mjs",
+    "dev": "node scripts/compile.mjs --watch",
+    "test": "vitest run && npm run test:date && node --test test/record-saving.contract.mjs test/dev-compilation.contract.mjs && npm run test:evaluator:synthetic && npm run test:ctx2 && npm run test:evaluator:ctx2-stageb && npm run test:evaluator:ctx2-stagec && npm run test:evaluator:ctx2-synthetic && npm run test:evaluator:ctx2-phase05 && npm run test:evaluator:ctx2-phase06 && npm run test:ctx2:step11 && npm run test:ctx2:quality && npm run test:context:path && npm run test:ctx2:step12a && npm run test:ctx2:step12b && npm run test:ctx2:phase1-boundary",
+    "test:date": "npm run build && node --test test/metadata-date-canonical.contract.mjs test/metadata-date-storage.contract.mjs",
+    "test:ctx2": "npm run build && node --test test/ctx2-core.contract.mjs test/ctx2-host.contract.mjs test/ctx2-subscriptions.contract.mjs test/ctx2-atomic-events.contract.mjs test/ctx2-async.contract.mjs test/ctx2-adversarial.contract.mjs test/ctx2-diagnostics.contract.mjs test/ctx2-sessions.contract.mjs test/ctx2-subscription-options.contract.mjs test/ctx2-named-collections.contract.mjs test/ctx2-positional-observation.contract.mjs test/ctx2-lifecycle-safety.contract.mjs test/ctx2-delivery-safety.contract.mjs test/ctx2-order-teardown.contract.mjs test/ctx2-ordering-encapsulation.contract.mjs test/ctx2-entry-native-expressions.contract.mjs test/ctx2-api-scoped-selector.contract.mjs test/ctx2-statistics.contract.mjs test/ctx2-flow-lifecycle.contract.mjs test/ctx2-ui-construction.contract.mjs test/ctx2-ui-root-semantics.contract.mjs test/ctx2-ast-analysis.contract.mjs test/ctx2-dependency-analysis.contract.mjs test/ctx2-dependency-observation.contract.mjs test/ctx2-dependency-legacy-differential.contract.mjs test/ctx2-step10-causality.contract.mjs test/ctx2-step10-observations.contract.mjs test/ctx2-step10-explicit-causality.contract.mjs test/ctx2-step10-unified-subscriber.contract.mjs test/ctx2-sequential-members.contract.mjs test/ctx2-step10-async-calculation.contract.mjs test/ctx2-self-reference-concatenate.contract.mjs test/ctx2-synthetic-cascade-coverage.contract.mjs test/panoptes-company-metadata.contract.mjs test/panoptes-entities-metadata.contract.mjs",
+    "test:evaluator:ctx2-stageb": "npm run build && node --test test/evaluator-ctx2-stageb.contract.mjs test/evaluator-ctx2-stageb-lifetime.contract.mjs test/evaluator-ctx2-stageb-selections.contract.mjs",
+    "test:evaluator:synthetic": "npm run build && node --test test/evaluator-synthetic-values.contract.mjs test/evaluator-synthetic-enum.contract.mjs test/evaluator-synthetic-functions.contract.mjs test/evaluator-calendar.contract.mjs",
+    "test:evaluator:ctx2-stagec": "npm run build && node --test test/evaluator-ctx2-native.contract.mjs test/evaluator-ctx2-stagec-enum.contract.mjs",
+    "test:evaluator:ctx2-synthetic": "npm run build && node --test test/evaluator-ctx2-synthetic.contract.mjs",
+    "test:evaluator:ctx2-phase05": "npm run build && node --test test/evaluator-ctx2-phase05.contract.mjs",
+    "test:evaluator:ctx2-phase06": "npm run build && node --test test/evaluator-ctx2-phase06.contract.mjs",
+    "test:ctx2:step11": "npm run build && node --test test/ctx2-step11-native-evaluator.contract.mjs",
+    "test:ctx2:quality": "npm run build && node --test test/ctx2-quality-defensive.contract.mjs",
+    "bench:ctx2:legacy": "npm run build && node bench/legacy-ctx2.mjs",
+    "test:context:path": "npm run build && node --test test/context-path-extraction.contract.mjs",
+    "test:ctx2:step12a": "npm run build && node --test test/ctx2-step12a-fields.contract.mjs",
+    "test:ctx2:step12b": "npm run build && node --test test/ctx2-step12b-entry-pilot.contract.mjs",
+    "test:ctx2:phase1-boundary": "npm run build && node --test test/ctx2-phase1-ownerless-evaluation.contract.mjs test/ctx2-phase1b-evaluator-isolation.contract.mjs"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
+    "typescript": "^5.9.2",
     "vitest": "^3.2.4"
   }
 }

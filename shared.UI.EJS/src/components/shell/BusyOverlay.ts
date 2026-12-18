@@ -1,5 +1,5 @@
 import { UiBusyRuntime, type UiBusySnapshot } from '@manatos/shared-ui';
-import { resolveMetadataText } from '@manatos/shared';
+import { resolveMetadataText } from '@manatos/shared/modern';
 import { safeIconClass } from '../../rendering/html.js';
 
 /** Presents the shared foreground-operation lease; it never owns an API request. */

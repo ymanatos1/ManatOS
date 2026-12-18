@@ -1,15 +1,15 @@
 import { Component, provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import {
-  ContextTreeRuntime,
-  type ExpressionCapabilityDelegate,
-  type ManatOSRuntimeRootContext,
-} from '@manatos/shared';
+import type { ExpressionCapabilityDelegate } from '@manatos/shared/modern';
+import { Ctx2 } from '@manatos/shared/context2';
 import { describe, expect, it, vi } from 'vitest';
 
+// Historical owner comparison: explicit oracle, not the CTX2 public barrel.
+import { ApplicationState } from '@manatos/shared-ui/legacy-oracle';
 import {
-  ApplicationState,
   apiTrafficHistory,
+  Ctx2ApplicationState,
+  createCtx2DebuggerContext,
   createMemoryUiStateRuntime,
   getUiPlatforms,
   resolveUiPlatformIdentity,
@@ -25,6 +25,7 @@ import {
   PlatformSelector,
   Preferences,
   PrimaryNavigation,
+  PrimaryNavigationItem,
   Page,
   Shell,
   Workspace,
@@ -88,14 +89,15 @@ import {
         </manatos-detachable-window>
       </manatos-workspace>
 
-      <manatos-debugger [context]="state.context" [visible]="true" />
+      <manatos-debugger [context]="debuggerContext" [state]="state" [visible]="true" />
 
       <manatos-footer [state]="state" />
     </manatos-shell>
   `,
 })
 class TestHost {
-  protected readonly state = new ApplicationState('Angular', '1', createMemoryUiStateRuntime());
+  protected readonly state = new Ctx2ApplicationState('Angular', '1', createMemoryUiStateRuntime());
+  protected readonly debuggerContext = createCtx2DebuggerContext(this.state.context);
 
   protected readonly pagePresentation = resolveUiPageRoute('/', this.state.company)!.presentation;
 
@@ -150,14 +152,122 @@ class CtxViewerTestHost {
   };
   private readonly entities = {};
   private readonly enums = {};
-  readonly context = new ContextTreeRuntime<ManatOSRuntimeRootContext>({
-    company: { nested: { leaf: 'value' } },
-    system: {},
-    runtime: { subsystems: {}, entities: this.entities, enums: this.enums, user: null },
-  } as unknown as ManatOSRuntimeRootContext);
+  readonly nativeContext = new Ctx2();
+  readonly context = createCtx2DebuggerContext(this.nativeContext);
+
+  constructor() {
+    this.nativeContext.getRoot().populate({
+      company: { nested: { leaf: 'value' } },
+      system: {},
+      runtime: { subsystems: {}, entities: this.entities, enums: this.enums, user: null },
+    });
+  }
 }
 
 describe('@manatos/shared-ui-ng components', () => {
+  it('retains closed primary-navigation descriptions while removing revoked children immediately', async () => {
+    await TestBed.configureTestingModule({
+      imports: [PrimaryNavigationItem],
+      providers: [provideZonelessChangeDetection()],
+    }).compileComponents();
+    const fixture = TestBed.createComponent(PrimaryNavigationItem);
+    const leaf = {
+      id: 'users',
+      label: 'Users',
+      children: [],
+      order: 0,
+      separatorBefore: false,
+      dockBottom: false,
+    };
+    const group = { ...leaf, id: 'group', label: 'Group', children: [leaf] };
+    fixture.componentRef.setInput('depth', 0);
+    fixture.componentRef.setInput('item', group);
+    fixture.componentRef.setInput('open', false);
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    const child = root.querySelector<HTMLButtonElement>(
+      '.primary-navigation-menu .primary-navigation-item',
+    )!;
+    expect(child.title).toBe('Users');
+    fixture.componentRef.setInput('item', { ...group, children: [{ ...leaf, label: 'Χρήστες' }] });
+    fixture.detectChanges();
+    expect(child.title).toBe('Users');
+    fixture.componentRef.setInput('open', true);
+    fixture.detectChanges();
+    expect(root.querySelector('.primary-navigation-menu .primary-navigation-item')).toBe(child);
+    expect(child.title).toBe('Χρήστες');
+    fixture.componentRef.setInput('open', false);
+    fixture.componentRef.setInput('item', { ...group, children: [] });
+    fixture.detectChanges();
+    expect(root.querySelector('.primary-navigation-menu .primary-navigation-item')).toBeNull();
+    fixture.destroy();
+  });
+
+  it('updates hidden workspace branch descriptions only when the native group opens', async () => {
+    await TestBed.configureTestingModule({
+      imports: [WorkspaceNavigation],
+      providers: [provideZonelessChangeDetection()],
+    }).compileComponents();
+    const fixture = TestBed.createComponent(WorkspaceNavigation);
+    const leaf = {
+      id: 'users',
+      label: 'Users',
+      children: [],
+      order: 0,
+      separatorBefore: false,
+      dockBottom: false,
+    };
+    const inner = { ...leaf, id: 'inner', label: 'Inner', children: [leaf] };
+    const outer = { ...leaf, id: 'outer', label: 'Outer', children: [inner] };
+    fixture.componentRef.setInput('items', [outer]);
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    const group = root.querySelectorAll<HTMLDetailsElement>('details')[1]!;
+    const child = group.querySelector<HTMLButtonElement>('.workspace-navigation-item')!;
+    expect(group.open).toBe(false);
+    fixture.componentRef.setInput('language', 'EL');
+    fixture.componentRef.setInput('items', [
+      { ...outer, children: [{ ...inner, children: [{ ...leaf, label: 'Χρήστες' }] }] },
+    ]);
+    fixture.detectChanges();
+    expect(child.title).toBe('Users');
+    group.open = true;
+    group.dispatchEvent(new Event('toggle'));
+    fixture.detectChanges();
+    expect(group.querySelector('.workspace-navigation-item')).toBe(child);
+    expect(child.title).toBe('Χρήστες');
+    fixture.destroy();
+  });
+
+  it('locks the authenticated platform selector and exposes only authorized choices', async () => {
+    await TestBed.configureTestingModule({
+      imports: [PlatformSelector],
+      providers: [provideZonelessChangeDetection()],
+    }).compileComponents();
+    const fixture = TestBed.createComponent(PlatformSelector);
+    const platforms = getUiPlatforms();
+    const element = fixture.nativeElement as HTMLElement;
+    fixture.componentRef.setInput('open', true);
+    fixture.componentRef.setInput('allowNone', false);
+    for (const available of [[], platforms.slice(0, 1)]) {
+      fixture.componentRef.setInput('platforms', available);
+      fixture.componentRef.setInput('current', available[0] ?? null);
+      fixture.detectChanges();
+      expect(element.querySelector<HTMLButtonElement>('.platform-toggle')?.disabled).toBe(true);
+      expect(element.querySelector('.platform-menu')).toBeNull();
+    }
+    fixture.componentRef.setInput('platforms', platforms);
+    fixture.componentRef.setInput('current', platforms[0]);
+    fixture.detectChanges();
+    expect(element.querySelector<HTMLButtonElement>('.platform-toggle')?.disabled).toBe(false);
+    expect(element.querySelectorAll('.platform-option')).toHaveLength(platforms.length);
+    expect(element.querySelector('.platform-menu')?.textContent).not.toContain('None');
+    fixture.componentRef.setInput('disabled', true);
+    fixture.detectChanges();
+    expect(element.querySelector('.platform-menu')).toBeNull();
+    fixture.destroy();
+  });
+
   it('switches directly between top-level primary-navigation menus', async () => {
     await TestBed.configureTestingModule({
       imports: [PrimaryNavigationTestHost],
@@ -305,7 +415,9 @@ describe('@manatos/shared-ui-ng components', () => {
     (element.querySelector('[data-ctx-path="ctx.company"]') as HTMLElement).click();
     fixture.detectChanges();
 
-    fixture.componentInstance.context.set('ctx.runtime.subsystems', { changed: {} });
+    fixture.componentInstance.nativeContext.getNode('ctx.runtime.subsystems')!.setValue({
+      changed: {},
+    });
     fixture.detectChanges();
 
     expect(
@@ -486,10 +598,9 @@ describe('@manatos/shared-ui-ng components', () => {
     }).compileComponents();
 
     const fixture = TestBed.createComponent(CtxViewerTestHost);
-    const context = fixture.componentInstance.context;
-    const unsubscribeApplication = context.subscribe(() => undefined, {
+    const context = fixture.componentInstance.nativeContext;
+    const unsubscribeApplication = context.subscribe('ctx.company', 'change', () => undefined, {
       label: 'ApplicationFieldDependency',
-      path: 'ctx.company',
     });
     fixture.detectChanges();
 

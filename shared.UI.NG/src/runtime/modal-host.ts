@@ -1,3 +1,4 @@
+import { uiNativeElementInteractive } from '@manatos/shared-ui';
 /**
  * Document-scoped modal ownership. Each lease owns its boundary and its own
  * previous focus. Only the top lease may contain keyboard focus, except when
@@ -27,12 +28,7 @@ const focusable =
   'button:not([disabled]), input:not([disabled]), select:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
 
 function focusAndVerify(doc: Document, element: HTMLElement | null): boolean {
-  if (
-    !element?.isConnected ||
-    element.closest('[hidden], [inert]') ||
-    element.getClientRects().length === 0
-  )
-    return false;
+  if (!uiNativeElementInteractive(element)) return false;
   element.focus();
   return doc.activeElement === element;
 }
@@ -42,7 +38,7 @@ function restoreWithin(
   boundary: HTMLElement | null,
   preferred: HTMLElement | null,
 ): boolean {
-  if (!boundary?.isConnected || boundary.closest('[hidden], [inert]')) return false;
+  if (!uiNativeElementInteractive(boundary)) return false;
   if (preferred && boundary.contains(preferred) && focusAndVerify(doc, preferred)) return true;
   const candidates = boundary.querySelectorAll<HTMLElement>(focusable);
   for (const candidate of candidates) {
@@ -71,7 +67,7 @@ export class UiModalHost {
           const top = owner.entries[owner.entries.length - 1];
           if (!top || owner.focusing || top.allowExternalFocus()) return;
           const limit = top.boundary();
-          if (!limit?.isConnected || limit.contains(event.target as Node)) return;
+          if (!uiNativeElementInteractive(limit) || limit.contains(event.target as Node)) return;
           if (
             event.target instanceof Element &&
             event.target.closest('[data-manatos-transient-overlay]')
@@ -102,7 +98,10 @@ export class UiModalHost {
     const owner = state;
     let released = false;
     return {
-      isTopmost: () => !released && owner.entries[owner.entries.length - 1]?.id === id,
+      isTopmost: () =>
+        !released &&
+        owner.entries[owner.entries.length - 1]?.id === id &&
+        uiNativeElementInteractive(boundary()),
       release: () => {
         if (released) return;
         released = true;

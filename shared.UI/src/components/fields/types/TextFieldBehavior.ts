@@ -1,8 +1,8 @@
-import type { MetadataLanguage } from '@manatos/shared';
-import { UiSimpleFieldBehavior, escapeFieldHtml } from '../field-types.js';
+import { resolveMetadataText, type MetadataLanguage } from '@manatos/shared/modern';
+import { UiSimpleFieldBehavior, escapeFieldHtml, uiFieldIcon } from '../field-types.js';
 
-/** Text presentation is reusable; the common Behavior wrapper owns row-entry links.
- * UIS FieldBehavior: Owns plain-text value formatting/decoding with the shared Field contract; native TextField owns input/textarea markup. Never relocate semantic child composition to this policy object. */
+/** Canonical string presentation includes optional metadata-declared labels/icons.
+ * This is shared by ordinary Fields, Lists, summaries and embedded related rows. */
 export class TextFieldBehavior extends UiSimpleFieldBehavior {
   readonly type = 'string' as const;
   override readonly editable = true;
@@ -12,8 +12,28 @@ export class TextFieldBehavior extends UiSimpleFieldBehavior {
     tools: ['copy', 'revert', 'inspect-ctx', 'trim', 'clear'],
     icon: 'fonts',
   } as const;
-  protected override formatValueHtml(value: unknown, _language: MetadataLanguage): string {
-    void _language;
-    return value === null || value === undefined || value === '' ? '—' : escapeFieldHtml(value);
+
+  override toolValue(action: string, currentValue: unknown): unknown | undefined {
+    return action === 'trim' && typeof currentValue === 'string' ? currentValue.trim() : undefined;
+  }
+
+  private option(value: unknown) {
+    return this.metadata?.field.optionItems?.find((item) => item.value === value);
+  }
+
+  override formatText(value: unknown, language: MetadataLanguage): string {
+    const option = this.option(value);
+    if (option) return resolveMetadataText(option.label ?? String(value), language);
+    // The API sends symbolic calculated statuses, never localized English strings.
+    if (typeof value === 'string' && /^@CM\.[A-Za-z][A-Za-z0-9]*$/.test(value))
+      return resolveMetadataText(value, language);
+    return super.formatText(value, language);
+  }
+
+  protected override formatValueHtml(value: unknown, language: MetadataLanguage): string {
+    if (value === null || value === undefined || value === '') return '—';
+    const option = this.option(value);
+    const icon = uiFieldIcon(option?.icon);
+    return `${icon ? `${icon} ` : ''}${escapeFieldHtml(this.formatText(value, language))}`;
   }
 }

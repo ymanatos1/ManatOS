@@ -1,6 +1,10 @@
 import type { ErrorRequestHandler } from 'express';
 
-import { AppError } from '@manatos/shared';
+import {
+  AppError,
+  ConflictError,
+  RecordSavingDeletionConfirmationRequired,
+} from '@manatos/shared/modern';
 import { operationContext } from '@manatos/shared/node';
 
 import { config } from '../../config.js';
@@ -38,6 +42,11 @@ const httpStatusByErrorCode: Record<string, number> = {
   NOT_FOUND: 404,
 
   DUPLICATE_BO_VALUE: 409,
+  DELETE_RESTRICTED_BY_RELATIONSHIP: 409,
+  RECORD_SAVE_REVISION_CONFLICT: 409,
+  RECORD_SAVE_SUBMISSION_CONFLICT: 409,
+  INVERSE_REFERENCE_INELIGIBLE: 409,
+  RECORD_SAVE_DELETE_CONFIRMATION_REQUIRED: 409,
   EXT_AUTH_PROVIDER_EXISTS: 409,
 
   SELF_PARENT_NOT_ALLOWED: 409,
@@ -124,7 +133,8 @@ export const errorHandler: ErrorRequestHandler = (error, req, res, next) => {
     config.API_ERROR_DETAIL_LEVEL,
   ) as typeof config.API_ERROR_DETAIL_LEVEL;
 
-  const httpStatus = httpStatusByErrorCode[appError.code] ?? 500;
+  const httpStatus =
+    httpStatusByErrorCode[appError.code] ?? (appError instanceof ConflictError ? 409 : 500);
 
   const logFields = {
     method: req.method,
@@ -165,6 +175,9 @@ export const errorHandler: ErrorRequestHandler = (error, req, res, next) => {
       message: appError.userMessage,
 
       retryable: appError.retryable,
+      ...(appError instanceof RecordSavingDeletionConfirmationRequired
+        ? { deletionConfirmation: appError.confirmation }
+        : {}),
 
       ...(detailLevel === 'full'
         ? {

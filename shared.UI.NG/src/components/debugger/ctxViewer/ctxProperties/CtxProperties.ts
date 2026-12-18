@@ -7,7 +7,7 @@ import {
   output,
   signal,
 } from '@angular/core';
-import type { ContextTreeRuntime, ManatOSRuntimeRootContext } from '@manatos/shared';
+import type { CtxTreeSource } from '@manatos/shared-ui';
 import { formatCtxPath, projectCtxNodeProperties, multilingual } from '@manatos/shared-ui';
 
 import { CtxPropertiesMain } from './CtxPropertiesMain';
@@ -47,7 +47,7 @@ export class CtxProperties implements OnChanges {
   );
 
   readonly language = input<'EN' | 'EL'>('EN');
-  readonly context = input.required<ContextTreeRuntime<ManatOSRuntimeRootContext>>();
+  readonly context = input.required<CtxTreeSource>();
   readonly path = input.required<string>();
   readonly revision = input.required<number>();
   readonly heightPreference = input<number | null>(null);

@@ -15,8 +15,14 @@
   </div>
 
   <div class="auth-entry-copy">
+    {{#if $reSignIn}}
+    <h3>Welcome back</h3>
+    <p>Your session expired. Sign in again to continue your work.</p>
+    <p>Use the same authentication method to securely resume your workspace.</p>
+    {{/if}} {{#if $normalSignIn}}
     <h3>Welcome back</h3>
     <p>Continue with a connected external provider or use your user name/email and password.</p>
     <p>Either option brings you securely back to the same account.</p>
+    {{/if}}
   </div>
 </div>

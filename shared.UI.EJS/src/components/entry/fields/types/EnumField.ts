@@ -1,6 +1,9 @@
 import { EntryFieldComponent } from '../EntryFieldComponent.js';
 import { EjsTransientMenus } from '../../../../runtime/transient-menu.js';
-import { renderNativeComponent } from '../../../native-template.js';
+import {
+  reconcileChoiceItems,
+  updateNativeSelectChoices,
+} from '../../../common/ChoicePresentation.js';
 import type { UiEntryFieldPresentation } from '@manatos/shared-ui';
 
 /** The native select remains the sole event source; rich option buttons provide
@@ -11,6 +14,7 @@ export class EnumField extends EntryFieldComponent {
   readonly templateName = 'EnumField';
   private readOnly = true;
   private menuElement: HTMLElement | null = null;
+  private presentation: UiEntryFieldPresentation | null = null;
   private readonly onPortalClick = (event: MouseEvent): void => {
     if (!this.root.contains(event.target as Node)) this.onClick(event);
   };
@@ -34,6 +38,7 @@ export class EnumField extends EntryFieldComponent {
     if (!menu || !trigger) return;
     const coordinator = EjsTransientMenus.forDocument(this.root.ownerDocument);
     if (open && !this.readOnly) {
+      this.paintChoices();
       menu.hidden = false;
       coordinator.open(menu, trigger, this.root, () => {
         menu.hidden = true;
@@ -78,52 +83,80 @@ export class EnumField extends EntryFieldComponent {
     if (!select || !trigger || !current || !menu) return;
     const options = field.options ?? [];
     const selected = String(field.value ?? '');
-    const signature = JSON.stringify(options);
-    if (select.dataset['optionSignature'] !== signature) {
-      select.innerHTML = [
-        renderNativeComponent('EntryEnumOption', { Value: '', Label: '—' }),
-        ...options.map((item) =>
-          renderNativeComponent('EntryEnumOption', { Value: item.value, Label: item.label }),
-        ),
-      ].join('');
-      select.dataset['optionSignature'] = signature;
-      menu.replaceChildren();
-      for (const item of options) {
-        const button = menu.ownerDocument.createElement('button');
-        button.type = 'button';
-        button.setAttribute('role', 'option');
-        button.className = 'manatos-enum-choice';
-        button.dataset['entryEnumChoice'] = item.value;
-        if (item.icon && /^[a-z][a-z0-9-]*$/.test(item.icon)) {
-          const icon = menu.ownerDocument.createElement('i');
-          icon.className = `bi bi-${item.icon}`;
-          icon.setAttribute('aria-hidden', 'true');
-          button.append(icon);
-        }
-        const text = menu.ownerDocument.createElement('span');
-        text.textContent = item.label;
-        button.append(text);
-        menu.append(button);
-      }
-    }
+    const placeholder = field.placeholder ?? '—';
+    this.presentation = field;
+    updateNativeSelectChoices(select, [{ value: '', label: placeholder }, ...options]);
     select.value = selected;
     select.disabled = this.readOnly;
     trigger.disabled = this.readOnly;
     trigger.setAttribute('aria-label', field.label);
-    current.replaceChildren();
-    const choice = options.find((item) => item.value === selected);
-    if (choice?.icon && /^[a-z][a-z0-9-]*$/.test(choice.icon)) {
-      const icon = current.ownerDocument.createElement('i');
-      icon.className = `bi bi-${choice.icon}`;
-      icon.setAttribute('aria-hidden', 'true');
-      current.append(icon);
+    this.paintOption(
+      current,
+      options.find((item) => item.value === selected),
+      placeholder,
+    );
+    if (!menu.hidden) this.paintChoices();
+    else {
+      // Retire revoked choices immediately, but defer the closed menu's labels and order.
+      const allowed = new Set(options.map((item) => item.value));
+      for (const button of menu.querySelectorAll<HTMLElement>('[data-entry-enum-choice]'))
+        if (!allowed.has(button.dataset['entryEnumChoice'] ?? '')) button.remove();
     }
-    const text = current.ownerDocument.createElement('span');
-    text.textContent = choice?.label ?? '—';
-    current.append(text);
-    for (const button of menu.querySelectorAll<HTMLButtonElement>('[data-entry-enum-choice]'))
-      button.setAttribute('aria-selected', String(button.dataset['entryEnumChoice'] === selected));
     if (this.readOnly) this.toggleMenu(false);
+  }
+  private paintChoices(): void {
+    const menu = this.menuElement;
+    const field = this.presentation;
+    if (!menu || !field) return;
+    reconcileChoiceItems(
+      menu,
+      field.options ?? [],
+      (item) => item.value,
+      (item, previous) => {
+        const button =
+          (previous as HTMLButtonElement | undefined) ?? menu.ownerDocument.createElement('button');
+        button.type = 'button';
+        button.className = 'manatos-enum-choice';
+        button.setAttribute('role', 'option');
+        button.dataset['entryEnumChoice'] = item.value;
+        button.setAttribute('aria-selected', String(item.value === String(field.value ?? '')));
+        this.paintOption(button, item, '');
+        return button;
+      },
+    );
+  }
+  private paintOption(
+    parent: HTMLElement,
+    option: NonNullable<UiEntryFieldPresentation['options']>[number] | undefined,
+    placeholder: string,
+  ): void {
+    let image = parent.querySelector<HTMLImageElement>('img');
+    if (option?.imageUrl) {
+      if (!image) {
+        image = parent.ownerDocument.createElement('img');
+        image.alt = '';
+        image.className = 'manatos-field-option-image';
+        image.setAttribute('aria-hidden', 'true');
+        parent.prepend(image);
+      }
+      if (image.getAttribute('src') !== option.imageUrl) image.src = option.imageUrl;
+    } else image?.remove();
+    let icon = parent.querySelector('i');
+    if (option?.icon && /^[a-z][a-z0-9-]*$/.test(option.icon)) {
+      if (!icon) {
+        icon = parent.ownerDocument.createElement('i');
+        icon.setAttribute('aria-hidden', 'true');
+        if (image?.parentElement === parent) image.after(icon);
+        else parent.prepend(icon);
+      }
+      icon.className = `bi bi-${option.icon}`;
+    } else icon?.remove();
+    let text = parent.querySelector('span');
+    if (!text) {
+      text = parent.ownerDocument.createElement('span');
+      parent.append(text);
+    }
+    text.textContent = option?.label ?? placeholder;
   }
   override dispose(): void {
     this.root.removeEventListener('click', this.onClick);

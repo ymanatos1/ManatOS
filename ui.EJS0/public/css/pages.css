@@ -968,10 +968,6 @@ body.manatos-busy {
   min-width: 0;
 }
 
-.metadata-date-duration-range {
-  width: 100%;
-}
-
 /*
  * The row icon identifies the related entity instance; field-specific icons
  * (for example Microsoft/Google provider identity) remain independent. Keep

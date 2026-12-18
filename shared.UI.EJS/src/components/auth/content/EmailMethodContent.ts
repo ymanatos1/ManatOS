@@ -1,8 +1,8 @@
+import type { PopupPresentationRuntime } from '../../surfaces/PopupPresentationContracts.js';
 import { createNativeElement } from '../../native-template.js';
 import {
   multilingual,
   type UiPopupEmailMethodDefinition,
-  type UiPopupRuntime,
   type UiPopupText,
 } from '@manatos/shared-ui';
 
@@ -18,7 +18,11 @@ export class EmailMethodContent {
     return multilingual(this.language(), []).resolve(value);
   }
 
-  append(item: UiPopupEmailMethodDefinition, parent: HTMLElement, popup: UiPopupRuntime): void {
+  append(
+    item: UiPopupEmailMethodDefinition,
+    parent: HTMLElement,
+    popup: PopupPresentationRuntime,
+  ): void {
     const button = createNativeElement('AuthEmailMethod', {
       Id: item.id,
       Label: this.text(item.label),
@@ -30,7 +34,7 @@ export class EmailMethodContent {
     parent.append(button);
   }
 
-  refresh(element: HTMLElement, runtime: UiPopupRuntime): void {
+  refresh(element: HTMLElement, runtime: PopupPresentationRuntime): void {
     for (const method of element.querySelectorAll<HTMLButtonElement>('[data-ejs-method]')) {
       const owner = method.closest<HTMLElement>('[data-ejs-tab-panel]');
       const tab = runtime.views.find((entry) => entry.id === owner?.dataset['ejsTabPanel']);

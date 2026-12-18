@@ -9,8 +9,9 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import { type ContextTreeRuntime, type ManatOSRuntimeRootContext } from '@manatos/shared';
+import type { Ctx2UiRoot } from '@manatos/shared-ui';
 import {
+  storageDeleteConfirmation,
   UiBrowserAdministrationClient,
   UiDirtyCloseCoordinator,
   type UiStorageAdapter,
@@ -20,7 +21,11 @@ import {
   type UiSurfaceHandle,
 } from '@manatos/shared-ui';
 
-import { localizeStorage } from './storage/StorageLocale';
+import {
+  localizeLegacyStorageMetadata,
+  localizeKnownStorageStatus,
+  resolveMetadataText,
+} from '@manatos/shared/modern';
 import { StorageWizardPopup } from './StorageWizardPopup';
 import { NgUiSurfaceManager } from '../../runtime/surfaces/uiSurfaceManager';
 
@@ -36,7 +41,7 @@ import { NgUiSurfaceManager } from '../../runtime/surfaces/uiSurfaceManager';
   styleUrl: './StoragePageHost.css',
 })
 export class StoragePageHost implements OnInit, OnDestroy {
-  readonly contextTree = input.required<ContextTreeRuntime<ManatOSRuntimeRootContext>>();
+  readonly nativeRoot = input<Ctx2UiRoot | null>(null);
   readonly language = input<'EN' | 'EL'>('EN');
   readonly readOnly = input(false);
   readonly languages = input<readonly UiLanguageDefinition[]>([]);
@@ -52,6 +57,18 @@ export class StoragePageHost implements OnInit, OnDestroy {
   readonly initialFontScalePercent = input(100);
 
   private readonly surfaces = inject(NgUiSurfaceManager);
+  // Bind once per wizard opening. Reevaluating deepest-available after the
+  // child itself opens would incorrectly treat its occupied parent as missing.
+  private readonly wizardOwner = signal<ReturnType<
+    NgUiSurfaceManager['nativePopupBinding']
+  > | null>(null);
+  protected nativePopupBinding() {
+    return this.wizardOwner();
+  }
+  protected closeWizard(): void {
+    this.editing.set(null);
+    this.wizardOwner.set(null);
+  }
   private readonly dirtyClose = new UiDirtyCloseCoordinator();
   private readonly wizard = viewChild(StorageWizardPopup);
   private removalPopup: UiSurfaceHandle | null = null;
@@ -67,7 +84,7 @@ export class StoragePageHost implements OnInit, OnDestroy {
       () => wizard.hasUnsavedChanges(),
       () => wizard.close(true),
       this.surfaces,
-      { ownerLabel: this.t('Storage configuration', 'Ρύθμιση αποθήκευσης') },
+      { ownerLabel: this.t('@SETTINGS.StorageStorageConfiguration') },
     );
   }
 
@@ -95,16 +112,24 @@ export class StoragePageHost implements OnInit, OnDestroy {
     this.controller.abort();
     this.removalPopup?.close('host');
     this.removalPopup = null;
-    this.editing.set(null);
+    this.closeWizard();
   }
 
   /** Translate presentation-only adapter metadata while preserving API identities. */
-  protected translate(value: string): string {
-    return localizeStorage(value, this.language());
+  protected translateStatus(value: string): string {
+    return localizeKnownStorageStatus(value, this.language());
   }
 
-  protected t(en: string, el: string): string {
-    return this.language() === 'EL' ? el : en;
+  protected translate(value: string): string {
+    return localizeLegacyStorageMetadata(value, this.language());
+  }
+
+  protected t(reference: string, legacyGreek?: string): string {
+    return reference.startsWith('@')
+      ? resolveMetadataText(reference, this.language())
+      : this.language() === 'EL'
+        ? (legacyGreek ?? reference)
+        : reference;
   }
 
   protected adapter(id: string): UiStorageAdapter | undefined {
@@ -132,6 +157,9 @@ export class StoragePageHost implements OnInit, OnDestroy {
 
     this.message.set('');
     this.error.set('');
+    // The same manager and physical Page own generic and Storage popups.
+    const root = this.nativeRoot();
+    this.wizardOwner.set(root ? this.surfaces.nativePopupBinding(root) : null);
     this.editing.set(item);
   }
 
@@ -200,10 +228,7 @@ export class StoragePageHost implements OnInit, OnDestroy {
 
     void this.execute(
       () => this.api.selectStorageConfiguration(id, this.controller.signal),
-      this.t(
-        'Selection saved for next API restart.',
-        'Η επιλογή αποθηκεύτηκε για την επόμενη επανεκκίνηση.',
-      ),
+      this.t('@SETTINGS.StorageSelectionSavedNextApiRestart'),
     );
   }
 
@@ -232,9 +257,9 @@ export class StoragePageHost implements OnInit, OnDestroy {
 
   protected statusLabel(item: UiStorageConfiguration): string {
     const model = this.snapshot();
-    if (item.id === model?.runningConfigurationId) return this.t('Current', 'Τρέχον');
-    if (item.id === model?.selectedConfigurationId) return this.t('Selected', 'Επιλεγμένο');
-    return this.translate(item.status);
+    if (item.id === model?.runningConfigurationId) return this.t('@SETTINGS.StorageCurrent');
+    if (item.id === model?.selectedConfigurationId) return this.t('@SETTINGS.StorageSelected');
+    return this.translateStatus(item.status);
   }
 
   protected logo(item: UiStorageAdapter | undefined): string {
@@ -300,17 +325,14 @@ export class StoragePageHost implements OnInit, OnDestroy {
       this.restoreTableOrder(body);
       return;
     }
-    void this.execute(
-      async () => {
-        try {
-          await this.api.reorderStorageConfigurations(ids, this.controller.signal);
-        } finally {
-          // Angular owns the row collection: restore it before its next reconciliation.
-          this.restoreTableOrder(body);
-        }
-      },
-      this.t('Order updated.', 'Η σειρά ενημερώθηκε.'),
-    );
+    void this.execute(async () => {
+      try {
+        await this.api.reorderStorageConfigurations(ids, this.controller.signal);
+      } finally {
+        // Angular owns the row collection: restore it before its next reconciliation.
+        this.restoreTableOrder(body);
+      }
+    }, this.t('@SETTINGS.StorageOrderUpdated'));
   }
 
   protected dragEnd(event: DragEvent): void {
@@ -348,15 +370,7 @@ export class StoragePageHost implements OnInit, OnDestroy {
 
     const popup = this.surfaces.open('message.alert', {
       params: {
-        caption: { EN: 'Delete storage configuration', EL: 'Διαγραφή ρύθμισης αποθήκευσης' },
-        text: {
-          EN: `Delete storage configuration "${item.name}"? This removes only the saved configuration, not the target database, files, schema or data.`,
-          EL: `Διαγραφή ρύθμισης «${item.name}»; Διαγράφεται μόνο η αποθηκευμένη ρύθμιση, όχι η βάση, τα αρχεία, το σχήμα ή τα δεδομένα.`,
-        },
-        buttons: [
-          { id: 'dismiss', label: { EN: 'Cancel', EL: 'Άκυρον' } },
-          { id: 'delete', label: { EN: 'Delete', EL: 'Διαγραφή' }, tone: 'danger' },
-        ],
+        ...storageDeleteConfirmation(item.name),
       },
       events: { delete: 'storage-delete-confirmed' },
       allowXClosure: true,
@@ -383,7 +397,7 @@ export class StoragePageHost implements OnInit, OnDestroy {
         return;
       void this.execute(
         () => this.api.deleteStorageConfiguration(item.id, this.controller.signal),
-        this.t('Configuration deleted.', 'Η ρύθμιση διαγράφηκε.'),
+        this.t('@SETTINGS.StorageConfigurationDeleted'),
       );
     });
   }
@@ -396,13 +410,13 @@ export class StoragePageHost implements OnInit, OnDestroy {
 
     void this.execute(
       () => this.api.updateStorageDebugging(settings, this.controller.signal),
-      this.t('Diagnostics settings saved.', 'Οι διαγνωστικές ρυθμίσεις αποθηκεύτηκαν.'),
+      this.t('@SETTINGS.StorageDiagnosticsSettingsSaved'),
     );
   }
 
   /** Save refreshes the authoritative list while the editor remains open. */
   protected saved(): void {
-    this.message.set(this.t('Storage configuration saved.', 'Η ρύθμιση αποθηκεύτηκε.'));
+    this.message.set(this.t('@SETTINGS.StorageStorageConfigurationSaved'));
     void this.reload();
   }
 

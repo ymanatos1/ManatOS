@@ -22,9 +22,11 @@ export function createUiSemanticLayoutNode(
   children: Record<string, UiSemanticLayoutNode> = {},
   field?: string,
   traverseChildren = false,
+  additionalProperties: Readonly<Record<string, string>> = {},
 ): UiSemanticLayoutNode {
   Object.defineProperty(children, UI_LAYOUT_NODE_PROPERTIES, {
     value: Object.freeze({
+      ...additionalProperties,
       key: id,
       kind,
       ...(field ? { field } : {}),
@@ -36,6 +38,57 @@ export function createUiSemanticLayoutNode(
   });
 
   return children;
+}
+
+/**
+ * Read the SAME authored layout descriptor from either representation:
+ * legacy semantic objects keep it under a non-enumerable Symbol, while native
+ * CTX2 layout nodes own the (frozen) descriptor directly as their JS value.
+ *
+ * The caller must prove native layout-node Kind before allowing the value
+ * representation. Ordinary CTX data objects must never become DOM selectors.
+ */
+export function readUiSemanticLayoutNodeProperties(
+  value: unknown,
+  nativeLayoutValue = false,
+): {
+  readonly kind?: string;
+  readonly key?: string;
+  readonly rendererRef?: string;
+  readonly domSelector?: string;
+  readonly traverseChildren?: boolean;
+} | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  try {
+    const metadata = nativeLayoutValue
+      ? value
+      : (value as Record<symbol, unknown>)[UI_LAYOUT_NODE_PROPERTIES];
+    if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null;
+    const props = metadata as Record<string, unknown>;
+    if (
+      nativeLayoutValue &&
+      (typeof props['kind'] !== 'string' ||
+        typeof props['key'] !== 'string' ||
+        typeof props['rendererRef'] !== 'string' ||
+        typeof props['domSelector'] !== 'string')
+    )
+      return null;
+    return {
+      ...(typeof props['kind'] === 'string' ? { kind: props['kind'] } : {}),
+      ...(typeof props['key'] === 'string' ? { key: props['key'] } : {}),
+      ...(typeof props['rendererRef'] === 'string' ? { rendererRef: props['rendererRef'] } : {}),
+      ...(typeof props['domSelector'] === 'string' ? { domSelector: props['domSelector'] } : {}),
+      ...(props['traverseChildren'] === true ? { traverseChildren: true } : {}),
+    };
+  } catch {
+    // Optional renderer presentation metadata must not break CTX inspection.
+    return null;
+  }
+}
+
+/** True only for actual native UI layout nodes, never user data. */
+export function isNativeUiLayoutKind(kind: string | null | undefined): boolean {
+  return kind === 'ui-layout' || kind === 'ui-layout-node';
 }
 
 /**

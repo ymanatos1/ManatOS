@@ -1,0 +1,55 @@
+<div [class.manatos-expandable-parent]="hasChildren()" role="presentation">
+  <manatos-list-row
+    [index]="index()"
+    [embeddedRow]="row()"
+    [embeddedColumns]="columns()"
+    [embeddedEntityKey]="entityKey()"
+    [embeddedLanguage]="language()"
+    [embeddedReferences]="references()"
+    (embeddedRowOpen)="!loading() && rowOpen.emit($event)"
+  />
+  @if (hasChildren()) {
+  <button
+    class="manatos-list-btn manatos-expandable-toggle"
+    type="button"
+    [disabled]="loading()"
+    [attr.aria-expanded]="visible()"
+    [attr.aria-label]="toggleLabel()"
+    [attr.title]="toggleLabel()"
+    (click)="expanded.set(!visible())"
+  >
+    <i [class]="visible() ? 'bi bi-chevron-down' : 'bi bi-chevron-right'" aria-hidden="true"></i>
+  </button>
+  }
+</div>
+@if (child(); as nested) {
+<div class="manatos-expandable-detail" role="row">
+  <div role="cell" [attr.aria-colspan]="columns().length">
+    <ng-template #nestedRow let-item let-index="index" let-columns="columns">
+      <manatos-expandable-list-row
+        [row]="item"
+        [index]="index"
+        [columns]="columns"
+        [definition]="nested.rowDefinitions.get(item) ?? null"
+        [entityKey]="nested.entityKey"
+        [language]="language()"
+        [references]="references()"
+        [runtime]="runtime()"
+        [loading]="loading()"
+      />
+    </ng-template>
+    <manatos-list
+      [embeddedRowTemplate]="nested.rowDefinitions.size ? nestedRow : null"
+      [embeddedRows]="nested.rows"
+      [embeddedColumns]="nested.columns"
+      [embeddedEntityKey]="nested.entityKey"
+      [embeddedLanguage]="language()"
+      [embeddedReferences]="references()"
+      [embeddedLoading]="loading()"
+      [embeddedSortField]="sort().sortField ?? null"
+      [embeddedSortDirection]="sort().sortDirection ?? null"
+      (embeddedSort)="sortChildren($event)"
+    />
+  </div>
+</div>
+}

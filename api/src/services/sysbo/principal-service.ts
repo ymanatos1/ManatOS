@@ -1,8 +1,17 @@
+import { hasIndependentIdentityAuthority } from '../../auth/authorization-rule.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
+
 import {
   ConflictError,
+  relatedRecordIdentity,
+  type RelatedRecordIdentity,
   NotFoundError,
   sysBOAddressesMetadata,
   sysBOPrincipalsMetadata,
+  sysBOPrincipalEmailAddressesMetadata,
+  sysBOPrincipalTelephoneNumbersMetadata,
+  sysBOPrincipalAddressesMetadata,
+  type ManatOSRelationshipMetadata,
   type SysBOCreateInput,
   type SysBOUpdateInput,
   type SysEmailAddress,
@@ -10,28 +19,63 @@ import {
   type SysTelephoneNumber,
   type SysAddress,
   type SysPrincipalAddress,
-  normalizeTelephoneNumber,
-  evaluateExpression,
+  evaluateExpressionScoped as evaluateExpression,
+  recordEvalEnvironment,
   enumItemsForField,
   type SysPrincipalTelephoneNumber,
   type SysBOPrincipal,
   SysBOPrincipalType,
-} from '@manatos/shared';
+} from '@manatos/shared/modern';
 
 import type { InMemoryDataStore } from '../../storage/in-memory-data-store.js';
-import { GenericSysBOService } from './generic-service.js';
+import { apiContextRuntime } from '../../context/api-context-runtime.js';
+import {
+  GenericSysBOService,
+  type AggregateCommitInput,
+  type AggregateCommitResult,
+} from './generic-service.js';
+import { findRelatedRecordByIdentity } from './related-record-identity.js';
 import type { AuditActor } from '../../audit/audit-service.js';
 
-function principalTypeCanHaveParent(principalType: SysBOPrincipal['principalType']): boolean {
+/** Resolve the owning request's physical enum item; out-of-request maintenance
+ * uses canonical metadata, never another mutable runtime registry. */
+function principalTypeTraits(
+  principalType: SysBOPrincipal['principalType'],
+): Readonly<Record<string, unknown>> {
+  const scope = apiContextRuntime.currentLevel();
+  const member = scope
+    ? apiContextRuntime
+        .getContext()
+        .getNode('$enums', scope)
+        ?.getChild('SysBOPrincipalType')
+        ?.getChild('values')
+        ?.getChild(principalType)
+    : null;
+  if (member)
+    return Object.fromEntries(
+      member.getChildren().map((child) => [String(child.getName()), child.getValue()]),
+    );
+  if (scope) throw new Error(`Unknown Principal type in request runtime: ${principalType}`);
   const field = sysBOPrincipalsMetadata.fieldDefinition.principalType!;
-  const item = enumItemsForField(field).find((candidate) => candidate.value === principalType);
-  return item?.canHaveParent === true;
+  return enumItemsForField(field).find((candidate) => candidate.value === principalType) ?? {};
+}
+
+function principalTypeCanHaveParent(principalType: SysBOPrincipal['principalType']): boolean {
+  return principalTypeTraits(principalType).canHaveParent === true;
 }
 
 function principalTypeCanContainChildren(principalType: SysBOPrincipal['principalType']): boolean {
-  const field = sysBOPrincipalsMetadata.fieldDefinition.principalType!;
-  const item = enumItemsForField(field).find((candidate) => candidate.value === principalType);
-  return item?.isContainer === true;
+  return principalTypeTraits(principalType).isContainer === true;
+}
+
+function parentTypeEligible(
+  childType: SysBOPrincipal['principalType'],
+  parentType: SysBOPrincipal['principalType'],
+): boolean {
+  if (!principalTypeCanHaveParent(childType) || !principalTypeCanContainChildren(parentType))
+    return false;
+  const allowed = principalTypeTraits(childType).allowedParentTypes;
+  return allowed === undefined || (Array.isArray(allowed) && allowed.includes(parentType));
 }
 
 /**
@@ -51,15 +95,24 @@ type PrincipalAddressInput = {
   country: string;
 };
 
-function normalizeEmailAddress(value: string): string {
-  return String(
-    evaluateExpression(
-      'EmailAddress(value)',
-      { value },
-      { value },
-      { source: 'field-normalization', purpose: 'normalize email address' },
-    ),
-  );
+function contactIdentityPolicy(metadata: {
+  relationships?: Readonly<Record<string, ManatOSRelationshipMetadata>>;
+}): RelatedRecordIdentity {
+  const policy = metadata.relationships?.principal?.policies?.collectionWrite;
+  if (policy?.kind !== 'junction' || !policy.resolveOrCreate)
+    throw new Error('Missing canonical contact identity.');
+  return policy.resolveOrCreate;
+}
+
+function contactIdentity(
+  metadata: { relationships?: Readonly<Record<string, ManatOSRelationshipMetadata>> },
+  value: Readonly<Record<string, unknown>>,
+): string {
+  return String(relatedRecordIdentity(contactIdentityPolicy(metadata), value));
+}
+
+function normalizeEmailAddress(address: string): string {
+  return contactIdentity(sysBOPrincipalEmailAddressesMetadata, { address });
 }
 
 type PrincipalRelatedChanges = {
@@ -80,34 +133,192 @@ function principalPayload<T extends object>(
 }
 
 function canonicalTelephoneKey(countryCode: string, number: string): string {
-  return String(normalizeTelephoneNumber(countryCode, number));
+  return contactIdentity(sysBOPrincipalTelephoneNumbersMetadata, { countryCode, number });
 }
 
 function canonicalAddressKey(value: PrincipalAddressInput): string {
-  const normalize = (part: unknown) =>
-    String(part ?? '')
-      .trim()
-      .replace(/\s+/g, ' ')
-      .toLocaleLowerCase();
-  return [
-    value.recipientOrAttention,
-    value.organization,
-    value.addressLine1,
-    value.addressLine2,
-    value.addressLine3,
-    value.poBox,
-    value.postalCode,
-    value.city,
-    value.stateOrProvince,
-    value.country,
-  ]
-    .map(normalize)
-    .join('\u001f');
+  return contactIdentity(sysBOPrincipalAddressesMetadata, value);
 }
 
 export class SysBOPrincipalService extends GenericSysBOService<SysBOPrincipal> {
+  private readonly aggregateBefore = new AsyncLocalStorage<ReadonlyMap<string, SysBOPrincipal>>();
+
   constructor(store: InMemoryDataStore) {
     super(store, store.sysPrincipals, sysBOPrincipalsMetadata);
+  }
+
+  /** A transaction validates only new or changed relationships. An unrelated
+   * update must not rejudge a valid link from another platform. */
+  override async commitAggregate(
+    input: AggregateCommitInput,
+    actor: AuditActor,
+  ): Promise<AggregateCommitResult<SysBOPrincipal>> {
+    const before = new Map(this.store.sysPrincipals.values().map((row) => [row.id, row]));
+    return this.aggregateBefore.run(before, () => super.commitAggregate(input, actor));
+  }
+
+  protected override normalizeAggregateMutation(
+    changes: Record<string, unknown>,
+    previous?: Readonly<Record<string, unknown>>,
+  ): Record<string, unknown> {
+    const effectiveType = (changes.principalType ?? previous?.principalType) as SysBOPrincipalType;
+    return {
+      ...changes,
+      ...(effectiveType &&
+      effectiveType !== SysBOPrincipalType.Person &&
+      (Object.hasOwn(changes, 'principalType') || Object.hasOwn(changes, 'userId'))
+        ? { userId: null }
+        : {}),
+    };
+  }
+
+  private async assertNoExistingChildren(
+    id: string,
+    principalType: SysBOPrincipalType,
+  ): Promise<void> {
+    const children = this.store.sysPrincipals.values().filter((child) => child.parentId === id);
+    if (children.some((child) => !parentTypeEligible(child.principalType, principalType))) {
+      throw new ConflictError(
+        'PRINCIPAL_TYPE_CANNOT_CONTAIN_EXISTING_MEMBERS',
+        'The selected Principal type cannot parent its existing members.',
+        'Move or remove incompatible child relationships before changing the Principal type.',
+      );
+    }
+  }
+
+  /** Aggregate rows use the normal endpoint validation, but parent constraints
+   * are evaluated once the complete hierarchy has been persisted in memory. */
+  protected override validateAggregateReferences(
+    record: Readonly<Record<string, unknown>>,
+    changes: Readonly<Record<string, unknown>>,
+    previous?: Readonly<Record<string, unknown>>,
+  ): void {
+    super.validatePersistedReferences(record, changes, previous);
+  }
+
+  protected override async validateAggregateMutation(
+    record: Readonly<Record<string, unknown>>,
+    changes: Readonly<Record<string, unknown>>,
+    actor: AuditActor,
+    previous?: Readonly<Record<string, unknown>>,
+  ): Promise<void> {
+    if (!Object.hasOwn(changes, 'userId')) return;
+    await this.validateUserIdentityChange(
+      typeof record.id === 'string' && !record.id.startsWith('draft:') ? record.id : undefined,
+      previous?.userId as string | null | undefined,
+      record.principalType as SysBOPrincipalType,
+      record.userId as string | null | undefined,
+      actor,
+    );
+  }
+
+  /** Validate the final hierarchy in linear time, without recursion or row-order coupling. */
+  protected override async validateAggregateFinalState(_actor: AuditActor): Promise<void> {
+    void _actor;
+    const byId = new Map(this.store.sysPrincipals.values().map((record) => [record.id, record]));
+    const checked = new Set<string>();
+    for (const start of byId.values()) {
+      const path = new Set<string>();
+      let record: typeof start | undefined = start;
+      while (record && !checked.has(record.id)) {
+        if (path.has(record.id))
+          throw new ConflictError(
+            'PRINCIPAL_PARENT_CYCLE',
+            'The Principal hierarchy contains a cycle.',
+            'Choose a parent outside the Principal descendant hierarchy.',
+          );
+        path.add(record.id);
+        const parentId: string | null | undefined = record.parentId;
+        if (!parentId) break;
+        if (parentId === record.id)
+          throw new ConflictError(
+            'SELF_PARENT_NOT_ALLOWED',
+            'Self-parent is invalid.',
+            'A Principal cannot be its own parent.',
+          );
+        const parent = byId.get(parentId);
+        const before = this.aggregateBefore.getStore();
+        const previous: SysBOPrincipal | undefined = before?.get(record.id);
+        const previousParent: SysBOPrincipal | undefined = previous?.parentId
+          ? before?.get(previous.parentId)
+          : undefined;
+        const needsValidation =
+          !previous ||
+          previous.parentId !== record.parentId ||
+          previous.principalType !== record.principalType ||
+          previousParent?.principalType !== parent?.principalType;
+        if (needsValidation && !principalTypeCanHaveParent(record.principalType))
+          throw new ConflictError(
+            'PRINCIPAL_TYPE_CANNOT_HAVE_PARENT',
+            'The selected Principal type cannot have a parent.',
+            'Choose a Principal type that may have a parent.',
+          );
+        if (
+          !parent ||
+          (needsValidation && !parentTypeEligible(record.principalType, parent.principalType))
+        )
+          throw new ConflictError(
+            'PRINCIPAL_PARENT_NOT_CONTAINER',
+            'The selected parent cannot contain members.',
+            'Choose a Principal type that may act as a parent.',
+          );
+        record = parent;
+      }
+      for (const id of path) checked.add(id);
+    }
+  }
+
+  /** Owner-side parentability and parent-container rules remain mandatory on ordinary writes. */
+  protected override validatePersistedReferences(
+    record: Readonly<Record<string, unknown>>,
+    changes: Readonly<Record<string, unknown>>,
+    previous?: Readonly<Record<string, unknown>>,
+  ): void {
+    super.validatePersistedReferences(record, changes, previous);
+    this.validatePrincipalReferences(record, changes);
+  }
+
+  private validatePrincipalReferences(
+    record: Readonly<Record<string, unknown>>,
+    changes: Readonly<Record<string, unknown>>,
+  ): void {
+    if (!Object.hasOwn(changes, 'parentId') && !Object.hasOwn(changes, 'principalType')) return;
+    const parentId = record.parentId;
+    if (!parentId) return;
+    if (!principalTypeCanHaveParent(record.principalType as SysBOPrincipalType))
+      throw new ConflictError(
+        'PRINCIPAL_TYPE_CANNOT_HAVE_PARENT',
+        'The selected Principal type cannot have a parent.',
+        'Choose a Principal type that may have a parent.',
+      );
+    if (parentId === record.id)
+      throw new ConflictError(
+        'SELF_PARENT_NOT_ALLOWED',
+        'Self-parent is invalid.',
+        'A Principal cannot be its own parent.',
+      );
+    const parent = this.store.sysPrincipals.values().find((row) => row.id === parentId);
+    if (
+      !parent ||
+      !parentTypeEligible(record.principalType as SysBOPrincipalType, parent.principalType)
+    )
+      throw new ConflictError(
+        'PRINCIPAL_PARENT_NOT_CONTAINER',
+        'The selected parent cannot contain members.',
+        'Choose a Principal type that may act as a parent.',
+      );
+  }
+
+  /** Apply identity authorization only to a real link/unlink, including type-driven clearing. */
+  private async validateUserIdentityChange(
+    principalId: string | undefined,
+    previousUserId: string | null | undefined,
+    principalType: SysBOPrincipalType,
+    nextUserId: string | null | undefined,
+    actor: AuditActor,
+  ): Promise<void> {
+    if ((previousUserId ?? null) === (nextUserId ?? null)) return;
+    await this.validateUserIdentityLink(principalId, principalType, nextUserId, actor);
   }
 
   /** Validate the canonical persisted Principal -> User 1:1 identity endpoint. */
@@ -118,12 +329,20 @@ export class SysBOPrincipalService extends GenericSysBOService<SysBOPrincipal> {
     actor: AuditActor,
   ): Promise<void> {
     if (requestedUserId === undefined) return;
-    const actingUser = actor.userId ? await this.store.sysUsers.getById(actor.userId) : null;
-    if (actor.source === 'user' && actingUser?.role !== 'Admin') {
+    const actingUser = actor.userId ? this.store.committedUser(actor.userId) : null;
+    if (
+      actor.source === 'user' &&
+      !hasIndependentIdentityAuthority(actingUser?.role) &&
+      !this.store.permitsPlatformIdentityAssignment(
+        actor.userId,
+        principalId,
+        requestedUserId || null,
+      )
+    ) {
       throw new ConflictError(
         'PRINCIPAL_USER_ADMIN_REQUIRED',
-        'Only an Administrator can change a Principal identity User.',
-        'Ask an Administrator to change this relationship.',
+        'Only an Administrator or authorized platform operator can change a Principal identity User.',
+        'Choose an eligible User account.',
       );
     }
     if (principalType !== SysBOPrincipalType.Person && requestedUserId) {
@@ -159,43 +378,52 @@ export class SysBOPrincipalService extends GenericSysBOService<SysBOPrincipal> {
   override async create(
     input: SysBOCreateInput<SysBOPrincipal>,
     actor: AuditActor,
+    preparedValues = false,
   ): Promise<SysBOPrincipal> {
-    const initialized = this.applyCreateDefaults(input);
-    const normalized = principalTypeCanHaveParent(initialized.principalType)
-      ? initialized
-      : { ...initialized, parentId: null };
-    await this.validateUserIdentityLink(
-      undefined,
-      normalized.principalType,
-      normalized.userId,
-      actor,
-    );
-    if (normalized.principalType !== SysBOPrincipalType.Person) normalized.userId = null;
-
-    if (normalized.parentId) {
-      const parent = await this.repository.getById(normalized.parentId);
-      if (!parent) throw new NotFoundError('SysBOPrincipal parent', normalized.parentId);
-      if (!principalTypeCanContainChildren(parent.principalType)) {
-        throw new ConflictError(
-          'PRINCIPAL_PARENT_NOT_CONTAINER',
-          'The selected Principal cannot contain members.',
-          'Choose a Principal type that is allowed to act as a parent.',
-        );
-      }
-    }
-
-    const split = principalPayload(normalized);
     return this.store.executeTransaction(async () => {
+      const normalized = preparedValues
+        ? { ...input }
+        : (this.normalizeFields(
+            this.applyCreateDefaults(input) as Record<string, unknown>,
+          ) as typeof input);
+      await this.validateUserIdentityChange(
+        undefined,
+        null,
+        normalized.principalType,
+        normalized.userId,
+        actor,
+      );
+      if (normalized.principalType !== SysBOPrincipalType.Person) normalized.userId = null;
+
+      if (normalized.parentId) {
+        const parent = await this.repository.getById(normalized.parentId);
+        if (!parent) throw new NotFoundError('SysBOPrincipal parent', normalized.parentId);
+        if (!parentTypeEligible(normalized.principalType, parent.principalType)) {
+          throw new ConflictError(
+            'PRINCIPAL_PARENT_NOT_CONTAINER',
+            'The selected Principal cannot contain members.',
+            'Choose a Principal type that is allowed to act as a parent.',
+          );
+        }
+      }
+
+      const split = principalPayload(normalized);
+      const record = split.entity as unknown as Record<string, unknown>;
+      if (preparedValues) this.validatePrincipalReferences(record, record);
+      else this.validatePersistedReferences(record, record);
       /*
        * Specialized Principal persistence must preserve the same canonical
        * metadata-calculated-field materialization used by GenericSysBOService.
        * Keeping these protected generic hooks inside this single transaction
        * also lets Contact collection synchronization remain atomic with Save.
        */
-      const created = await this.repository.create(split.entity, actor, (record) =>
-        this.materializePersistedCalculatedFields(record),
+      const created = await this.repository.create(
+        split.entity,
+        actor,
+        preparedValues ? undefined : (record) => this.materializePersistedCalculatedFields(record),
+        preparedValues ? this.savingCalculatedKeys() : [],
       );
-      await this.refreshPersistedCalculatedCollection();
+      if (!preparedValues) await this.refreshPersistedCalculatedCollection();
       const persisted = (await this.repository.getById(created.id)) ?? created;
       await this.syncEmailAddresses(
         persisted.id,
@@ -222,71 +450,105 @@ export class SysBOPrincipalService extends GenericSysBOService<SysBOPrincipal> {
     id: string,
     changes: SysBOUpdateInput<SysBOPrincipal>,
     actor: AuditActor,
+    skipUnchangedWrite = false,
+    preparedValues = false,
   ): Promise<SysBOPrincipal> {
-    const split = principalPayload(changes);
-    const current = await this.repository.getById(id);
-    if (!current) throw new NotFoundError('SysBOPrincipal', id);
-
-    const effectiveType = split.entity.principalType ?? current.principalType;
-    const normalizedChanges: SysBOUpdateInput<SysBOPrincipal> = principalTypeCanHaveParent(
-      effectiveType,
-    )
-      ? split.entity
-      : { ...split.entity, parentId: null };
-    if (effectiveType !== SysBOPrincipalType.Person) normalizedChanges.userId = null;
-    if (Object.prototype.hasOwnProperty.call(normalizedChanges, 'userId')) {
-      await this.validateUserIdentityLink(id, effectiveType, normalizedChanges.userId, actor);
-    }
-
-    if (!principalTypeCanContainChildren(effectiveType)) {
-      const children = await this.repository.list({
-        page: 1,
-        pageSize: 1,
-        direction: 'asc',
-        filters: { parentId: id },
-      });
-      if (children.total > 0) {
-        throw new ConflictError(
-          'PRINCIPAL_TYPE_CANNOT_CONTAIN_EXISTING_MEMBERS',
-          'The selected Principal type cannot contain members.',
-          "Move or remove this Principal's children before changing it to a non-container type.",
-        );
-      }
-    }
-
-    /*
-     * A principal cannot be its own parent.
-     */
-    if (normalizedChanges.parentId === id) {
-      throw new ConflictError(
-        'SELF_PARENT_NOT_ALLOWED',
-
-        'Self-parent is invalid.',
-
-        'A customer cannot be its own parent.',
-      );
-    }
-
-    /*
-     * When a parent is supplied, that principal must exist.
-     */
-    if (normalizedChanges.parentId) {
-      const parent = await this.repository.getById(normalizedChanges.parentId);
-      if (!parent) throw new NotFoundError('SysBOPrincipal parent', normalizedChanges.parentId);
-      if (!principalTypeCanContainChildren(parent.principalType)) {
-        throw new ConflictError(
-          'PRINCIPAL_PARENT_NOT_CONTAINER',
-          'The selected Principal cannot contain members.',
-          'Choose a Principal type that is allowed to act as a parent.',
-        );
-      }
-    }
-
     return this.store.executeTransaction(async () => {
-      const updated = await this.repository.update(id, normalizedChanges, actor, (record) =>
-        this.materializePersistedCalculatedFields(record),
+      const split = principalPayload(
+        preparedValues
+          ? { ...changes }
+          : (this.normalizeFields(changes as Record<string, unknown>) as typeof changes),
       );
-      await this.refreshPersistedCalculatedCollection();
+      const current = await this.repository.getById(id);
+      if (!current) throw new NotFoundError('SysBOPrincipal', id);
+
+      const effectiveType = split.entity.principalType ?? current.principalType;
+      const normalizedChanges: SysBOUpdateInput<SysBOPrincipal> = split.entity;
+      if (
+        effectiveType !== SysBOPrincipalType.Person &&
+        (effectiveType !== current.principalType || Object.hasOwn(normalizedChanges, 'userId'))
+      )
+        normalizedChanges.userId = null;
+      if (Object.prototype.hasOwnProperty.call(normalizedChanges, 'userId')) {
+        await this.validateUserIdentityChange(
+          id,
+          current.userId,
+          effectiveType,
+          normalizedChanges.userId,
+          actor,
+        );
+      }
+
+      if (
+        Object.hasOwn(normalizedChanges, 'principalType') &&
+        effectiveType !== current.principalType
+      )
+        await this.assertNoExistingChildren(id, effectiveType);
+
+      /*
+       * A principal cannot be its own parent.
+       */
+      if (normalizedChanges.parentId === id) {
+        throw new ConflictError(
+          'SELF_PARENT_NOT_ALLOWED',
+
+          'Self-parent is invalid.',
+
+          'A customer cannot be its own parent.',
+        );
+      }
+
+      /*
+       * When a parent is supplied, that principal must exist.
+       */
+      if (normalizedChanges.parentId) {
+        // A parent cannot be inside the changed principal's descendant chain.
+        const hierarchy = new Map(this.store.sysPrincipals.values().map((row) => [row.id, row]));
+        const visited = new Set<string>();
+        let parentId: string | null = normalizedChanges.parentId;
+        while (parentId) {
+          if (parentId === id || visited.has(parentId)) {
+            throw new ConflictError(
+              'PRINCIPAL_PARENT_CYCLE',
+              'The Principal hierarchy contains a cycle.',
+              'Choose a parent outside the Principal descendant hierarchy.',
+            );
+          }
+          visited.add(parentId);
+          parentId = hierarchy.get(parentId)?.parentId ?? null;
+        }
+        const parent = await this.repository.getById(normalizedChanges.parentId);
+        if (!parent) throw new NotFoundError('SysBOPrincipal parent', normalizedChanges.parentId);
+        if (!parentTypeEligible(effectiveType, parent.principalType)) {
+          throw new ConflictError(
+            'PRINCIPAL_PARENT_NOT_CONTAINER',
+            'The selected Principal cannot contain members.',
+            'Choose a Principal type that is allowed to act as a parent.',
+          );
+        }
+      }
+
+      const record = { ...current, ...normalizedChanges };
+      if (preparedValues) this.validatePrincipalReferences(record, normalizedChanges);
+      else
+        this.validatePersistedReferences(
+          record,
+          normalizedChanges,
+          current as unknown as Record<string, unknown>,
+        );
+      const updated =
+        !skipUnchangedWrite || this.hasChangedValues(current, normalizedChanges)
+          ? await this.repository.update(
+              id,
+              normalizedChanges,
+              actor,
+              preparedValues
+                ? undefined
+                : (record) => this.materializePersistedCalculatedFields(record),
+              preparedValues ? this.savingCalculatedKeys() : [],
+            )
+          : current;
+      if (!preparedValues) await this.refreshPersistedCalculatedCollection();
       const persisted = (await this.repository.getById(updated.id)) ?? updated;
       await this.syncEmailAddresses(id, split.relatedChanges?.emailAddresses?.current, actor);
       await this.syncTelephoneNumbers(id, split.relatedChanges?.telephoneNumbers?.current, actor);
@@ -328,16 +590,10 @@ export class SysBOPrincipalService extends GenericSysBOService<SysBOPrincipal> {
     const wantedIds = new Set<string>();
     for (const address of unique) {
       const normalized = normalizeEmailAddress(address);
-      const matches = (
-        await this.store.sysEmailAddresses.list({
-          page: 1,
-          pageSize: 10000,
-          direction: 'asc',
-          filters: { address: normalized },
-        })
-      ).items;
-      let email = matches.find(
-        (candidate) => normalizeEmailAddress(candidate.address) === normalized,
+      let email = findRelatedRecordByIdentity(
+        contactIdentityPolicy(sysBOPrincipalEmailAddressesMetadata),
+        this.store.sysEmailAddresses.values(),
+        normalized,
       );
       if (!email) {
         email = await this.store.sysEmailAddresses.create(
@@ -402,31 +658,17 @@ export class SysBOPrincipalService extends GenericSysBOService<SysBOPrincipal> {
 
     const wantedIds = new Set<string>();
     for (const [key, value] of unique) {
-      let telephone = await this.store.sysTelephoneNumbers.findByUnique('fullNumber', key);
-      if (!telephone) {
-        const legacyCandidates = (
-          await this.store.sysTelephoneNumbers.list({
-            page: 1,
-            pageSize: 10000,
-            direction: 'asc',
-            filters: {},
-          })
-        ).items;
-        telephone =
-          legacyCandidates.find((candidate) => {
-            try {
-              return normalizeTelephoneNumber(candidate.countryCode, candidate.number) === key;
-            } catch {
-              return false;
-            }
-          }) ?? null;
-        if (telephone && telephone.fullNumber !== key) {
-          telephone = await this.store.sysTelephoneNumbers.update(
-            telephone.id,
-            { name: key, fullNumber: key },
-            actor,
-          );
-        }
+      let telephone = findRelatedRecordByIdentity(
+        contactIdentityPolicy(sysBOPrincipalTelephoneNumbersMetadata),
+        this.store.sysTelephoneNumbers.values(),
+        key,
+      );
+      if (telephone && telephone.fullNumber !== key) {
+        telephone = await this.store.sysTelephoneNumbers.update(
+          telephone.id,
+          { name: key, fullNumber: key },
+          actor,
+        );
       }
       if (!telephone) {
         telephone = await this.store.sysTelephoneNumbers.create(
@@ -505,7 +747,11 @@ export class SysBOPrincipalService extends GenericSysBOService<SysBOPrincipal> {
     const wantedIds = new Set<string>();
 
     for (const [key, value] of unique) {
-      let address = await this.store.sysAddresses.findByUnique('name', key);
+      let address = findRelatedRecordByIdentity(
+        contactIdentityPolicy(sysBOPrincipalAddressesMetadata),
+        this.store.sysAddresses.values(),
+        key,
+      );
       if (!address) {
         address = await this.store.sysAddresses.create(
           {
@@ -549,6 +795,7 @@ export class SysBOPrincipalService extends GenericSysBOService<SysBOPrincipal> {
           record as unknown as Record<string, unknown>,
           record as unknown as Record<string, unknown>,
           { source: 'calculated-field', purpose: 'materialize formatted address' },
+          { environment: recordEvalEnvironment },
         ),
       ),
     };

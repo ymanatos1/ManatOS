@@ -4,12 +4,13 @@ import {
   AuthenticationError,
   NotFoundError,
   ValidationAppError,
-  allSysBOMetadata,
   type SysBOEntity,
+  type SysBOMetadata,
   type SysBOPictureValue,
-} from '@manatos/shared';
+} from '@manatos/shared/modern';
 
 import { authenticatedAuditActor } from '../../audit/audit-service.js';
+import { apiContextRuntime } from '../../context/api-context-runtime.js';
 import { config } from '../../config.js';
 import {
   logTransactionFaultInjected,
@@ -21,6 +22,11 @@ import type { AuthorizationService } from '../../auth/authorization-service.js';
 import type { GenericSysBOService } from '../../services/sysbo/generic-service.js';
 import type { InMemoryDataStore } from '../../storage/in-memory-data-store.js';
 import { sendCommand } from '../response.js';
+import { sanitize } from '../../services/sysbo/public-record.js';
+import {
+  assertReadableReferenceTargets,
+  type ReferenceTargetReader,
+} from '../../services/sysbo/reference-policy.js';
 import { explicitTransactionMiddleware } from '../middleware/explicit-transaction.js';
 
 type WorkspaceCommitOperation = {
@@ -220,6 +226,7 @@ export function createWorkspaceCommitRouter(
   store: InMemoryDataStore,
   authorization: AuthorizationService,
   services: ReadonlyMap<string, GenericSysBOService<SysBOEntity>>,
+  readBridgeTarget: ReferenceTargetReader,
   createExecutors: ReadonlyMap<string, WorkspaceCommitCreateExecutor> = new Map(),
   collectionAdapters: ReadonlyMap<string, WorkspaceCommitCollectionAdapter> = new Map(),
 ) {
@@ -251,8 +258,10 @@ export function createWorkspaceCommitRouter(
 
     // Validate the complete plan and authorization before the first write.
     for (const operation of plan.operations) {
-      const metadata = allSysBOMetadata[operation.entityKey as keyof typeof allSysBOMetadata];
       const service = services.get(operation.entityKey);
+      const metadata = apiContextRuntime.entityMetadata(
+        operation.entityKey,
+      ) as unknown as SysBOMetadata<SysBOEntity> | null;
       if (!metadata || !service)
         throw new ValidationAppError(
           `CommitPlan entity '${operation.entityKey}' has no registered transactional executor.`,
@@ -315,7 +324,9 @@ export function createWorkspaceCommitRouter(
         const operationStartedAt = performance.now();
         const original = originalByOperationId.get(operation.operationId);
         if (operation.kind === 'delete') {
-          await service.delete(operation.identity, actor);
+          await service.delete(operation.identity, actor, (root) =>
+            authorization.creatorDeletionEffects(subject, operation.entityKey, root),
+          );
           if (transactionId) {
             logTransactionWorkspaceOperationCompleted(transactionId, {
               operationId: operation.operationId,
@@ -375,6 +386,29 @@ export function createWorkspaceCommitRouter(
           if (resolved) values[key] = resolved;
         }
 
+        // Use the same authorized target predicate as ordinary CRUD. Workspace IDs
+        // must be resolved first so a reference to a preceding create is checked
+        // against the real, transaction-visible target record.
+        const effectiveMetadata = apiContextRuntime.entityMetadata(
+          operation.entityKey,
+        ) as SysBOMetadata<SysBOEntity> | null;
+        if (!effectiveMetadata)
+          throw new ValidationAppError(
+            `CommitPlan entity '${operation.entityKey}' is unavailable in this platform.`,
+            'This related record cannot be committed by this workspace.',
+          );
+        await assertReadableReferenceTargets(
+          effectiveMetadata,
+          subject,
+          authorization,
+          values,
+          original ? { ...original, ...values } : values,
+          original as Readonly<Record<string, unknown>> | undefined,
+          readBridgeTarget,
+          (key, record) =>
+            store.permitsPendingPlatformRecord(actor.userId, key, record.id, 'reference'),
+        );
+
         let persistedId: string;
         let persisted: SysBOEntity;
         if (operation.kind === 'create') {
@@ -386,7 +420,10 @@ export function createWorkspaceCommitRouter(
           idMap[`${operation.entityKey}:${operation.identity}`] = persistedId;
         } else {
           persistedId = operation.identity;
-          persisted = await service.update(operation.identity, values as never, actor);
+          const existing = await service.get(persistedId);
+          if (!existing) throw new NotFoundError(service.metadata.label, persistedId);
+          await authorization.assertCanUpdate(subject, operation.entityKey, existing, values);
+          persisted = await service.update(persistedId, values as never, actor);
         }
 
         // Binary fields use the same transactional service primitives as ordinary
@@ -430,7 +467,7 @@ export function createWorkspaceCommitRouter(
             persisted = await service.replacePictureItems(persistedId, key, replacement, actor);
           }
         }
-        results[operation.operationId] = persisted as unknown as Record<string, unknown>;
+        results[operation.operationId] = sanitize(persisted, service.metadata);
         if (transactionId) {
           const changes: TransactionSemanticChange[] = [];
           const pictures: TransactionPictureChange[] = [];

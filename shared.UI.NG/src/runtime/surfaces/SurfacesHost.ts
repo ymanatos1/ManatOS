@@ -9,8 +9,8 @@ import {
   output,
   ViewChild,
 } from '@angular/core';
-import type { ContextTreeRuntime, ManatOSRuntimeRootContext } from '@manatos/shared';
 import type {
+  Ctx2UiRoot,
   UiBusyRuntime,
   UiLanguageDefinition,
   UiPublicExternalAuthProvider,
@@ -28,7 +28,7 @@ import { NgUiSurfaceManager } from './uiSurfaceManager';
   template: '<ng-container #outlet />',
 })
 export class SurfacesHost implements AfterViewInit, OnDestroy {
-  readonly contextTree = input.required<ContextTreeRuntime<ManatOSRuntimeRootContext>>();
+  readonly nativeRoot = input<Ctx2UiRoot | null>(null);
   readonly busyRuntime = input.required<UiBusyRuntime>();
   readonly debuggerAllowed = input(false);
   readonly debuggerForeground = input(false);
@@ -37,6 +37,7 @@ export class SurfacesHost implements AfterViewInit, OnDestroy {
   readonly initialFontScalePercent = input(100);
   readonly languages = input<readonly UiLanguageDefinition[]>([]);
   readonly currentLanguage = input<UiLanguageDefinition | null>(null);
+  readonly outageRecoveryLanguage = input<UiLanguageDefinition | null>(null);
   readonly entityCapabilitiesFor = input<
     ((entityKey: string) => Readonly<Record<string, boolean>>) | null
   >(null);
@@ -62,7 +63,7 @@ export class SurfacesHost implements AfterViewInit, OnDestroy {
   constructor() {
     effect(() => {
       this.surfaces.configure({
-        contextTree: this.contextTree(),
+        nativeRoot: this.nativeRoot(),
         busyRuntime: this.busyRuntime(),
         debuggerAllowed: this.debuggerAllowed(),
         debuggerForeground: this.debuggerForeground(),
@@ -71,6 +72,7 @@ export class SurfacesHost implements AfterViewInit, OnDestroy {
         initialFontScalePercent: this.initialFontScalePercent(),
         languages: this.languages(),
         currentLanguage: this.currentLanguage(),
+        outageRecoveryLanguage: this.outageRecoveryLanguage(),
         entityCapabilitiesFor: this.entityCapabilitiesFor(),
         externalProvidersLoader: this.externalProvidersLoader(),
         signInHandler: this.signInHandler(),

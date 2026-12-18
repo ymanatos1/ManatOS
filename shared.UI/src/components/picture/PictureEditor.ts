@@ -1,4 +1,10 @@
-import { allSysBOUIMetadata, type SysBOUIPictureEditorMetadata } from '@manatos/shared';
+import {
+  allSysBOUIMetadata,
+  assertRecordSavingPictureValue,
+  type SysBOFieldMetadata,
+  type RecordSavingPictureUpload,
+  type SysBOUIPictureEditorMetadata,
+} from '@manatos/shared/modern';
 
 export interface PictureEditorPolicy {
   readonly maxSourceBytes: number;
@@ -22,8 +28,14 @@ export interface PendingPictureDescriptor {
 }
 
 /** Metadata is the sole authority; the editor is not an entity-specific form. */
-export function pictureEditorPolicy(entityKey: string, field: string): PictureEditorPolicy {
-  const entity = allSysBOUIMetadata[entityKey as keyof typeof allSysBOUIMetadata];
+export function pictureEditorPolicy(
+  entityKey: string,
+  field: string,
+  runtime?: Pick<import('../../runtime/ctx2-ui-root.js').Ctx2UiRoot, 'entityUIMetadata'>,
+): PictureEditorPolicy {
+  const entity = runtime
+    ? runtime.entityUIMetadata(entityKey)
+    : allSysBOUIMetadata[entityKey as keyof typeof allSysBOUIMetadata];
   const ui = entity?.uiViews?.[entity.defaultUIView ?? 'main']?.record;
   const overrides = (ui?.fieldOverrides?.[field] ?? entity?.record.fieldOverrides?.[field])
     ?.presentation?.pictureEditor as SysBOUIPictureEditorMetadata | undefined;
@@ -86,4 +98,47 @@ export class PicturePendingResources {
   clear(): void {
     this.items.clear();
   }
+}
+
+/** The canonical record payload contains upload bytes or retained identities,
+ * never client-side descriptor flags or temporary storage paths. */
+export function savingPictureValue(
+  field: SysBOFieldMetadata,
+  value: unknown,
+  resources: PicturePendingResources,
+): unknown {
+  const item = (
+    descriptor: unknown,
+    collection: boolean,
+  ): RecordSavingPictureUpload | { id: string } => {
+    if (!descriptor || typeof descriptor !== 'object')
+      throw new Error('Invalid picture descriptor.');
+    const picture = descriptor as Record<string, unknown>;
+    if (picture.pending === true) {
+      const prepared = typeof picture.id === 'string' ? resources.get(picture.id) : undefined;
+      if (
+        !prepared ||
+        picture.revision !== picture.id ||
+        picture.contentType !== prepared.contentType ||
+        picture.size !== prepared.size
+      )
+        throw new Error('Pending picture content is unavailable.');
+      return {
+        contentType: prepared.contentType as RecordSavingPictureUpload['contentType'],
+        dataBase64: prepared.dataBase64,
+      };
+    }
+    if (collection && typeof picture.id === 'string') return { id: picture.id };
+    throw new Error('Invalid picture change.');
+  };
+  const intent =
+    field.type === 'pictures'
+      ? Array.isArray(value)
+        ? value.map((descriptor) => item(descriptor, true))
+        : value
+      : value === null
+        ? null
+        : item(value, false);
+  assertRecordSavingPictureValue(field, intent);
+  return intent;
 }

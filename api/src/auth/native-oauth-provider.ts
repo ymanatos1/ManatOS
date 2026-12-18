@@ -4,7 +4,7 @@
  * Browser-host OAuth remains independent; moving both to a shared provider
  * package is a separate compatibility-sensitive migration.
  */
-import type { ExternalProviderKey } from '@manatos/shared';
+import type { ExternalProviderKey } from '@manatos/shared/modern';
 import type { RuntimeExternalAuthProvider } from '../services/sysbo/external-auth-provider-service.js';
 
 type Provider = RuntimeExternalAuthProvider;

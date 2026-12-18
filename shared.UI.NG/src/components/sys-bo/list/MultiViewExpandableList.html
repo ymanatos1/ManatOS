@@ -1,0 +1,40 @@
+@if (!selectorHost()) {
+<div #selector></div>
+}
+<!-- A single keyed child. A different mode never inherits another mode's row state. -->
+@for (view of presentation() ? [presentation()!] : []; track view.identity) {
+<ng-template #expandableRow let-row let-index="index" let-columns="columns">
+  <manatos-expandable-list-row
+    [row]="row"
+    [index]="index"
+    [columns]="columns"
+    [definition]="view.nestedRows"
+    [entityKey]="view.entityKey"
+    [language]="language()"
+    [references]="references()"
+    [runtime]="runtime()"
+    [loading]="view.selector.disabled"
+    (rowOpen)="open($event)"
+  />
+</ng-template>
+<manatos-list
+  [embeddedRowTemplate]="expandableRow"
+  [embeddedRows]="view.list.rows"
+  [embeddedColumns]="view.list.columns"
+  [embeddedEmptyText]="view.emptyText"
+  [embeddedEntityKey]="view.entityKey"
+  [embeddedLanguage]="language()"
+  [embeddedLayout]="view.view.layout"
+  [embeddedReferences]="references()"
+  [embeddedViewAction]="view.rowViewVisible"
+  [embeddedLoading]="view.selector.disabled"
+  [embeddedParentLoading]="parentLoading()"
+  [embeddedPaging]="view.paging"
+  [embeddedSortField]="view.state.sortField ?? null"
+  [embeddedSortDirection]="view.state.sortDirection ?? null"
+  (embeddedPageAction)="page($event.action, $event.value)"
+  (embeddedSort)="page('sort', $event)"
+/>
+} @empty {
+<p role="alert">{{ failureText() }}</p>
+}

@@ -93,9 +93,8 @@ export const PROTOCRM_PLATFORM: SysPlatform = {
       url: '/app-playground',
       order: 250,
       requiresEntityKeys: ['sys-applications'],
-      requiresEntityRead: 'sys-applications',
       visible: {
-        expression: '$user?.permissions.platforms.protocrm.capabilities.platformAccess ?? false',
+        expression: '$user?.permissions.platforms.protocrm?.capabilities.platformAccess ?? false',
       },
     },
     {

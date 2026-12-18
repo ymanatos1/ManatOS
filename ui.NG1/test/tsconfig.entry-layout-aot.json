@@ -1,0 +1,9 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "outDir": "../out-tsc/entry-layout-aot",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"]
+  },
+  "files": ["entry-layout-aot-main.ts"],
+  "include": []
+}

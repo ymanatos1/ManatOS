@@ -1,5 +1,5 @@
 import { multilingual } from '@manatos/shared-ui';
-import { type MetadataLanguage } from '@manatos/shared';
+import { type MetadataLanguage } from '@manatos/shared/modern';
 import {
   AfterViewInit,
   Component,
@@ -15,7 +15,6 @@ import {
 } from '@angular/core';
 
 import {
-  type ApplicationState,
   applyDocumentFontScale,
   BrowserUiPageContentSource,
   UI_DOCUMENTATION_PAGE,
@@ -28,6 +27,8 @@ import {
   type DocumentationPopupState,
   type UiTitleModel,
 } from '@manatos/shared-ui';
+
+import type { NgApplicationOwner } from '../../runtime/ng-debugger-context';
 
 import { FontScale } from '../preferences/FontScale';
 import { Footer } from '../shell/Footer';
@@ -44,7 +45,7 @@ import { SurfaceAction } from '../surfaces/SurfaceAction';
 export class DocumentationPopup implements AfterViewInit, OnDestroy {
   protected readonly multilingual = computed(() => multilingual(this.language(), []));
 
-  readonly state = input.required<ApplicationState>();
+  readonly state = input.required<NgApplicationOwner>();
   readonly initialLocation = input.required<DocumentationLocation>();
   readonly initialFontScalePercent = input.required<number>();
 

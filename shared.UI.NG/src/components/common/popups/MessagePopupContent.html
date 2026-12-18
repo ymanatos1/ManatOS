@@ -5,9 +5,11 @@
 >
   @if (popup().definition.id !== 'message.error') { @if (illustration(); as image) {
   <img class="message-semantic-illustration" [src]="image" alt="" aria-hidden="true" />
-  } }
+  } } @if (html() !== null) {
   <div class="message-semantic-text" [innerHTML]="html()"></div>
-  @if (loadError()) {
+  } @else if (fallbackText(); as text) {
+  <p class="message-semantic-text message-semantic-fallback">{{ text }}</p>
+  } @if (loadError()) {
   <p role="alert">{{ multilingual().MessageLoadError }}</p>
   } @if (trace(); as details) {
   <details data-popup-layout-id="message-details">

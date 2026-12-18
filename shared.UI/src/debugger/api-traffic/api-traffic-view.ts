@@ -1,3 +1,4 @@
+import type { ApiDiagnosticContextSnapshot, ApiDiagnosticLogEntry } from '@manatos/shared/modern';
 import {
   type ApiTrafficEntry,
   type ApiTrafficHistory,
@@ -19,9 +20,67 @@ export interface ApiTrafficViewFilter {
   readonly hiddenRoutes?: ReadonlySet<string>;
 }
 
+export type ApiTrafficDiagnosticTabId = `storageCtx-${number}` | `logFile-${number}`;
+export type ApiTrafficDiagnosticTab =
+  | {
+      readonly id: ApiTrafficDiagnosticTabId;
+      readonly label: string;
+      readonly kind: 'storage';
+      readonly context: ApiDiagnosticContextSnapshot;
+    }
+  | {
+      readonly id: ApiTrafficDiagnosticTabId;
+      readonly label: string;
+      readonly kind: 'logFile';
+      readonly logs: readonly ApiDiagnosticLogEntry[];
+    };
+
+/** Individual captured storage snapshots and file destinations. Never read arbitrary server paths. */
+export function projectApiTrafficDiagnosticTabs(
+  entry: ApiTrafficEntry,
+  storageLabel: string,
+): readonly ApiTrafficDiagnosticTab[] {
+  const diagnostics = entry.diagnostics;
+  if (!diagnostics) return [];
+  const files = new Map<string, ApiDiagnosticLogEntry[]>();
+  for (const log of diagnostics.logs) {
+    for (const file of new Set(log.diagnosticFiles ?? [])) {
+      const entries = files.get(file) ?? [];
+      entries.push(log);
+      files.set(file, entries);
+    }
+  }
+  return [
+    ...diagnostics.storageContexts.map((context, index) => ({
+      id: `storageCtx-${index}` as const,
+      label: `${storageLabel} ${index + 1}`,
+      kind: 'storage' as const,
+      context,
+    })),
+    ...[...files].map(([label, logs], index) => ({
+      id: `logFile-${index}` as const,
+      label,
+      kind: 'logFile' as const,
+      logs,
+    })),
+  ];
+}
+
 export interface ApiTrafficViewState {
   readonly pausedSnapshot: ApiTrafficSnapshot | null;
   readonly selectedId: number | null;
+}
+
+/** Both presenters must release retained details when recording authority changes. */
+export function reconcileApiTrafficView(
+  history: ApiTrafficHistory,
+  state: ApiTrafficViewState,
+  previousScopeGeneration: number,
+): ApiTrafficViewState {
+  const snapshot = history.snapshot();
+  if (!snapshot.available || previousScopeGeneration !== snapshot.scopeGeneration)
+    return { pausedSnapshot: null, selectedId: null };
+  return state;
 }
 
 export function toggleApiTrafficPause(
@@ -36,6 +95,7 @@ export function toggleApiTrafficPause(
     });
   }
 
+  if (!history.snapshot().available) return { pausedSnapshot: null, selectedId: null };
   return Object.freeze({
     pausedSnapshot: history.snapshot(),
     selectedId: state.selectedId,
@@ -49,7 +109,7 @@ export function clearApiTrafficView(
   const paused = state.pausedSnapshot !== null;
   history.clear();
   return Object.freeze({
-    pausedSnapshot: paused ? history.snapshot() : null,
+    pausedSnapshot: paused && history.snapshot().available ? history.snapshot() : null,
     selectedId: null,
   });
 }
@@ -115,6 +175,22 @@ export function projectApiTrafficTransactionEntries(
 ): readonly ApiTrafficEntry[] {
   if (!transactionId) return [];
   return entries.filter((entry) => entry.transactionId === transactionId);
+}
+
+/** Lifecycle events already captured by requests belonging to this transaction. */
+export function projectApiTrafficTransactionLogs(
+  entries: readonly ApiTrafficEntry[],
+  transactionId: string,
+): readonly ApiDiagnosticLogEntry[] {
+  const unique = new Map<string, ApiDiagnosticLogEntry>();
+  for (const entry of entries) {
+    for (const log of entry.diagnostics?.logs ?? []) {
+      if (log.transactionId === transactionId && typeof log.transactionEvent === 'string') {
+        unique.set(JSON.stringify(log), log);
+      }
+    }
+  }
+  return [...unique.values()].sort((a, b) => a.timestamp.localeCompare(b.timestamp));
 }
 
 /**

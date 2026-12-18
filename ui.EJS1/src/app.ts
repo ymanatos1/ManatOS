@@ -4,14 +4,19 @@ import { dirname, extname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import express, { type Express } from 'express';
+import {
+  MANATOS_API_DIAGNOSTICS_ENVELOPE_HEADER,
+  MANATOS_API_DIAGNOSTICS_HEADER,
+} from '@manatos/shared/modern';
 
 import type { Ejs1Config } from './config.js';
 import { createEjs1AuthRouter } from './auth-router.js';
 
 import {
   multilingual,
-  ApplicationState,
+  Ctx2ApplicationState,
   DEFAULT_UI_THEME,
+  UI_API_REQUEST_TIMEOUT_MS,
   createTransientUiStateRuntime,
   UI_DOCUMENTATION_PAGE,
   UI_ERROR_PAGE,
@@ -30,7 +35,12 @@ import {
   uiFieldBehavior,
   resolveUiPlatformIdentity,
 } from '@manatos/shared-ui';
-import { NodeUiPageContentSource, RepositoryDocumentationSource } from '@manatos/shared-ui/node';
+import {
+  fetchUiHostTransport,
+  withUiHostResponseDeadline,
+  NodeUiPageContentSource,
+  RepositoryDocumentationSource,
+} from '@manatos/shared-ui/node';
 
 import {
   renderPageHost,
@@ -53,6 +63,7 @@ import {
 } from '@manatos/shared-ui-ejs';
 
 const uiRoot = fileURLToPath(new URL('../', import.meta.url));
+const richTextAssets = resolve(uiRoot, '../shared.UI/dist/browser/rich-text');
 const sharedUiEjsStylesRoot = fileURLToPath(
   new URL('../../shared.UI.EJS/assets/styles/', import.meta.url),
 );
@@ -74,12 +85,14 @@ const proxyRequestHeaderNames = new Set([
   'authorization',
   'content-type',
   'cookie',
-  'x-manatos-diagnostics',
+  MANATOS_API_DIAGNOSTICS_HEADER,
+  'x-manatos-platform-id',
   'x-manatos-transaction-id',
   'x-request-id',
 ]);
 
 const proxyResponseHeaderNames = new Set([
+  MANATOS_API_DIAGNOSTICS_ENVELOPE_HEADER,
   'cache-control',
   'content-type',
   'etag',
@@ -88,6 +101,8 @@ const proxyResponseHeaderNames = new Set([
   'retry-after',
   'x-manatos-transaction-id',
   'x-request-id',
+  'x-manatos-api-run-id',
+  'x-manatos-api-internal-id',
 ]);
 
 function createProxyRequestHeaders(request: express.Request): Headers {
@@ -123,8 +138,8 @@ function copyProxyResponseHeaders(upstream: Response, response: express.Response
   // API Set-Cookie headers into the trusted EJS1 browser origin.
 }
 
-function createInitialApplicationState(): ApplicationState {
-  return new ApplicationState('EJS', '1', createTransientUiStateRuntime());
+function createInitialApplicationState(): Ctx2ApplicationState {
+  return new Ctx2ApplicationState('EJS', '1', createTransientUiStateRuntime());
 }
 
 function appendClientRuntimeDiagnostic(event: unknown): void {
@@ -148,34 +163,52 @@ async function proxyApiRequest(
   const target = `${apiBaseUrl}${request.originalUrl}`;
 
   try {
-    const headers = createProxyRequestHeaders(request);
+    const { upstream, bytes } = await withUiHostResponseDeadline(
+      response,
+      UI_API_REQUEST_TIMEOUT_MS,
+      async (signal) => {
+        const init: RequestInit = {
+          method: request.method,
+          headers: createProxyRequestHeaders(request),
+          signal,
+        };
 
-    const init: RequestInit = {
-      method: request.method,
-      headers,
-    };
+        if (request.method !== 'GET' && request.method !== 'HEAD') {
+          init.body = JSON.stringify(request.body ?? {});
+        }
 
-    if (request.method !== 'GET' && request.method !== 'HEAD') {
-      init.body = JSON.stringify(request.body ?? {});
-    }
-
-    const upstream = await fetch(target, init);
-
-    response.status(upstream.status);
-
-    copyProxyResponseHeaders(upstream, response);
-
-    response.send(Buffer.from(await upstream.arrayBuffer()));
-  } catch {
-    response.status(503).json({
-      success: false,
-      errorMessage: 'API unavailable.',
-      error: {
-        code: 'API_UNAVAILABLE',
-        message: 'API unavailable.',
-        retryable: true,
+        const exchange = await fetchUiHostTransport('host-proxy', target, init);
+        return {
+          upstream: exchange.response,
+          bytes: await exchange.read((value) => value.arrayBuffer()),
+        };
       },
-    });
+    );
+
+    if (response.destroyed || response.writableEnded) return;
+    response.status(upstream.status);
+    copyProxyResponseHeaders(upstream, response);
+    response.send(Buffer.from(bytes));
+  } catch {
+    if (response.destroyed || response.writableEnded) return;
+    if (response.headersSent) {
+      response.destroy();
+      return;
+    }
+    // Never publish upstream headers for a failed or incomplete exchange.
+    for (const name of proxyResponseHeaderNames) response.removeHeader(name);
+    response
+      .set('Cache-Control', 'no-store')
+      .status(503)
+      .json({
+        success: false,
+        errorMessage: 'API unavailable.',
+        error: {
+          code: 'API_UNAVAILABLE',
+          message: 'API unavailable.',
+          retryable: request.method === 'GET' || request.method === 'HEAD',
+        },
+      });
   }
 }
 
@@ -202,7 +235,16 @@ function resourceFailureStatus(error: unknown): number {
 
 export function createUiApp(
   config: Pick<Ejs1Config, 'nodeEnv' | 'apiBaseUrl' | 'documentationRepositoryRoot'> &
-    Partial<Pick<Ejs1Config, 'authDelegationSecret' | 'internalApiKey' | 'publicBaseUrl'>>,
+    Partial<
+      Pick<
+        Ejs1Config,
+        | 'authDelegationSecret'
+        | 'internalApiKey'
+        | 'publicBaseUrl'
+        | 'allowAdminEmailVerification'
+        | 'uiPort'
+      >
+    >,
 ): Express {
   const app = express();
 
@@ -214,18 +256,26 @@ export function createUiApp(
   app.set('view engine', 'ejs');
   app.set('views', resolve(uiRoot, 'views'));
 
-  app.use(express.json({ limit: '2mb' }));
+  const ordinaryJson = express.json({ limit: '2mb' });
+  app.use((req, res, next) =>
+    req.method === 'POST' && /^\/_manatos\/auth\/resources\/entry-save\/[^/]+$/.test(req.path)
+      ? next()
+      : ordinaryJson(req, res, next),
+  );
 
   // Identity/session transport is served exclusively on the same-origin host.
   // No API bearer token or delegation secret is exposed to the browser.
   if (config.authDelegationSecret) {
     const authRouter = createEjs1AuthRouter(
-      { ...config, uiPort: 0, publicBaseUrl: config.publicBaseUrl ?? undefined } as Ejs1Config,
+      { ...config, uiPort: config.uiPort ?? 0 } as Ejs1Config,
       (oauthRouter) => app.use('/auth/oauth', oauthRouter),
     );
     app.use('/_manatos/auth', authRouter);
     // Protect direct HTTP entity-page requests before the SSR catch-all.
-    app.use(['/bo', '/configuration', '/system-settings'], authRouter.requireProtectedPage);
+    app.use(
+      ['/bo', '/account', '/configuration', '/system-settings'],
+      authRouter.requireProtectedPage,
+    );
   }
 
   app.get('/favicon.ico', (_request, response) => {
@@ -236,6 +286,7 @@ export function createUiApp(
   app.use('/vendor/bootstrap/css', express.static(bootstrapStylesRoot));
   app.use('/vendor/bootstrap-icons', express.static(bootstrapIconsRoot));
   app.use('/shared-ui-ejs/styles', express.static(sharedUiEjsStylesRoot));
+  app.use('/_manatos/rich-text', express.static(richTextAssets));
 
   app.use('/_manatos/pages', async (request, response, next) => {
     if (request.method !== 'GET' && request.method !== 'HEAD') {
@@ -300,13 +351,9 @@ export function createUiApp(
     }),
   );
 
-  app.all('/api/*path', (request, response) => {
-    void proxyApiRequest(request, response, config.apiBaseUrl);
-  });
-
-  app.all('/health', (request, response) => {
-    void proxyApiRequest(request, response, config.apiBaseUrl);
-  });
+  app.all(['/api/*path', '/health'], (request, response) =>
+    proxyApiRequest(request, response, config.apiBaseUrl),
+  );
 
   app.post('/debug/ui-runtime/diagnostic', (request, response) => {
     if (config.nodeEnv === 'production') {
@@ -523,9 +570,7 @@ export function createUiApp(
 
   app.get(
     ['/', '/company', '/privacy', '/terms', '/documentation', '/platform', '/platform/:platformId'],
-    (request, response) => {
-      void renderPageResponse(request, response);
-    },
+    (request, response) => renderPageResponse(request, response),
   );
 
   app.use((request, response, next) => {
@@ -539,7 +584,9 @@ export function createUiApp(
       return next();
     }
 
-    void renderPageResponse(request, response);
+    // Express 5 must receive the Promise so failed SSR cannot become an
+    // unhandled rejection that terminates the EJS1 UI host.
+    return renderPageResponse(request, response);
   });
 
   app.use((_request, response) => response.sendStatus(404));

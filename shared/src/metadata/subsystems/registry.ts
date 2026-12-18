@@ -1,25 +1,35 @@
 import type { CompanyInfo, SysPlatform } from '../../platforms/types.js';
-import { allManatOSObjectMetadata, allSysBOMetadata } from '../bo/registry.js';
-import { AUTH_SUBSYSTEM } from './manatos/auth.js';
-import { CONFIGURATION_SUBSYSTEM } from './manatos/configuration.js';
-import { CONTACTS_SUBSYSTEM } from './manatos/contacts.js';
-import { LICENSING_SUBSYSTEM } from './manatos/licensing.js';
-import { PRINCIPALS_SUBSYSTEM } from './manatos/principals.js';
-import { PROTOCRM_APPLICATIONS_SUBSYSTEM } from './platforms/protocrm/applications.js';
-import { PANOPTES_SURVEILLANCE_SUBSYSTEM } from './platforms/panoptes/surveillance.js';
-import type { ManatOSSubsystemMetadata } from './types.js';
+import {
+  allManatOSObjectDeclarations,
+  allManatOSEntityDeclarations,
+  allManatOSSubsystemDeclarations,
+} from './object-catalogue.js';
+import type { ManatOSSubsystemMetadata, ManatOSEntityExtensionMetadata } from './types.js';
 
-export const allManatOSSubsystemMetadata = {
-  [AUTH_SUBSYSTEM.key]: AUTH_SUBSYSTEM,
-  [CONTACTS_SUBSYSTEM.key]: CONTACTS_SUBSYSTEM,
-  [PRINCIPALS_SUBSYSTEM.key]: PRINCIPALS_SUBSYSTEM,
-  [LICENSING_SUBSYSTEM.key]: LICENSING_SUBSYSTEM,
-  [CONFIGURATION_SUBSYSTEM.key]: CONFIGURATION_SUBSYSTEM,
-  [PROTOCRM_APPLICATIONS_SUBSYSTEM.key]: PROTOCRM_APPLICATIONS_SUBSYSTEM,
-  [PANOPTES_SURVEILLANCE_SUBSYSTEM.key]: PANOPTES_SURVEILLANCE_SUBSYSTEM,
-} as const satisfies Readonly<Record<string, ManatOSSubsystemMetadata>>;
+export type ManatOSSubsystemKey =
+  (typeof allManatOSSubsystemDeclarations)[number]['subsystem']['key'];
 
-export type ManatOSSubsystemKey = keyof typeof allManatOSSubsystemMetadata;
+export const allManatOSSubsystemMetadata = Object.freeze(
+  Object.fromEntries(
+    allManatOSSubsystemDeclarations.map(({ subsystem }) => [subsystem.key, subsystem]),
+  ),
+) as Readonly<Record<ManatOSSubsystemKey, ManatOSSubsystemMetadata>>;
+
+for (const declaration of Object.values(allManatOSObjectDeclarations)) {
+  if (!Object.hasOwn(allManatOSSubsystemMetadata, declaration.subsystem)) {
+    throw new Error(
+      `Canonical object ${declaration.key} targets unknown subsystem ${declaration.subsystem}`,
+    );
+  }
+}
+
+/** Ownership follows the canonical declaration, including entities with extensions. */
+export function objectSubsystemOwner(objectKey: string) {
+  const declaration = allManatOSObjectDeclarations[objectKey];
+  return declaration
+    ? allManatOSSubsystemMetadata[declaration.subsystem as ManatOSSubsystemKey]?.owner
+    : undefined;
+}
 
 function subsystemMetadataValues(): readonly ManatOSSubsystemMetadata[] {
   return Object.values(allManatOSSubsystemMetadata) as readonly ManatOSSubsystemMetadata[];
@@ -32,6 +42,21 @@ export function effectiveEnumKeys(company: CompanyInfo, platform: SysPlatform | 
       .filter((subsystem) => selected.has(subsystem.key))
       .flatMap((subsystem) => Object.keys(subsystem.enums ?? {})),
   );
+}
+
+/** Platform-selected extensions of one existing logical entity, in subsystem order. */
+export function effectiveEntityExtensions(
+  company: CompanyInfo,
+  platform: SysPlatform | null,
+  objectKey: string,
+): readonly ManatOSEntityExtensionMetadata[] {
+  const selected = selectedSubsystemKeys(company, platform);
+  return subsystemMetadataValues()
+    .filter((subsystem) => selected.has(subsystem.key))
+    .flatMap((subsystem) => {
+      const extension = subsystem.entityExtensions?.[objectKey];
+      return extension ? [extension] : [];
+    });
 }
 
 function isCompanySubsystem(key: string): boolean {
@@ -59,10 +84,10 @@ export function selectedSubsystemKeys(
 }
 
 function objectRequiredSubsystems(
-  metadata: (typeof allManatOSObjectMetadata)[keyof typeof allManatOSObjectMetadata],
+  declaration: (typeof allManatOSObjectDeclarations)[keyof typeof allManatOSObjectDeclarations],
 ) {
   return new Set(
-    Object.values(metadata.relationships ?? {}).flatMap((relationship) =>
+    Object.values(declaration.metadata.relationships ?? {}).flatMap((relationship) =>
       relationship.requiredSubsystems ? [...relationship.requiredSubsystems] : [],
     ),
   );
@@ -75,7 +100,7 @@ export function effectiveObjectKeys(
 ): Set<string> {
   const selected = selectedSubsystemKeys(company, platform);
   return new Set(
-    Object.values(allManatOSObjectMetadata)
+    Object.values(allManatOSObjectDeclarations)
       .filter(
         (metadata) =>
           selected.has(metadata.subsystem) &&
@@ -92,9 +117,12 @@ export function effectiveEntityKeys(
 ): Set<string> {
   const objects = effectiveObjectKeys(company, platform);
   return new Set(
-    Object.values(allSysBOMetadata)
-      .filter((metadata) => objects.has(metadata.key) && metadata.exposure !== 'internal')
-      .map((metadata) => metadata.key),
+    Object.values(allManatOSEntityDeclarations)
+      .filter(
+        (declaration) =>
+          objects.has(declaration.key) && declaration.metadata.exposure !== 'internal',
+      )
+      .map((declaration) => declaration.key),
   );
 }
 
@@ -132,7 +160,7 @@ export function subsystemContextCatalogue(
             ...subsystem,
             selected: selected.has(subsystem.key),
             entities: Object.freeze(
-              Object.values(allManatOSObjectMetadata)
+              Object.values(allManatOSObjectDeclarations)
                 .filter((metadata) => metadata.subsystem === subsystem.key)
                 .map((metadata) => metadata.key),
             ),

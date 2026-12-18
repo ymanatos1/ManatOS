@@ -1,4 +1,5 @@
-import { Component, HostListener, computed, input, output, signal } from '@angular/core';
+import { resolveMetadataText } from '@manatos/shared/modern';
+import { Component, ElementRef, HostListener, inject, input, output, signal } from '@angular/core';
 import type { UiEntryUIViewOption } from '@manatos/shared-ui';
 
 /** Caption-owned control; selected view and mode remain owned by the Entry runtime. */
@@ -8,6 +9,12 @@ import type { UiEntryUIViewOption } from '@manatos/shared-ui';
   templateUrl: './EntryUIViewSelector.html',
 })
 export class EntryUIViewSelector {
+  private readonly host = inject(ElementRef<HTMLElement>);
+  /** Resolve native presentation text without changing UIS state. */
+  protected uiText(key: string, language: 'EN' | 'EL'): string {
+    return resolveMetadataText(`@UIS.${key}`, language);
+  }
+
   readonly views = input.required<readonly UiEntryUIViewOption[]>();
   readonly selected = input.required<string>();
   readonly language = input<'EN' | 'EL'>('EN');
@@ -15,9 +22,6 @@ export class EntryUIViewSelector {
   readonly error = input('');
   readonly selectedChange = output<string>();
   protected readonly open = signal(false);
-  protected readonly selectedLabel = computed(
-    () => this.views().find((option) => option.key === this.selected())?.label ?? this.selected(),
-  );
   protected select(key: string): void {
     this.open.set(false);
     if (this.busy()) return;
@@ -28,10 +32,7 @@ export class EntryUIViewSelector {
   }
   @HostListener('document:click', ['$event'])
   protected dismissOutside(event: MouseEvent): void {
-    if (
-      !(event.target instanceof Element) ||
-      !event.target.closest('manatos-entry-ui-view-selector')
-    )
+    if (!(event.target instanceof Node) || !this.host.nativeElement.contains(event.target))
       this.open.set(false);
   }
   @HostListener('document:keydown.escape')

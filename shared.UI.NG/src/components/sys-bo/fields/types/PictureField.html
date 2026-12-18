@@ -5,8 +5,8 @@
       class="manatos-picture-thumbnail"
       (click)="choose()"
       [disabled]="field().readOnly"
-      [attr.aria-label]="field().language === 'EL' ? (source() ? 'Αντικατάσταση εικόνας' : 'Επιλογή εικόνας') : (source() ? 'Click to replace picture' : 'Click to choose picture')"
-      [attr.title]="field().language === 'EL' ? (source() ? 'Κλικ για αντικατάσταση εικόνας' : 'Κλικ για επιλογή εικόνας') : (source() ? 'Click to replace picture' : 'Click to choose picture')"
+      [attr.aria-label]="source() ? uiText('PictureClickReplacePicture') : uiText('PictureClickChoosePicture')"
+      [attr.title]="source() ? uiText('PictureClickReplaceImage') : uiText('PictureClickChooseImage')"
     >
       @if (source(); as src) {
       <img data-entry-photo-thumbnail [src]="src" [alt]="field().label" loading="lazy" />
@@ -18,7 +18,7 @@
       <span
         class="manatos-picture-launch-feedback"
         role="status"
-        [attr.aria-label]="field().language === 'EL' ? 'Άνοιγμα επιλογής αρχείου…' : 'Opening file chooser…'"
+        [attr.aria-label]="uiText('PictureOpeningFileChooser')"
       >
         <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
       </span>
@@ -29,8 +29,8 @@
       type="button"
       class="manatos-picture-delete"
       (click)="remove($event)"
-      [attr.aria-label]="field().language === 'EL' ? 'Διαγραφή φωτογραφίας' : 'Delete photo'"
-      [attr.title]="field().language === 'EL' ? 'Διαγραφή φωτογραφίας' : 'Delete photo'"
+      [attr.aria-label]="uiText('PictureDeletePhoto')"
+      [attr.title]="uiText('PictureDeletePhoto')"
     >
       <i class="bi bi-trash" aria-hidden="true"></i>
     </button>
@@ -40,14 +40,14 @@
       <div
         class="manatos-picture-history-actions"
         role="group"
-        [attr.aria-label]="field().language === 'EL' ? 'Ιστορικό επεξεργασίας' : 'Edit history'"
+        [attr.aria-label]="uiText('PictureEditHistory')"
       >
         <button
           type="button"
           (click)="undo()"
           [disabled]="!undoReady()"
-          [attr.title]="field().language === 'EL' ? 'Αναίρεση' : 'Undo'"
-          [attr.aria-label]="field().language === 'EL' ? 'Αναίρεση' : 'Undo'"
+          [attr.title]="uiText('PictureUndo')"
+          [attr.aria-label]="uiText('PictureUndo')"
         >
           <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i>
         </button>
@@ -55,8 +55,8 @@
           type="button"
           (click)="redo()"
           [disabled]="!redoReady()"
-          [attr.title]="field().language === 'EL' ? 'Επανάληψη' : 'Redo'"
-          [attr.aria-label]="field().language === 'EL' ? 'Επανάληψη' : 'Redo'"
+          [attr.title]="uiText('PictureRedo')"
+          [attr.aria-label]="uiText('PictureRedo')"
         >
           <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>
         </button>

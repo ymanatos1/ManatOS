@@ -18,7 +18,7 @@ import {
 } from './storage/StorageParts.js';
 import { storageTabComponents } from './storage/StorageTabComponents.js';
 import { defineStoragePopup } from './storage/StoragePopupDefinition.js';
-import { localizeStorage } from './storage/StorageLocale.js';
+import { localizeLegacyStorageMetadata, resolveMetadataText } from '@manatos/shared/modern';
 
 /** One standard UIS popup/#level; EJS tabs own their native templates and embedded children. */
 export class StorageWizardPopup extends PopupBase {
@@ -62,7 +62,7 @@ export class StorageWizardPopup extends PopupBase {
       new UiBrowserAdministrationClient(),
       (tabId) => this.popupRuntime?.acknowledgeTab(tabId),
       () => {
-        this.popupRuntime?.setNotice(this.t('Configuration saved.', 'Η ρύθμιση αποθηκεύτηκε.'));
+        this.popupRuntime?.setNotice(this.t('@SETTINGS.StorageConfigurationSaved'));
         this.popupRuntime?.commitBaseline();
         this.saved?.();
       },
@@ -96,7 +96,13 @@ export class StorageWizardPopup extends PopupBase {
       (tab.id === 'configuration' ? 'Configuration' : tab.title.title);
     return {
       ...tab.title,
-      title: typeof label === 'string' ? localizeStorage(label, this.owner.language()) : label,
+      title:
+        typeof label === 'string'
+          ? resolveMetadataText(
+              localizeLegacyStorageMetadata(label, this.owner.language()),
+              this.owner.language(),
+            )
+          : label,
     };
   }
 
@@ -116,8 +122,12 @@ export class StorageWizardPopup extends PopupBase {
     return '';
   }
 
-  private t(en: string, el: string): string {
-    return this.owner.language() === 'EL' ? el : en;
+  private t(reference: string, legacyGreek?: string): string {
+    return reference.startsWith('@')
+      ? resolveMetadataText(reference, this.owner.language())
+      : this.owner.language() === 'EL'
+        ? (legacyGreek ?? reference)
+        : reference;
   }
 
   onSaved(callback: () => void): void {
@@ -361,7 +371,7 @@ export class StorageWizardPopup extends PopupBase {
           this.owner.requestClose('flow', null);
         },
         this.manager,
-        { ownerLabel: this.t('Storage configuration', 'Ρύθμιση αποθήκευσης') },
+        { ownerLabel: this.t('@SETTINGS.StorageStorageConfiguration') },
       );
       return;
     }

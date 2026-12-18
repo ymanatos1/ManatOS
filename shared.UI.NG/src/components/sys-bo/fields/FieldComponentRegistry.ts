@@ -4,7 +4,7 @@
  * never requires modifying a parent template or adding a type switch.
  */
 import type { Type } from '@angular/core';
-import type { SysBOFieldType } from '@manatos/shared';
+import type { SysBOFieldType } from '@manatos/shared/modern';
 import { BooleanField } from './types/BooleanField';
 import { DateField } from './types/DateField';
 import { DatetimeField } from './types/DatetimeField';

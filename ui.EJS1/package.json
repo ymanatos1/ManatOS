@@ -8,7 +8,8 @@
     "build": "npm run build:browser && tsc -p tsconfig.json",
     "build:browser": "esbuild src/browser.ts --bundle --format=esm --platform=browser --target=es2022 --outfile=public/dist/manatos-runtime.js",
     "start": "node dist/server.js",
-    "test": "vitest run"
+    "test": "vitest run && npm run test:ctx2-ssr",
+    "test:ctx2-ssr": "node --test test/ctx2-ejs1-ssr-owner.contract.mjs test/ctx2-ejs1-round1-strict-boundary.contract.mjs"
   },
   "dependencies": {
     "@manatos/shared-ui": "0.1.0",

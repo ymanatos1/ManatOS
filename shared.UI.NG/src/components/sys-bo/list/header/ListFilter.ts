@@ -1,3 +1,4 @@
+import { resolveMetadataText } from '@manatos/shared/modern';
 import {
   AfterViewChecked,
   Component,
@@ -22,6 +23,11 @@ import { UiTransientMenuCoordinator } from '../../../../runtime/surfaces/Transie
   templateUrl: './ListFilter.html',
 })
 export class ListFilter implements AfterViewChecked, OnDestroy {
+  /** Resolve native presentation text without changing UIS state. */
+  protected uiText(key: string, language: 'EN' | 'EL'): string {
+    return resolveMetadataText(`@UIS.${key}`, language);
+  }
+
   private observedPanel: HTMLElement | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private readonly filterPanel = viewChild<ElementRef<HTMLElement>>('filterPanel');

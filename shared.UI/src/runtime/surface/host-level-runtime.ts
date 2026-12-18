@@ -10,24 +10,14 @@
  */
 import { ContextTreeRuntime, type ManatOSRuntimeRootContext } from '@manatos/shared';
 import { disposeUiSurfaceResources } from './lifecycle.js';
-import type { UiSurfaceInvocation } from './invocation.js';
+import type { UiSurfaceInvocation, UiEntityInvocation } from './invocation.js';
 import {
   UiSurfaceHostRuntime,
   assertUiSurfaceRootAvailable,
   resolveUiSurfaceParentPath,
 } from './host-runtime.js';
 
-/** Narrow content-to-Surface contract. Content never creates, replaces, or disposes its Host. */
-export interface UiSurfaceContentContext<
-  T extends { control: object; state: object; layout: object; data: object },
-> {
-  readonly levelPath: string;
-  readonly level: T;
-  subscribe(listener: (level: T) => void, label: string): () => void;
-  set(relativePath: string, value: unknown): void;
-  /** Single CTX revision for a coordinated state/data resource transition. */
-  publish(state: T['state'], data: T['data']): void;
-}
+export type { UiSurfaceContentContext } from './content-contract.js';
 
 /** Generic lifecycle owner for a page-hosted semantic UI level. Content components supply only their subtrees. */
 export class UiHostLevelRuntime<
@@ -44,7 +34,7 @@ export class UiHostLevelRuntime<
       host: 'page' | 'popup';
       kind: string;
       instanceId: string;
-      invocation: UiSurfaceInvocation;
+      invocation: UiSurfaceInvocation | UiEntityInvocation;
     },
     initialize: () => { state: T['state']; layout: T['layout']; data: T['data'] },
     private readonly releaseContent?: () => void,

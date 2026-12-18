@@ -1,6 +1,6 @@
 import { Router } from 'express';
 
-import { SysBOUserRole } from '@manatos/shared';
+import { SysBOUserRole } from '@manatos/shared/modern';
 
 import { requireAuthenticated, requireRole } from '../../auth/auth-middleware.js';
 import type { SysBOExtAuthProviderService } from '../../services/sysbo/external-auth-provider-service.js';

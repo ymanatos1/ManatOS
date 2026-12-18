@@ -1,6 +1,7 @@
-import type { ContextTreeRuntime, ManatOSRuntimeRootContext } from '@manatos/shared';
+import type { Ctx2Node } from '@manatos/shared/context2';
+import { Ctx2UiRoot } from '../runtime/ctx2-ui-root.js';
 import type { UiSurfaceHandle, UiSurfaceManager } from '../runtime/surface/uiSurfaceManager.js';
-import type { UiPopupLevel } from '../popups/popup-runtime.js';
+import type { UiPopupLevel } from '../popups/popup-contracts.js';
 import type { SessionHandler } from './auth/sessionHandler.js';
 import type { ApiHandler } from '../api/apiHandler.js';
 import { SignInFlow } from './auth/signinFlow.js';
@@ -25,6 +26,8 @@ export interface FlowStepOutcome {
 }
 export interface UiFlow {
   steps(): readonly FlowStepDefinition[];
+  /** Optional post-completion presentation, after all Flow ownership is retired. */
+  afterCompletion?(): void;
 }
 export type UiFlowFactory = (params: Readonly<Record<string, unknown>>) => UiFlow;
 
@@ -64,31 +67,124 @@ function validateId(id: string): void {
   }
 }
 
-function createStep(id: string, children: readonly string[] = []): FlowStepContext {
-  validateId(id);
-  const steps: Record<string, FlowStepContext> = Object.create(null);
-  for (const child of children) {
-    validateId(child);
-    if (Object.hasOwn(steps, child)) throw new Error(`Duplicate Flow substep: ${child}`);
-    steps[child] = createStep(child);
-  }
-  return {
-    control: {
-      host: 'flow',
-      kind: 'step',
-      id,
-      status: 'pending',
-      startedAt: null,
-      endedAt: null,
-      error: null,
-    },
-    data: {},
-    ...(children.length ? { steps } : {}),
-  };
+/** Storage contract shared with the isolated historical Flow oracle. */
+export interface FlowStorage {
+  signedIn(): boolean;
+  open(name: string, flowId: string, steps: readonly FlowStepDefinition[]): void;
+  owns(flowId: string): boolean;
+  hasStep(path: string): boolean;
+  current(): string | null;
+  transition(
+    path: string,
+    status: FlowStepStatus,
+    error: string | null,
+    current?: string | null,
+  ): void;
+  close(flowId: string): void;
 }
 
-/** Execution-local capability: steps never mutate CTX paths or own CTX lifetime. */
-/** Flow registers bindings; FlowRunner owns dispatch, CTX transitions and step status. */
+/** Only the storage/access path changes for native CTX2; no raw Flow shadow. */
+class NativeFlowStorage implements FlowStorage {
+  private control: Ctx2Node | null = null;
+  private readonly steps = new Map<string, Ctx2Node>();
+  constructor(private readonly root: Ctx2UiRoot) {}
+  signedIn(): boolean {
+    return typeof this.root.context.getNode('$user.fields.id.value')?.getValue() === 'string';
+  }
+  owns(flowId: string): boolean {
+    return (
+      this.control !== null &&
+      this.root.context.getNode(`${FLOW_PATH}.control`) === this.control &&
+      this.control.getChild('instanceId')?.getValue() === flowId
+    );
+  }
+  current(): string | null {
+    if (!this.control || this.root.context.getNode(`${FLOW_PATH}.control`) !== this.control)
+      return null;
+    const pointer = this.control.getChild('currentStep')?.getValue();
+    return pointer &&
+      typeof pointer === 'object' &&
+      'kind' in pointer &&
+      pointer.kind === 'pointer' &&
+      'value' in pointer &&
+      typeof pointer.value === 'string'
+      ? pointer.value
+      : null;
+  }
+  hasStep(path: string): boolean {
+    const step = this.steps.get(path);
+    return Boolean(
+      step &&
+      this.root.context.getNode(path) === step &&
+      this.control &&
+      this.root.context.getNode(`${FLOW_PATH}.control`) === this.control,
+    );
+  }
+  open(name: string, flowId: string, definitions: readonly FlowStepDefinition[]): void {
+    if (!this.root.isReady) throw new Error('Native UI root is not ready for Flow');
+    this.steps.clear();
+    const native = this.root.context;
+    try {
+      native.mutate('consolidated', () => {
+        const flow = this.root.host.createFlow(name, flowId);
+        this.control = flow.getChild('control');
+        if (!this.control) throw new Error('Flow control was not constructed');
+        for (const definition of definitions) {
+          const parent = this.root.host.createFlowStep(definition.id);
+          this.steps.set(`${FLOW_PATH}.steps.${definition.id}`, parent);
+          for (const id of definition.children ?? []) {
+            const child = this.root.host.createFlowStep(id, parent);
+            this.steps.set(`${FLOW_PATH}.steps.${definition.id}.steps.${id}`, child);
+          }
+        }
+      });
+      if (!this.owns(flowId) || [...this.steps].some(([path]) => !this.hasStep(path))) {
+        throw new Error('Flow owner was retired during initial publication');
+      }
+    } catch (error) {
+      // Consolidated publication is NOT ACID: clean up only our actual owner.
+      if (this.owns(flowId)) this.root.host.closeFlow();
+      this.control = null;
+      this.steps.clear();
+      throw error;
+    }
+  }
+  transition(
+    path: string,
+    status: FlowStepStatus,
+    error: string | null,
+    current?: string | null,
+  ): void {
+    const control = this.control;
+    if (!control || !this.hasStep(path)) return;
+    const stepControl = this.steps.get(path)?.getChild('control');
+    if (!stepControl) return;
+    this.root.context.mutate('consolidated', () => {
+      if (this.root.context.getNode(`${FLOW_PATH}.control`) !== control || !this.hasStep(path))
+        return;
+      if (current !== undefined) {
+        control
+          .getChild('currentStep')
+          ?.setValue(current ? { kind: 'pointer', value: current } : null);
+      }
+      const leaf = (key: string) => stepControl.getChild(key);
+      const started = leaf('startedAt')?.getValue() ?? null;
+      leaf('status')?.setValue(status);
+      leaf('startedAt')?.setValue(status === 'running' ? new Date().toISOString() : started);
+      leaf('endedAt')?.setValue(
+        ['completed', 'failed', 'cancelled'].includes(status) ? new Date().toISOString() : null,
+      );
+      leaf('error')?.setValue(error);
+    });
+  }
+  close(flowId: string): void {
+    if (this.owns(flowId)) this.root.host.closeFlow();
+    this.control = null;
+    this.steps.clear();
+  }
+}
+
+/** Execution-local capability: Flow steps never own CTX root lifetime. */
 export interface FlowSurfaceStep {
   readonly step: string;
   readonly run: (level: UiPopupLevel, levelPath: string) => void | Promise<void>;
@@ -97,18 +193,21 @@ export interface FlowSurfaceStep {
 export class FlowExecution {
   private readonly inFlight = new Set<Promise<unknown>>();
   private readonly activeChildren = new Set<string>();
+  private readonly surfaceSubscriptions = new Set<() => void>();
+  /** Last live activation, not a previously captured (possibly completed) sibling. */
+  private readonly activations: string[] = [];
   private live = true;
 
   constructor(
-    private readonly context: ContextTreeRuntime<ManatOSRuntimeRootContext>,
+    private readonly storage: FlowStorage,
     readonly flowId: string,
   ) {}
 
   get currentStepPath(): string | null {
-    return this.context.root().flow?.control.currentStep?.value ?? null;
+    return this.storage.owns(this.flowId) ? this.storage.current() : null;
   }
 
-  /** A Flow opens a surface from this step. The Surface Manager consumes this ownership link. */
+  /** The Surface Manager consumes the exact step's association, not global currentStep. */
   surfaceFlow(stepPath: string, events: Readonly<Record<string, string>>) {
     return { flowId: this.flowId, stepPath, events };
   }
@@ -119,72 +218,77 @@ export class FlowExecution {
     return `${FLOW_PATH}.steps.${step}${child ? `.steps.${child}` : ''}`;
   }
 
-  private updateStatus(path: string, status: FlowStepStatus, error: string | null = null): void {
-    if (!this.live) return;
-    const control = this.context.get(`${path}.control`) as FlowStepContext['control'] | undefined;
-    if (!control) return;
-    this.context.setMembers(`${path}.control`, {
-      status,
-      startedAt: status === 'running' ? new Date().toISOString() : control.startedAt,
-      endedAt: ['completed', 'failed', 'cancelled'].includes(status)
-        ? new Date().toISOString()
-        : null,
-      error,
-    });
+  private enter(path: string): void {
+    if (!this.live || !this.storage.owns(this.flowId) || !this.storage.hasStep(path))
+      throw new Error(`Inactive Flow step: ${path}`);
+    this.activations.push(path);
+    try {
+      this.storage.transition(path, 'running', null, path);
+      // Notifications may synchronously delete/reoccupy the Flow or this step.
+      // No business callback may run after its actual owner has been retired.
+      if (!this.storage.owns(this.flowId) || !this.storage.hasStep(path)) {
+        throw new Error(`Inactive Flow step after activation: ${path}`);
+      }
+    } catch (error) {
+      const index = this.activations.lastIndexOf(path);
+      if (index !== -1) this.activations.splice(index, 1);
+      throw error;
+    }
   }
 
-  private setCurrent(path: string | null): void {
-    if (!this.live || !this.context.root().flow) return;
-    this.context.set(
-      `${FLOW_PATH}.control.currentStep`,
-      path ? { kind: 'pointer', value: path } : null,
-    );
+  private finish(path: string, status: 'completed' | 'failed', error: string | null = null): void {
+    const index = this.activations.lastIndexOf(path);
+    if (index !== -1) this.activations.splice(index, 1);
+    if (this.live && this.storage.owns(this.flowId)) {
+      this.storage.transition(path, status, error, this.activations.at(-1) ?? null);
+    }
   }
 
   /** Runner-internal sibling activation. */
   async execute(step: FlowStepDefinition): Promise<FlowStepOutcome | void> {
     const path = this.stepPath(step.id);
-    this.setCurrent(path);
-    this.updateStatus(path, 'running');
+    this.enter(path);
     try {
       const result = await step.run(this);
       // A UI step can stay waiting until its surface's disposing notification.
       await this.drain();
-      this.updateStatus(path, 'completed');
+      this.finish(path, 'completed');
       return result;
     } catch (error) {
-      this.updateStatus(path, 'failed', error instanceof Error ? error.message : String(error));
+      this.finish(path, 'failed', error instanceof Error ? error.message : String(error));
       throw error;
     }
   }
 
-  /** A waiting step retains its execution status while reacting to popup events. */
   wait(step: string): void {
-    this.updateStatus(this.stepPath(step), 'waiting');
+    if (this.live && this.storage.owns(this.flowId))
+      this.storage.transition(this.stepPath(step), 'waiting', null);
   }
 
-  /** Flow-owned event handlers select child steps; runner owns transitions and CTX. */
+  /** Concurrent children complete independently; currentStep always selects a LIVE activation. */
   runSubstep<T>(parent: string, child: string, work: () => T | Promise<T>): Promise<T> {
     const path = this.stepPath(parent, child);
-    if (!this.live || !this.context.get(path))
+    if (!this.live || !this.storage.owns(this.flowId) || !this.storage.hasStep(path))
       return Promise.reject(new Error(`Inactive Flow substep: ${path}`));
     if (this.activeChildren.has(path))
       return Promise.reject(new Error(`Flow substep already running: ${path}`));
     this.activeChildren.add(path);
-    const previous = this.currentStepPath;
-    this.setCurrent(path);
-    this.updateStatus(path, 'running');
+    try {
+      this.enter(path);
+    } catch (error) {
+      this.activeChildren.delete(path);
+      return Promise.reject(error);
+    }
     const task = (async () => {
       try {
         const result = await work();
-        this.updateStatus(path, 'completed');
+        this.finish(path, 'completed');
         return result;
       } catch (error) {
-        this.updateStatus(path, 'failed', error instanceof Error ? error.message : String(error));
+        this.finish(path, 'failed', error instanceof Error ? error.message : String(error));
         throw error;
       } finally {
         this.activeChildren.delete(path);
-        if (this.currentStepPath === path) this.setCurrent(previous);
       }
     })();
     this.inFlight.add(task);
@@ -201,15 +305,20 @@ export class FlowExecution {
     parent: string,
     bindings: Readonly<Record<string, FlowSurfaceStep>>,
   ): () => void {
-    return surface.onEvent((eventName, levelPath, level) => {
+    if (!this.live) return () => {};
+    const unsubscribe = surface.onEvent((eventName, levelPath, level) => {
+      if (!this.live || !this.storage.owns(this.flowId)) return;
       const binding = bindings[eventName];
       if (!binding) return;
       void this.runSubstep(parent, binding.step, () => binding.run(level, levelPath)).catch(
-        (error: unknown) => {
-          console.warn('Flow surface substep failed', binding.step, error);
-        },
+        (error: unknown) => console.warn('Flow surface substep failed', binding.step, error),
       );
     });
+    this.surfaceSubscriptions.add(unsubscribe);
+    // The caller may release a closed Popup earlier; Flow disposal is the fallback.
+    return () => {
+      if (this.surfaceSubscriptions.delete(unsubscribe)) unsubscribe();
+    };
   }
 
   async drain(): Promise<void> {
@@ -218,23 +327,46 @@ export class FlowExecution {
 
   dispose(): void {
     this.live = false;
+    let firstError: unknown;
+    let failed = false;
+    for (const unsubscribe of this.surfaceSubscriptions) {
+      try {
+        unsubscribe();
+      } catch (error) {
+        if (!failed) {
+          firstError = error;
+          failed = true;
+        }
+      }
+    }
+    this.surfaceSubscriptions.clear();
+    this.activations.length = 0;
+    if (failed) throw firstError;
   }
 }
 
-/** One active Flow per application/session. Owns all Flow CTX publication and disposal. */
-export class FlowRunner {
+/** One business Flow algorithm; native and historical storage remain separate. */
+export class FlowRunnerCore {
   private readonly factories = new Map<string, UiFlowFactory>();
+  private readonly storage: FlowStorage;
   private running: Promise<void> | null = null;
   private sequence = 0;
 
   constructor(
-    private readonly context: ContextTreeRuntime<ManatOSRuntimeRootContext>,
+    storage: FlowStorage,
     surfaces: UiSurfaceManager,
     api: ApiHandler,
     session: SessionHandler,
   ) {
-    this.register('auth.signin', () => new SignInFlow(context, surfaces, api, session));
-    this.register('auth.register', () => new RegisterFlow(context, surfaces, api));
+    this.storage = storage;
+    this.register(
+      'auth.signin',
+      () => new SignInFlow(() => this.storage.signedIn(), surfaces, api, session),
+    );
+    this.register(
+      'auth.register',
+      () => new RegisterFlow(() => this.storage.signedIn(), surfaces, api),
+    );
     this.register('auth.changePassword', () => new ChangePasswordFlow(surfaces, api));
     this.register(
       'auth.resetPassword',
@@ -257,53 +389,85 @@ export class FlowRunner {
     const factory = this.factories.get(name);
     if (!factory) return Promise.reject(new Error(`Unknown Flow: ${name}`));
 
-    const steps = factory(params).steps();
-    const tree: Record<string, FlowStepContext> = Object.create(null);
-    for (const step of steps) {
-      validateId(step.id);
-      if (Object.hasOwn(tree, step.id)) throw new Error(`Duplicate Flow step: ${step.id}`);
-      tree[step.id] = createStep(step.id, step.children);
-    }
-    const flowId = `${name}-${++this.sequence}`;
-    const flow: FlowContext = {
-      control: {
-        host: 'flow',
-        kind: 'flow',
-        name,
-        instanceId: flowId,
-        currentStep: null,
-        status: 'running',
-      },
-      steps: tree,
-    };
-    this.context.set(FLOW_PATH, flow);
-    this.context.registerSemanticKind(FLOW_PATH, 'flow');
-    for (const step of steps) {
-      const parentPath = `${FLOW_PATH}.steps.${step.id}`;
-      this.context.registerSemanticKind(parentPath, 'flow-step');
-      for (const child of step.children ?? [])
-        this.context.registerSemanticKind(`${parentPath}.steps.${child}`, 'flow-step');
-    }
-    const execution = new FlowExecution(this.context, flowId);
-    const operation = (async () => {
+    // Reserve BEFORE user factory, CTX event publication or synchronous step callbacks.
+    // A reentrant competing run receives this exact same Promise.
+    let resolve!: () => void;
+    let reject!: (reason: unknown) => void;
+    const operation = new Promise<void>((yes, no) => {
+      resolve = yes;
+      reject = no;
+    });
+    this.running = operation;
+    const perform = async (): Promise<UiFlow> => {
+      let execution: FlowExecution | null = null;
+      let opened = false;
+      let flowId = '';
+      const flow = factory(params);
       try {
+        const steps = flow.steps();
+        const ids = new Set<string>();
+        for (const step of steps) {
+          validateId(step.id);
+          if (ids.has(step.id)) throw new Error(`Duplicate Flow step: ${step.id}`);
+          ids.add(step.id);
+          const children = new Set<string>();
+          for (const child of step.children ?? []) {
+            validateId(child);
+            if (children.has(child)) throw new Error(`Duplicate Flow substep: ${child}`);
+            children.add(child);
+          }
+        }
+        flowId = `${name}-${++this.sequence}`;
+        this.storage.open(name, flowId, steps);
+        opened = true;
+        execution = new FlowExecution(this.storage, flowId);
         for (const step of steps) {
           const result = await execution.execute(step);
           if (result && result.stop) break;
         }
       } finally {
-        await execution.drain();
-        execution.dispose();
-        if (this.context.root().flow?.control.instanceId === flowId)
-          this.context.set(FLOW_PATH, null);
+        // Cleanup errors must not skip retirement of the actual Flow owner.
+        try {
+          if (execution) {
+            await execution.drain();
+            execution.dispose();
+          }
+        } finally {
+          if (opened) this.storage.close(flowId);
+        }
       }
-    })();
-    this.running = operation;
-    void operation
-      .finally(() => {
+      return flow;
+    };
+    // Release ownership only after cleanup, but BEFORE settling the public Promise.
+    // A .then/await continuation must be able to start a genuinely new Flow.
+    void perform().then(
+      (flow) => {
         if (this.running === operation) this.running = null;
-      })
-      .catch(() => {});
+        try {
+          flow.afterCompletion?.();
+          resolve();
+        } catch (error) {
+          reject(error);
+        }
+      },
+      (error: unknown) => {
+        if (this.running === operation) this.running = null;
+        reject(error);
+      },
+    );
     return operation;
+  }
+}
+
+/** Modern FlowRunner accepts only the actual native UI owner. */
+export class FlowRunner extends FlowRunnerCore {
+  constructor(
+    root: Ctx2UiRoot,
+    surfaces: UiSurfaceManager,
+    api: ApiHandler,
+    session: SessionHandler,
+  ) {
+    if (!(root instanceof Ctx2UiRoot)) throw new Error('FlowRunner requires native Ctx2UiRoot');
+    super(new NativeFlowStorage(root), surfaces, api, session);
   }
 }

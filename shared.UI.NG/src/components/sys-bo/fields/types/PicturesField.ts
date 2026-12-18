@@ -1,3 +1,4 @@
+import { uiPictureCollectionCount, uiPlatformImageUrl } from '@manatos/shared-ui';
 import {
   Component,
   inject,
@@ -22,6 +23,8 @@ export class PicturesField extends EntryFieldRendererBase implements OnDestroy {
   private readonly entry = inject(EntryContext);
   protected readonly selectionError = signal('');
   protected readonly pickerOpening = signal(false);
+  private readonly dragPreview = signal<readonly number[] | null>(null);
+  private dragFrom: number | null = null;
   private focusRelease: ReturnType<typeof setTimeout> | null = null;
   private launchFrame: number | null = null;
   private launchTask: ReturnType<typeof setTimeout> | null = null;
@@ -42,23 +45,32 @@ export class PicturesField extends EntryFieldRendererBase implements OnDestroy {
     if (this.focusRelease) clearTimeout(this.focusRelease);
     if (this.launchFrame !== null) cancelAnimationFrame(this.launchFrame);
     if (this.launchTask !== null) clearTimeout(this.launchTask);
+    this.dragPreview.set(null);
+    this.dragFrom = null;
   }
   private readonly picker = viewChild<ElementRef<HTMLInputElement>>('fileInput');
   protected pictures(): readonly Readonly<Record<string, unknown>>[] {
     const value = this.field().value;
-    return Array.isArray(value)
+    const list: Readonly<Record<string, unknown>>[] = Array.isArray(value)
       ? value.filter(
           (picture): picture is Readonly<Record<string, unknown>> =>
             picture !== null && typeof picture === 'object' && !Array.isArray(picture),
         )
       : [];
+    const order = this.dragPreview();
+    return order?.length === list.length ? order.map((index) => list[index]!) : list;
+  }
+  protected countText(): string {
+    return uiPictureCollectionCount(this.pictures().length, this.field().language);
   }
   protected source(picture: Readonly<Record<string, unknown>>): string | null {
     const pending = this.entry.pictureSource(picture);
     if (pending) return pending;
     if (!picture.id || picture.pending || !this.entry.level()?.data.current?.id) return null;
     const recordId = String(this.entry.level()?.data.current?.id);
-    return `/_manatos/auth/resources/pictures/${encodeURIComponent(this.field().entityKey)}/${encodeURIComponent(recordId)}/${encodeURIComponent(this.field().field)}/${encodeURIComponent(String(picture.id))}?revision=${encodeURIComponent(String(picture.revision ?? ''))}`;
+    return uiPlatformImageUrl(
+      `/_manatos/auth/resources/pictures/${encodeURIComponent(this.field().entityKey)}/${encodeURIComponent(recordId)}/${encodeURIComponent(this.field().field)}/${encodeURIComponent(String(picture.id))}?revision=${encodeURIComponent(String(picture.revision ?? ''))}`,
+    );
   }
   protected choose(): void {
     if (this.field().readOnly || this.pickerOpening()) return;
@@ -114,18 +126,48 @@ export class PicturesField extends EntryFieldRendererBase implements OnDestroy {
   protected remove(index: number): void {
     void this.entry.removePicture(this.field().field, index);
   }
-  protected move(from: number, delta: number): void {
-    void this.entry.movePicture(this.field().field, from, from + delta);
-  }
   protected dragStart(event: DragEvent, index: number): void {
     if (this.field().readOnly || !event.dataTransfer) return;
-    event.dataTransfer.setData('text/plain', String(index));
+    const total = this.pictures().length;
+    const order = this.dragPreview() ?? Array.from({ length: total }, (_, i) => i);
+    this.dragFrom = order[index] ?? null;
+    this.dragPreview.set(order);
     event.dataTransfer.effectAllowed = 'move';
   }
-  protected drop(event: DragEvent, to: number): void {
+  protected dragOver(event: DragEvent, target: HTMLElement, index: number): void {
+    if (this.field().readOnly || this.dragFrom === null) return;
     event.preventDefault();
-    if (this.field().readOnly) return;
-    const from = Number(event.dataTransfer?.getData('text/plain'));
-    if (Number.isInteger(from)) void this.entry.movePicture(this.field().field, from, to);
+    const order = this.dragPreview();
+    if (!order) return;
+    const from = order.indexOf(this.dragFrom);
+    if (from < 0) return;
+    const bounds = target.getBoundingClientRect();
+    const insert = index + (event.clientX >= bounds.left + bounds.width / 2 ? 1 : 0);
+    const destination = insert > from ? insert - 1 : insert;
+    if (from === destination) return;
+    const next = [...order];
+    next.splice(from, 1);
+    next.splice(destination, 0, this.dragFrom);
+    this.dragPreview.set(next);
+  }
+  protected drop(event: DragEvent): void {
+    if (this.dragFrom !== null) event.preventDefault();
+  }
+  protected finishDrag(): void {
+    const from = this.dragFrom;
+    const order = this.dragPreview();
+    this.dragFrom = null;
+    if (from === null || !order) {
+      this.dragPreview.set(null);
+      return;
+    }
+    const to = order.indexOf(from);
+    if (to === from || to < 0 || this.field().readOnly) {
+      this.dragPreview.set(null);
+      return;
+    }
+    void this.entry.movePicture(this.field().field, from, to).finally(() => {
+      this.dragPreview.set(null);
+    });
   }
 }

@@ -115,7 +115,7 @@ describe('API integration - four-role entity authorization matrix', () => {
       {
         name: 'User organization license',
         principalId: ownRoot.id,
-        platformId: PROTOCRM_PLATFORM_ID,
+        licensedPlatformId: PROTOCRM_PLATFORM_ID,
         status: SysBOLicenseStatus.Active,
         quantity: 1,
         enabled: true,
@@ -126,7 +126,7 @@ describe('API integration - four-role entity authorization matrix', () => {
       {
         name: 'Superuser organization license',
         principalId: superRoot.id,
-        platformId: PROTOCRM_PLATFORM_ID,
+        licensedPlatformId: PROTOCRM_PLATFORM_ID,
         status: SysBOLicenseStatus.Active,
         quantity: 1,
         enabled: true,
@@ -246,5 +246,5 @@ describe('API integration - four-role entity authorization matrix', () => {
     const adminLicenses = await list('SysLicenses', adminToken);
     expect(adminLicenses.status).toBe(200);
     expect(adminLicenses.body.data.items).toHaveLength(2);
-  }, 10_000);
+  });
 });

@@ -1,5 +1,5 @@
 import type { SysBOUIMetadata } from '../../types.js';
-import { standardAddAction, tab } from '../../common.js';
+import { standardAddAction, systemFieldOverrides, systemTab, tab } from '../../common.js';
 
 export const sysBOExternalIdentitiesUIMetadata: SysBOUIMetadata = {
   key: 'external-identities',
@@ -63,7 +63,8 @@ export const sysBOExternalIdentitiesUIMetadata: SysBOUIMetadata = {
           { kind: 'field', field: 'providerEmailVerificationStatus' },
         ],
       }),
+      systemTab(),
     ],
-    fieldOverrides: {},
+    fieldOverrides: { ...systemFieldOverrides },
   },
 };
