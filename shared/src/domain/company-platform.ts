@@ -25,6 +25,10 @@ export const COMMON_PLATFORM_SELECTION = 'common';
  */
 const MANATOS_COMPANY_NAME = 'ManatOS Operational Solutions';
 
+// EJS0 retains its original Superuser navigation. Modern hosts require Admin.
+const CONFIGURATION_NAVIGATION_VISIBILITY =
+  "$user?.permissions.userRole === 'Admin' || ($system?.client?.kind === 'web-ejs' && $user?.permissions.userRole === 'Superuser')";
+
 export const MANATOS_COMPANY: CompanyInfo = {
   id: 'manatos',
   name: MANATOS_COMPANY_NAME,
@@ -110,8 +114,7 @@ export const MANATOS_COMPANY: CompanyInfo = {
       order: 890,
       separatorBefore: true,
       visible: {
-        expression:
-          "$user?.permissions.userRole === 'Admin' || $user?.permissions.userRole === 'Superuser'",
+        expression: CONFIGURATION_NAVIGATION_VISIBILITY,
       },
     },
     {
@@ -133,10 +136,7 @@ export const MANATOS_COMPANY: CompanyInfo = {
       icon: 'bi-gear-wide-connected',
       url: '/system-settings',
       order: 405,
-      visible: {
-        expression:
-          "$user?.permissions.userRole === 'Admin' || $user?.permissions.userRole === 'Superuser'",
-      },
+      visible: { expression: CONFIGURATION_NAVIGATION_VISIBILITY },
     },
     {
       id: 'external-authentication',

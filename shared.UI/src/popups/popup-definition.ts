@@ -16,6 +16,8 @@ import {
   type MultilingualLiteral,
 } from '@manatos/shared/modern';
 
+import type { UiSurfaceRecoveryPolicy } from '../runtime/surface/recovery.js';
+
 /** User-visible popup text, resolved only by presentation consumers. */
 export type UiPopupText = string | MultilingualLiteral;
 
@@ -303,6 +305,8 @@ export interface UiPopupPresentation {
 
 export interface UiPopupDefinition {
   readonly id: UiPopupId;
+  /** Absent classification fails closed during outage capture. */
+  readonly recovery?: Exclude<UiSurfaceRecoveryPolicy, 'unclassified'>;
   readonly presentation?: UiPopupPresentation;
   /** PopupTabs is an opt-in capability. A standalone popup declares only view. */
   readonly initialTab?: string;

@@ -8,6 +8,7 @@ import {
   entryPolicyLockedValue,
   type EntryPolicyMode,
   type EntryPolicyRecord,
+  type EntryReferenceRestrictionMap,
   effectiveObjectKeys,
   allManatOSEntityDeclarations,
   allManatOSObjectMetadata,
@@ -326,10 +327,13 @@ export class AuthorizationService {
         ? cached
         : undefined;
     if (current?.[projection]) return current[projection];
-    const base = effectiveUserPermissions(defaults, null);
+    const base = { ...effectiveUserPermissions(defaults, null) };
+    delete base.platformReferenceRestrictions;
     const authenticated = { ...subject, permissions: base };
     const extensions: Record<string, EntityPermissionOverrides> = {};
     const revisions: Record<string, string> = {};
+    const capabilityOverrides: Record<string, Readonly<Record<string, boolean>>> = {};
+    const referenceRestrictions: Record<string, EntryReferenceRestrictionMap> = {};
     const summaries: Record<string, EntityOperationScopeMap> = {};
     const explanations: Record<string, EntityOperationExplanationMap> = {};
     const ownerCollections: Record<string, OwnerCollectionPermissionMap> = {};
@@ -418,6 +422,12 @@ export class AuthorizationService {
         policy,
         extension?.restrictedSupportingRecordNames?.(authenticated),
       );
+      const capabilities = policy?.capabilities?.();
+      if (capabilities && Object.keys(capabilities).length)
+        capabilityOverrides[platform.id] = Object.freeze({ ...capabilities });
+      const restrictions = policy?.referenceRestrictions?.();
+      if (restrictions && Object.keys(restrictions).length)
+        referenceRestrictions[platform.id] = restrictions;
       if (projection === 'session') {
         const revision = policy?.recordScopeRevision?.();
         if (revision !== undefined) revisions[platform.id] = revision;
@@ -428,8 +438,14 @@ export class AuthorizationService {
       entityOperationScopes: Object.freeze(summaries),
       entityOperationExplanations: Object.freeze(explanations),
       ownerCollectionPermissions: Object.freeze(ownerCollections),
+      ...(Object.keys(referenceRestrictions).length
+        ? { platformReferenceRestrictions: Object.freeze(referenceRestrictions) }
+        : {}),
       ...(Object.keys(extensions).length
         ? { platformEntityOverrides: Object.freeze(extensions) }
+        : {}),
+      ...(Object.keys(capabilityOverrides).length
+        ? { platformCapabilityOverrides: Object.freeze(capabilityOverrides) }
         : {}),
       ...(Object.keys(revisions).length
         ? { platformRecordScopeRevisions: Object.freeze(revisions) }

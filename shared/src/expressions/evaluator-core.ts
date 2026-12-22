@@ -21,6 +21,7 @@ import type {
   ExpressionExecutionContext,
   ExpressionNode,
   ExpressionUnaryOperator,
+  RelatedFieldOrigin,
 } from './types.js';
 
 /** Explicit owners must never fall back to legacy CTX resolution, even for literals. */
@@ -446,6 +447,10 @@ function evaluateNode(
   state.memberProvenance.delete(node);
   state.arrayItemProvenance.delete(node);
   switch (node.kind) {
+    case 'related-entry':
+      throw new ExpressionEvaluationError(
+        'Related-entry navigation requires asynchronous evaluation.',
+      );
     case 'literal':
       return node.value;
 
@@ -703,6 +708,29 @@ export async function evaluateCompiledExpressionAsync(
     memberProvenance.delete(node);
     arrayItemProvenance.delete(node);
     switch (node.kind) {
+      case 'related-entry': {
+        let value = await evaluate(node.source, scope, source, evaluationChain, true);
+        const resolver =
+          execution.relatedFieldResolver ?? environment.resolveRelatedField?.bind(environment);
+        const member = memberProvenance.get(node.source);
+        let origin: RelatedFieldOrigin | undefined = member
+          ? { kind: 'member', provenance: member }
+          : undefined;
+        for (const step of node.steps) {
+          if (value === null || value === undefined || value === '') {
+            if (step.optional) return null;
+            throw new ExpressionEvaluationError('Cannot dereference an empty related entry.');
+          }
+          if (!resolver || !origin)
+            throw new ExpressionEvaluationError(
+              'Related-entry navigation requires a reference resolver and Field provenance.',
+            );
+          const result = await resolver(value, origin, step.field, execution);
+          value = result.value;
+          origin = { kind: 'related', provenance: result.provenance };
+        }
+        return value;
+      }
       case 'literal':
         return node.value;
 

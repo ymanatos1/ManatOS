@@ -50,10 +50,11 @@ export const sysBOGuardsUIMetadata: SysBOUIMetadata = {
       generalTab([
         { kind: 'field', field: 'name', span: 8 },
         { kind: 'field', field: 'enabled', span: 4 },
-        { kind: 'field', field: 'principalId' },
-        { kind: 'field', field: 'employerCompanyId' },
-        { kind: 'field', field: 'personnelCode' },
         { kind: 'field', field: 'description', span: 12 },
+        { kind: 'field', field: 'personnelCode', span: 6 },
+        { kind: 'break' },
+        { kind: 'field', field: 'employerCompanyId' },
+        { kind: 'field', field: 'principalId' },
       ]),
       tab(
         'availabilities',

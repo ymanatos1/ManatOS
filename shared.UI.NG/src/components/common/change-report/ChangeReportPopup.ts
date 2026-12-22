@@ -2,9 +2,13 @@ import { Component, computed } from '@angular/core';
 import { resolveMetadataText, type MetadataLanguage } from '@manatos/shared/modern';
 import {
   CHANGE_REPORT_POPUP,
+  changeReportPopupDefinition,
   localizedChangeReport,
   type UiChangeReport,
   type UiPopupDefinition,
+  type UiSurfaceOpenOptions,
+  type UiSurfaceEventListener,
+  type UiPopupLevel,
 } from '@manatos/shared-ui';
 import { PopupBase } from '../popups/PopupBase';
 import { PopupTitle } from '../../surfaces/PopupTitle';
@@ -20,7 +24,14 @@ import { HierarchicalReport } from './HierarchicalReport';
   styleUrls: ['../../auth/AuthPopup.css', './HierarchicalReport.css'],
 })
 export class ChangeReportPopup extends PopupBase {
-  protected readonly definition: UiPopupDefinition = CHANGE_REPORT_POPUP;
+  protected definition: UiPopupDefinition = CHANGE_REPORT_POPUP;
+  override open(
+    invocation: UiSurfaceOpenOptions = {},
+    onSurfaceEvent?: UiSurfaceEventListener<UiPopupLevel>,
+  ) {
+    this.definition = changeReportPopupDefinition(invocation.params);
+    return super.open(invocation, onSurfaceEvent);
+  }
   protected readonly reportLanguage = computed<MetadataLanguage>(() =>
     this.currentLanguage()?.id?.toLowerCase() === 'el' ? 'EL' : 'EN',
   );
@@ -30,9 +41,13 @@ export class ChangeReportPopup extends PopupBase {
       ? localizedChangeReport(value as UiChangeReport, this.reportLanguage())
       : null;
   });
-  protected readonly title = computed(() => ({
-    title: resolveMetadataText('@CM.UnsavedChanges', this.reportLanguage()),
-    subtitle: '',
-    icon: 'bi-pencil-square',
-  }));
+  protected readonly title = computed(() => {
+    this.popupContext();
+    const title = this.definition.view!.title;
+    return {
+      title: resolveMetadataText(String(title.title), this.reportLanguage()),
+      subtitle: '',
+      icon: title.icon,
+    };
+  });
 }

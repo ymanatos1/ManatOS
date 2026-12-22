@@ -1,5 +1,4 @@
-import { UiBusyRuntime, type UiBusySnapshot } from '@manatos/shared-ui';
-import { resolveMetadataText } from '@manatos/shared/modern';
+import { UiBusyRuntime, type UiBusySnapshot, resolveUiBusyCopy } from '@manatos/shared-ui';
 import { safeIconClass } from '../../rendering/html.js';
 
 /** Presents the shared foreground-operation lease; it never owns an API request. */
@@ -60,13 +59,11 @@ export class BusyOverlay {
     this.snapshot = snapshot;
     const { presentation } = snapshot;
     this.symbol.className = `bi ${safeIconClass(presentation.icon ?? 'bi-arrow-repeat')}`;
-    this.heading.textContent =
-      presentation.title ?? resolveMetadataText('@CM.PleaseWait', this.language());
-    this.message.textContent =
-      presentation.message ?? resolveMetadataText('@CM.CompletingOperation', this.language());
+    const copy = resolveUiBusyCopy(presentation, this.language());
+    this.heading.textContent = copy.title;
+    this.message.textContent = copy.message;
     this.actionArea.hidden = !presentation.onAction;
-    this.action.textContent =
-      presentation.actionLabel ?? resolveMetadataText('@CM.Cancel', this.language());
+    this.action.textContent = copy.actionLabel;
     this.action.onclick = presentation.onAction ?? null;
     if (snapshot.visible && !this.dialog.open) this.dialog.showModal();
     else if (!snapshot.visible && this.dialog.open) this.dialog.close();

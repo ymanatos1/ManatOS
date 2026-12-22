@@ -368,8 +368,8 @@ describe('SysBO authorization capability API', () => {
         .set(stale);
       expect(projection.status).toBe(200);
       expect(projection.body.data.entities['sys-guards']).toMatchObject({
-        read: true,
-        create: true,
+        read: false,
+        create: false,
       });
       const denied = await request(context.app)
         .get(`/api/v1/authorization/context/${PROTOCRM_PLATFORM_ID}/$capabilities`)
@@ -379,7 +379,7 @@ describe('SysBO authorization capability API', () => {
       const list = await request(context.app)
         .get('/api/v1/SysGuards')
         .set('authorization', bearer(token));
-      expect(list.status).toBe(200);
+      expect(list.status).toBe(403);
 
       const company = await context.store.sysPrincipals.create(
         {
@@ -390,6 +390,11 @@ describe('SysBO authorization capability API', () => {
         },
         SYSTEM_AUDIT_ACTOR,
       );
+      await context.store.executeTransaction(async () => {
+        context.store.writeExtensionRecord('principals_panoptes', company.id, {
+          companyRole: 'GuardSupplier',
+        });
+      });
       const person = await context.store.sysPrincipals.create(
         {
           name: 'Own person',

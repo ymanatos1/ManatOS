@@ -203,8 +203,6 @@ function resolvePresentation(
       view,
       entityKey,
       nestedRows: collection.sortable === false ? { ...nestedRows, sortable: false } : nestedRows,
-      // Alternative synthetic rows have no independent record navigation contract.
-      rowViewVisible: collection.rowViewVisible !== false && mode.projection === 'source',
       paging,
       list: uiEntryRelatedListProjection(view, paging.rows, language),
       emptyText:
@@ -225,7 +223,6 @@ export interface UiMultiViewExpandablePresentation {
   readonly view: ReturnType<typeof uiEntryRelatedViews>[number];
   readonly entityKey: string;
   readonly nestedRows: SysBOUIRelatedNestedRowsMetadata;
-  readonly rowViewVisible: boolean;
   readonly paging: ReturnType<typeof uiEntryRelatedLocalPage>;
   readonly list: ReturnType<typeof uiEntryRelatedListProjection>;
   readonly emptyText: string;

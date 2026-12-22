@@ -1,4 +1,6 @@
 import {
+  uiConfigurationPageRecovery,
+  type UiPageRecoveryContent,
   configurationGroupLabel,
   configurationSettingLabel,
   configurationSettingDescription,
@@ -20,6 +22,7 @@ export function mountConfigurationPageHost(
   language: () => 'EN' | 'EL',
   readOnly: boolean,
 ): {
+  readonly recovery: UiPageRecoveryContent;
   destroy(): void;
   refreshLanguage(): void;
   hasUnsavedChanges(): boolean;
@@ -256,6 +259,20 @@ export function mountConfigurationPageHost(
   root.addEventListener('click', onClick);
   void reload();
   return {
+    recovery: uiConfigurationPageRecovery({
+      ready: () => !disposed && !loading && !error,
+      element: () => root,
+      busy: () => saving.size > 0,
+      readOnly: () => readOnly,
+      items: () => items,
+      drafts: () => drafts,
+      replace(next) {
+        drafts.clear();
+        for (const [id, value] of next) drafts.set(id, value);
+        ++draftRevision;
+        render();
+      },
+    }),
     hasUnsavedChanges,
     captureDiscardApproval() {
       const revision = draftRevision;

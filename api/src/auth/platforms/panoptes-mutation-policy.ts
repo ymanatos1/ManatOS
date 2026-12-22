@@ -5,6 +5,10 @@ import {
   PANOPTES_PLATFORM_ID,
   entryPolicyValueMatches,
   panoptesIdentityFieldRestriction,
+  isPanoptesEndCustomer,
+  panoptesCompanyHasProjects,
+  panoptesProjectCompanyRoles,
+  ValidationAppError,
   SysBOUserRole,
   type ManatOSRelationshipMetadata,
   type SysBOFieldMetadata,
@@ -13,12 +17,15 @@ import {
   type SysBOPrincipal,
   type SysBOUser,
 } from '@manatos/shared/modern';
+import { isRecordCreator } from '../../audit/audit-service.js';
 import { committedCreatorRule, denyAll, identityEndpointRule } from '../authorization-rule.js';
 import type { AuthorizationSubject } from '../authorization-service.js';
 import type { InMemoryDataStore } from '../../storage/in-memory-data-store.js';
 import {
   resolvePanoptesOrganizationScope,
   type PanoptesOrganizationScope,
+  type PanoptesOrganizationStore,
+  PANOPTES_PRINCIPAL_EXTENSION,
 } from './panoptes-organization-scope.js';
 import type { PendingRecordPurpose, PlatformAuthorizationDecision } from '../platform-policy.js';
 import {
@@ -29,6 +36,7 @@ import {
   preparePanoptesScopedEligibility,
   panoptesProtectedAuthenticationFields,
   panoptesRequiresProposedMutation,
+  panoptesGuardCompanyAccess,
 } from './panoptes-policy.js';
 
 type ExtensionRows = ReadonlyMap<string, Readonly<Record<string, unknown>>>;
@@ -39,6 +47,8 @@ export interface PanoptesMutationState extends Partial<
   readonly sysUsers: ReadonlyMap<string, SysBOUser>;
   readonly sysPrincipals: ReadonlyMap<string, SysBOPrincipal>;
   readonly extensions?: Readonly<Record<string, ExtensionRows>>;
+  readonly sysProjects?: ReadonlyMap<string, SysBOEntity>;
+  readonly sysGuards?: ReadonlyMap<string, SysBOEntity>;
 }
 
 const extensionCollections = Object.values(allManatOSSubsystemMetadata).flatMap((subsystem) => {
@@ -78,12 +88,94 @@ function eligibleNewUser(
 
 function scopeStore(
   state: PanoptesMutationState,
-): Pick<InMemoryDataStore, 'committedAuthorizationRows' | 'committedUser'> {
+): PanoptesOrganizationStore & Pick<InMemoryDataStore, 'committedUser'> {
   return {
     committedAuthorizationRows: (key) =>
       key === 'sys-principals' ? (state.sysPrincipals as unknown as ExtensionRows) : null,
+    committedExtensionRecord: (collection, id) => state.extensions?.[collection]?.get(id) ?? null,
     committedUser: (id) => state.sysUsers.get(id) ?? null,
   };
+}
+
+function effectivePrincipal(state: PanoptesMutationState, id: string): EntryPolicyRecord {
+  return {
+    ...state.sysPrincipals.get(id),
+    ...state.extensions?.[PANOPTES_PRINCIPAL_EXTENSION]?.get(id),
+  };
+}
+
+function independentlyCreatedCustomer(
+  subject: AuthorizationSubject,
+  scope: PanoptesOrganizationScope | null,
+  committed: PanoptesMutationState,
+  proposed: PanoptesMutationState,
+  id: string,
+): boolean {
+  const row = proposed.sysPrincipals.get(id);
+  return (
+    scope?.companyRole === 'Contractor' &&
+    !committed.sysPrincipals.has(id) &&
+    row?.id === id &&
+    row.platformId === PANOPTES_PLATFORM_ID &&
+    isRecordCreator(subject.userId, row) &&
+    !row.parentId &&
+    !row.rootId &&
+    !row.userId &&
+    isPanoptesEndCustomer(effectivePrincipal(proposed, id))
+  );
+}
+
+/** Company invariants use the persisted base and platform extension together.
+ * Unaffected legacy records are deliberately outside this transition check. */
+export function validatePanoptesCompanyIntegrity(
+  before: PanoptesMutationState,
+  after: PanoptesMutationState,
+): void {
+  const affected = new Set(
+    [...changedRows(before.sysPrincipals, after.sysPrincipals)].map(([id]) => id),
+  );
+  for (const [id] of changedRows(
+    before.extensions?.[PANOPTES_PRINCIPAL_EXTENSION],
+    after.extensions?.[PANOPTES_PRINCIPAL_EXTENSION],
+  ))
+    affected.add(id);
+  const priorProjects = before.sysProjects?.values() ?? [];
+  const nextProjects = after.sysProjects?.values() ?? [];
+  const oldProjects = [...priorProjects] as unknown as EntryPolicyRecord[];
+  const newProjects = [...nextProjects] as unknown as EntryPolicyRecord[];
+  for (const id of affected) {
+    if (!after.sysPrincipals.has(id)) continue;
+    const old = effectivePrincipal(before, id);
+    const next = effectivePrincipal(after, id);
+    if (
+      ((old.companyRole ?? null) !== (next.companyRole ?? null) ||
+        (old.principalType === 'Company' && next.principalType !== 'Company')) &&
+      before.sysPrincipals.has(id) &&
+      (panoptesCompanyHasProjects(id, oldProjects) || panoptesCompanyHasProjects(id, newProjects))
+    )
+      throw new ValidationAppError(
+        'Company role is locked while the Company participates in a Project.',
+      );
+    if (
+      isPanoptesEndCustomer(next) &&
+      next.parentId &&
+      (old.parentId !== next.parentId ||
+        old.companyRole !== next.companyRole ||
+        old.principalType !== next.principalType)
+    )
+      throw new ValidationAppError('End Customer companies must have an empty Parent principal.');
+  }
+  for (const [, old, project] of changedRows(before.sysProjects, after.sysProjects)) {
+    if (!project) continue;
+    const row = project as unknown as EntryPolicyRecord;
+    for (const [field, role] of Object.entries(panoptesProjectCompanyRoles)) {
+      const id = row[field];
+      if (!id || (old as unknown as EntryPolicyRecord | undefined)?.[field] === id) continue;
+      const target = typeof id === 'string' ? effectivePrincipal(after, id) : {};
+      if (target.principalType !== 'Company' || target.companyRole !== role)
+        throw new ValidationAppError('Project company reference has an incompatible Company role.');
+    }
+  }
 }
 
 /** Complete ancestry, not a stored rootId. The scope resolver checks the type
@@ -161,7 +253,8 @@ export function preparePanoptesMutationAccess(
         !committed.sysPrincipals.has(id) &&
         row?.id === id &&
         row.platformId === PANOPTES_PLATFORM_ID &&
-        resolveScope()?.containsPrincipal(id) === true
+        (resolveScope()?.containsPrincipal(id) === true ||
+          independentlyCreatedCustomer(subject, organization(), committed, proposed, id))
       );
     }
     return false;
@@ -276,6 +369,42 @@ function* changedRows<T>(
   for (const [id, row] of after ?? []) {
     if (!before?.has(id)) yield [id, undefined, row];
   }
+}
+
+/** Enforce the employer scope inside the transaction, including reassignments. */
+export function validatePanoptesGuardMutations(
+  subject: AuthorizationSubject,
+  committed: PanoptesMutationState,
+  operationBefore: PanoptesMutationState,
+  proposed: PanoptesMutationState,
+): void {
+  const changes = changedRows(operationBefore.sysGuards, proposed.sysGuards);
+  const first = changes.next();
+  if (first.done) return;
+  const store = scopeStore(committed);
+  const account = committed.sysUsers.get(subject.userId);
+  const scope =
+    account?.enabled === true && account.role === subject.role
+      ? resolvePanoptesOrganizationScope(store, subject.userId)
+      : null;
+  const { manageable } = panoptesGuardCompanyAccess(store, scope, subject.role);
+  const allows = (record: SysBOEntity | undefined) =>
+    !record ||
+    manageable.has(
+      String((record as SysBOEntity & { employerCompanyId?: string }).employerCompanyId ?? ''),
+    );
+  const validate = ([, before, after]: readonly [
+    string,
+    SysBOEntity | undefined,
+    SysBOEntity | undefined,
+  ]) => {
+    if (!allows(before) || !allows(after))
+      throw new ForbiddenAppError(
+        'The Guard employer company is outside the authorized Panoptes scope.',
+      );
+  };
+  validate(first.value);
+  for (const change of changes) validate(change);
 }
 
 /** Validate the complete resulting Users/Principals state against committed
@@ -408,6 +537,8 @@ function validateMutation(
       !contextualValueMatches(subject, 'sys-principals', 'principalType', 'create', row)
     )
       deny();
+    if (!old && sameScope && independentlyCreatedCustomer(subject, before, committed, proposed, id))
+      continue;
     // The resolved scope already validates the complete ancestry of every member.
     if (
       !sameScope ||
@@ -437,7 +568,8 @@ function validateMutation(
     }
     if (
       !sameScope ||
-      !after?.containsPrincipal(id) ||
+      (!after?.containsPrincipal(id) &&
+        !independentlyCreatedCustomer(subject, before, committed, proposed, id)) ||
       !(old ? allowed('update', 'sys-principals', old) : allowed('create', 'sys-principals'))
     )
       deny();

@@ -413,7 +413,9 @@ test('Panoptes initial User association is required on the canonical Authenticat
     assert.equal(page.level.data.current.principalId, PERSON);
     assert.equal(page.level.state.fields.principalId.valid, true);
     await page.setField('principalId', null);
-    assert.equal(page.level.data.current.principalId, PERSON);
+    assert.equal(page.level.data.current.principalId, null);
+    assert.equal(page.level.state.fields.principalId.valid, false);
+    assert.equal(page.level.state.entry.saveReady, false);
   } finally {
     page?.dispose();
     owner.dispose();
@@ -836,7 +838,9 @@ test('P4 Principal draft preserves server parent and derives allowed type/candid
     await page.setField('principalType', 'System');
     await page.setField('parentId', null);
     assert.equal(page.level.data.current.principalType, 'Person');
-    assert.equal(page.level.data.current.parentId, COMPANY);
+    assert.equal(page.level.data.current.parentId, null);
+    assert.equal(page.level.state.fields.parentId.valid, false);
+    assert.equal(page.level.state.entry.saveReady, false);
     assert.equal(await page.selectAuthorizedReference('userId', 'sys-users', SELF), false);
     assert.equal(await page.selectAuthorizedReference('parentId', 'sys-principals', GROUP), true);
     assert.equal(page.level.state.fields.parentId.valid, true);
@@ -1299,12 +1303,12 @@ test('R3 existing one-to-one association remains available and stale preparation
     assert.ok(invocation);
     assert.deepEqual(invocation.rules.query.exclude, []);
     assert.deepEqual(invocation.initialSelection, [PERSON]);
-    assert.equal(invocation.behavior.allowClear, false);
-    assert.equal(
-      await page.selectAuthorizedReference('principalId', 'sys-principals', null),
-      false,
-    );
-    assert.equal(page.level.data.current.principalId, PERSON);
+    assert.equal(invocation.behavior.allowClear, true);
+    assert.equal(await page.selectAuthorizedReference('principalId', 'sys-principals', null), true);
+    assert.equal(page.level.data.current.principalId, null);
+    assert.equal(page.level.state.fields.principalId.dirty, true);
+    assert.equal(page.level.state.fields.principalId.valid, false);
+    assert.equal(page.level.state.entry.saveReady, false);
     delayed = true;
     const pending = page.referenceListInvocation('principalId', 'sys-principals');
     assert.equal(typeof resolve, 'function');

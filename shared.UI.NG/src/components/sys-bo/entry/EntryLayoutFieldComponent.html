@@ -17,7 +17,7 @@
     } @else if (display.navigation; as target) {
     <a
       [attr.href]="'/bo/' + target.entityKey + '/' + target.id"
-      (click)="entry.followEntryLink($event, target.entityKey, target.id)"
+      (click)="entry.followEntryLink($event, target.entityKey, target.id, field.field)"
     >
       @for (iconName of display.linkIcons ?? []; track iconName) {
       <i [class]="'bi bi-' + iconName + ' me-1'" aria-hidden="true"></i>

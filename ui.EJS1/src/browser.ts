@@ -1,3 +1,10 @@
+import {
+  UiBrowserWorkspaceRecovery,
+  openBrowserWorkspaceSurface,
+  prepareWorkspaceRecoveryContext,
+  awaitWorkspaceRecoveryReady,
+  type UiWorkspaceReplayOwner,
+} from '@manatos/shared-ui';
 import { uiInvocationEntityKey } from '@manatos/shared-ui';
 import { resolveMetadataText } from '@manatos/shared/modern';
 import {
@@ -71,6 +78,7 @@ import {
   normalizeUiTheme,
   resolveUiPlatformIdentity,
   type DocumentationLocation,
+  type UiPageRecoveryContent,
   type UiNavigationItem,
   type UiTheme,
   type UiSurfaceHandle,
@@ -119,13 +127,21 @@ const browserServices = Object.freeze({
 });
 const bootstrapRuntime = new UiBootstrapRuntime(new UiBootstrapClient(browserServices.apiClient));
 const uiState = createBrowserUiStateRuntime();
-const state = new Ctx2ApplicationState('EJS', '1', uiState);
+const state = new Ctx2ApplicationState(
+  'EJS',
+  '1',
+  uiState,
+  document.documentElement.dataset.uiEnvironment ?? 'production',
+);
 registerUiBrowserPlatformReader(() => state.nativeRoot.currentPlatformId);
 // One foreground-operation runtime for the entire EJS1 application, as in NG1.
 const busyRuntime = new UiBusyRuntime();
 
 /** NG1-equivalent outage gate; cleared only by verified host recovery. */
 let systemOutage = false;
+let workspaceRecovery: UiBrowserWorkspaceRecovery | null = null;
+let ordinaryRecoveryAvailable = true;
+let signingInThroughFlow = false;
 let sessionInterrupted = false;
 let sessionProtected = false;
 let systemRetrying = false;
@@ -233,6 +249,19 @@ function renderSystemOutage(): void {
       (accountSession.status !== 'authenticated' && accountSession.status !== 'anonymous'),
   );
   const suspended = systemOutage || (sessionProtected && !sessionInterrupted);
+  const bootstrap = bootstrapRuntime.snapshot();
+  const wasReconnecting = busyRuntime.reconnecting;
+  const reconnecting = busyRuntime.updateReconnection(
+    suspended && !systemOutage && !accountSession.logoutPending,
+    uiBootstrapConnectionBlocked(bootstrap),
+    bootstrap.consecutiveFailures,
+  );
+  document.body.classList.toggle('session-reconnecting', reconnecting);
+  document.querySelector('.shell')?.toggleAttribute('inert', reconnecting);
+  if (wasReconnecting && !reconnecting) {
+    renderNavigation();
+    renderAccountHeader(accountSession.identity, accountSession.status === 'restoring');
+  }
   if (suspended && !document.body.classList.contains('session-verification-pending')) {
     EjsTransientMenus.forDocument(document).close();
     closeTopLevelShellMenus();
@@ -259,12 +288,23 @@ function renderSystemOutage(): void {
         !sessionProtected &&
         (!accountSession.authenticated ||
           (!mountedListPage && !mountedEntryPage && !mountedAdministrationPage)));
-    if (page.hidden !== blocked) page.hidden = blocked;
+    if (
+      blocked &&
+      document.activeElement instanceof HTMLElement &&
+      page.contains(document.activeElement)
+    )
+      document.activeElement.blur();
+    const hidden = blocked && (!reconnecting || hasRetiredEntryPresentation());
+    if (page.hidden !== hidden) page.hidden = hidden;
     page.toggleAttribute('inert', blocked);
     if (page.getAttribute('aria-hidden') !== String(blocked))
       page.setAttribute('aria-hidden', String(blocked));
   }
   let overlay = document.getElementById('ejs1-system-outage');
+  if (systemOutage && workspaceRecovery && !workspaceRecovery.outageRetired && !systemRetryStatus) {
+    overlay?.remove();
+    return;
+  }
   if (!systemOutage) {
     overlay?.remove();
     document.title = document.title.replace(
@@ -342,6 +382,11 @@ async function retrySystemOutage(verified = false): Promise<void> {
   renderSystemOutage();
   let generation: number | undefined;
   try {
+    if (!(await workspaceRecovery!.captureOutage())) {
+      systemRetryStatus = workspaceRecovery!.captureFailureMessage;
+      return;
+    }
+
     if (!verified && !(await bootstrapRuntime.retry())) {
       systemRetryStatus = 'ManatOS is still unavailable.';
       return;
@@ -367,19 +412,6 @@ async function retrySystemOutage(verified = false): Promise<void> {
     await pageContentHost.waitUntilStyled(home.page);
     assertCurrent();
 
-    const sessionGeneration = state.nativeRoot.sessionGeneration;
-    const retained = await accountSession.resumeWorkspaceAfterOutage();
-    if (retained && accountSession.authenticated && !systemOutage) {
-      resumeRecoveredOutagePage(sessionGeneration);
-      return;
-    }
-    assertCurrent();
-    if (retained) {
-      systemRetryStatus =
-        'Connected. Sign in again with the original account to recover your workspace.';
-      if (!verified) tryEnsureReSignInPopup();
-      return;
-    }
     systemRetryStatus = 'Connected. Closing the previous session…';
     renderSystemOutage();
     await accountSession.revokeAfterOutage();
@@ -393,6 +425,7 @@ async function retrySystemOutage(verified = false): Promise<void> {
     await refreshPagePresentation(true);
     assertCurrent();
     systemOutage = false;
+    workspaceRecovery!.finishOutage();
     systemRetryStatus = '';
     renderSystemOutage();
     lastNavigationRestricted = navigationRestricted();
@@ -420,6 +453,8 @@ async function retrySystemOutage(verified = false): Promise<void> {
   }
 }
 
+/** Explicitly return to an unretired live owner after failed durable capture.
+ * Normal same-account verification remains the only admission to its work. */
 /**
  * The popup title and opening Flow step have deliberately different foreground
  * semantics. Re-clicking the popup CTX tool toggles the dock behind the modal;
@@ -556,7 +591,10 @@ function refreshAccountSessionIndicators(visibleOnly = false): void {
 
 /** The same session-bound menu embargo as NG1's navigation computed signals. */
 const navigationRestricted = (): boolean =>
-  systemOutage || accountSession.status === 'restoring' || accountSession.status === 'unverified';
+  workspaceRecovery?.blocked === true ||
+  systemOutage ||
+  accountSession.status === 'restoring' ||
+  accountSession.status === 'unverified';
 let lastNavigationRestricted: boolean | null = null;
 let reSignInPopup: UiSurfaceHandle | null = null;
 let reSignInWait: { promise: Promise<boolean>; finish: (verified: boolean) => void } | null = null;
@@ -569,6 +607,8 @@ function settleReSignIn(verified: boolean): void {
 
 function awaitReSignIn(): Promise<boolean> {
   if (systemOutage) return Promise.resolve(false);
+  if (workspaceRecovery?.blocked)
+    return workspaceRecovery.interruptReplay().then((ok) => (ok ? awaitReSignIn() : false));
   if (accountSession.status !== 'interrupted' || accountSession.logoutPending)
     return Promise.resolve(false);
   if (!reSignInWait) {
@@ -703,6 +743,11 @@ function renderAccountHeader(user: RuntimeUserIdentity | null, pending: boolean)
     statusOnToggle.setAttribute('role', 'img');
     toggle.append(accountIcon, document.createTextNode(''), statusOnToggle, caret);
     wrapper.append(toggle);
+    const username = document.createElement('span');
+    username.className = 'header-account-username';
+    username.textContent = user.name;
+    username.title = user.name;
+    wrapper.append(username);
     const menu = document.createElement('div');
     menu.className = 'ejs1-account-menu';
     menu.dataset.ejs1AccountMenu = '';
@@ -840,11 +885,10 @@ const accountSession = new Ejs1BrowserSession(
       lastAuthenticatedSessionGeneration === state.nativeRoot.sessionGeneration;
     if (accountSession.authenticated)
       lastAuthenticatedSessionGeneration = state.nativeRoot.sessionGeneration;
-    const recoveredOutage = systemOutage && accountSession.authenticated;
-    if (recoveredOutage) {
-      systemOutage = false;
-      systemRetryStatus = '';
-    }
+    const newlyAuthenticated =
+      accountSession.authenticated &&
+      previousStatus !== 'authenticated' &&
+      workspaceRecovery?.blocked === true;
     lastSessionStatus = accountSession.status;
     sessionInterrupted = accountSession.status === 'interrupted';
     sessionProtected = accountSession.preservesWorkspace;
@@ -896,7 +940,7 @@ const accountSession = new Ejs1BrowserSession(
       sessionReady &&
       !sessionProtected &&
       !resumed &&
-      !recoveredOutage &&
+      !workspaceRecovery?.blocked &&
       (previousStatus !== lastSessionStatus ||
         isUiEntityPageRoute(resolveUiPageRoute(window.location.pathname, state.company)) ||
         resolveUiPageRoute(window.location.pathname, state.company)?.kind === 'administration' ||
@@ -906,22 +950,17 @@ const accountSession = new Ejs1BrowserSession(
     ) {
       void refreshPagePresentation();
     }
-    if (!systemOutage) settleProtectedPageRequest();
-    renderAccountHeader(user, pending);
-    if (freshSignIn && !explicitSignInDestination) {
-      const generation = accountSession.verificationGeneration;
-      queueMicrotask(() => {
-        if (generation !== accountSession.verificationGeneration) return;
-        try {
-          navigateAfterSignIn();
-        } catch (error) {
-          reportDiagnostic({ kind: 'post-signin-navigation', message: String(error) });
-        }
-      });
+    if (!systemOutage && !workspaceRecovery?.blocked) settleProtectedPageRequest();
+    if (!busyRuntime.reconnecting) renderAccountHeader(user, pending);
+    if (newlyAuthenticated && !signingInThroughFlow) {
+      queueMicrotask(() => beginWorkspaceDiscovery(freshSignIn && !explicitSignInDestination));
+    } else if (sessionInterrupted && !systemOutage && workspaceRecovery?.blocked) {
+      void workspaceRecovery.interruptReplay();
     }
   },
   browserAuth,
   () => !uiBootstrapConnectionBlocked(bootstrapRuntime.snapshot()),
+  () => workspaceRecovery?.holdForSignIn(),
 );
 
 const unregisterDiagnosticScope = apiTrafficHistory.registerScope(diagnosticScope);
@@ -939,20 +978,8 @@ function tryEnsureReSignInPopup(): void {
   }
 }
 
-function resumeRecoveredOutagePage(sessionGeneration: number): void {
-  if (!accountSession.authenticated || systemOutage) return;
-  const page = mountedNativeEntryPage;
-  const route = resolveUiPageRoute(window.location.pathname, state.company);
-  const restored =
-    page?.isActive && state.nativeRoot.sessionGeneration === sessionGeneration
-      ? entryRestoredCreate(page.level, true)
-      : null;
-  if (restored && isUiEntryPageRoute(route) && route.recordId === 'new')
-    openSavedEntryPage(route.entityKey, restored.record, restored.notice);
-  else void refreshPagePresentation();
-}
-
 function ensureReSignInPopup(): void {
+  if (systemOutage || workspaceRecovery?.blocked) return;
   const original = accountSession.reSignInIdentity;
   if (
     !original ||
@@ -962,9 +989,7 @@ function ensureReSignInPopup(): void {
     return;
   if (reSignInPopup?.isOpen()) return;
   const sessionGeneration = state.nativeRoot.sessionGeneration;
-  const recoveringOutage = systemOutage;
   reSignInPopup = openReSignInPopup(authSurfaceHost, flowApi, {
-    outageRecovery: recoveringOutage,
     onVerified: () => settleReSignIn(state.nativeRoot.sessionGeneration === sessionGeneration),
     onClosed: () => {
       reSignInPopup = null;
@@ -976,8 +1001,8 @@ function ensureReSignInPopup(): void {
       // already have retired it before interruption superseded the render.
       const revision = protectedNavigationRevision;
       queueMicrotask(() => {
-        if (recoveringOutage && accountSession.authenticated && !systemOutage) {
-          resumeRecoveredOutagePage(sessionGeneration);
+        if (workspaceRecovery?.needsDiscovery && accountSession.authenticated) {
+          beginWorkspaceDiscovery(false);
           return;
         }
         if (
@@ -1010,7 +1035,7 @@ const unregisterSessionRecovery = registerUiBrowserSessionRecovery(
     uiMutationDispatchGeneration(
       bootstrapRuntime.snapshot(),
       accountSession.status,
-      systemOutage,
+      systemOutage || workspaceRecovery?.blocked === true,
       accountSession.logoutPending,
       accountSession.verificationGeneration,
       state.hasVerifiedSession,
@@ -1018,16 +1043,41 @@ const unregisterSessionRecovery = registerUiBrowserSessionRecovery(
 );
 
 const authFlows = new FlowRunner(state.nativeRoot, authSurfaceHost, flowApi, {
-  signedIn: (user, method) => accountSession.signedIn(user, method),
-  afterSignIn: navigateAfterSignIn,
+  signedIn: async (user, method) => {
+    signingInThroughFlow = true;
+    try {
+      await accountSession.signedIn(user, method);
+    } catch (error) {
+      signingInThroughFlow = false;
+      throw error;
+    }
+  },
+  afterSignIn: () => {
+    signingInThroughFlow = false;
+    beginWorkspaceDiscovery(true);
+  },
 });
 
 const diagnosticsHost = mountCtxDiagnostics(document, state.diagnostics);
 // The live Page and its static-content/Documentation host remain mounted across
 // navigation and language/context changes, as their NG1 counterparts do.
 const pageHost = mountPage(document);
-const pageContentHost = mountPageHost(document, (location) =>
-  state.rememberDocumentationPage(location),
+const pageContentHost = mountPageHost(
+  document,
+  (location) => state.rememberDocumentationPage(location),
+  () => {
+    if (
+      !ordinaryRecoveryAvailable ||
+      (!accountSession.authenticated && !accountSession.preservesWorkspace) ||
+      !state.nativeRoot.isReady ||
+      presentedPagePath !== window.location.pathname ||
+      mountedEntryPage ||
+      mountedListPage
+    )
+      return null;
+    const route = resolveUiPageRoute(presentedPagePath, state.company, 'EN', state.nativeRoot);
+    return route ? { route, content: mountedAdministrationPage?.recovery } : null;
+  },
 );
 let pendingDocumentationLocation: DocumentationLocation | null = null;
 let mountedListPage: MountedListPageHost | null = null;
@@ -1061,9 +1111,9 @@ let pageSessionGeneration = state.nativeRoot.sessionGeneration;
 /** Session/platform replacement retires an old Page's *physical* ownership.
  * This never traverses a newly occupied same-name path or closes an unrelated
  * auth Flow popup when no Page owner is mounted. */
-function retirePageForSessionChange(): void {
+function retirePageForSessionChange(force = false): void {
   const generation = state.nativeRoot.sessionGeneration;
-  if (generation === pageSessionGeneration) return;
+  if (!force && generation === pageSessionGeneration) return;
   pageSessionGeneration = generation;
   if (restoringHistoryMove) restoringHistoryMove.resume = () => {};
   if (acceptingHistoryMove) acceptingHistoryMove.resume = () => {};
@@ -1152,6 +1202,8 @@ function syncEntryPageTitleSelector(): void {
 }
 
 let mountedAdministrationPage: {
+  readonly recovery: UiPageRecoveryContent;
+  openRecoveryStorage?(id: string | null, readOnly: boolean): void;
   destroy(): void;
   refreshLanguage(): void;
   hasUnsavedChanges?(): boolean;
@@ -1496,6 +1548,7 @@ function refreshShellControlLabels(): void {
 }
 
 function applyWorkspaceNavigationState(): void {
+  if (busyRuntime.reconnecting) return;
   const available = (accountSession.authenticated || sessionInterrupted) && !systemOutage;
   const visible = available && !state.workspaceNavigationCollapsed;
   const shellBody = document.querySelector<HTMLElement>('[data-shell-body]');
@@ -1522,6 +1575,7 @@ function applyWorkspaceNavigationState(): void {
 function renderPlatform(
   navigation = navigationRestricted() ? null : state.platformNavigation,
 ): void {
+  if (busyRuntime.reconnecting) return;
   replaceNavigationRegion(
     '[data-platform-selector]',
     renderPlatformSelector({
@@ -1550,6 +1604,7 @@ function updateActiveWorkspaceNavigation(items = state.workspaceNavigation): voi
 }
 
 function renderNavigation(): void {
+  if (busyRuntime.reconnecting) return;
   const navigation = navigationRestricted() ? null : state.navigation;
   replaceNavigationRegion(
     '.primary-navigation',
@@ -1578,6 +1633,7 @@ function renderNavigation(): void {
 }
 
 function renderPrimaryNavigationState(): void {
+  if (busyRuntime.reconnecting) return;
   replaceNavigationRegion(
     '.primary-navigation',
     renderPrimaryNavigation({
@@ -1605,6 +1661,7 @@ async function refreshPagePresentation(
 ): Promise<void> {
   if (
     sessionProtected ||
+    (workspaceRecovery?.blocked && !requirePage) ||
     (systemOutage && !requirePage) ||
     (!accountSession.authenticated && accountSession.status !== 'anonymous')
   ) {
@@ -1685,7 +1742,7 @@ async function refreshPagePresentation(
       return;
     }
     reportDiagnostic({ kind: 'page-translation-failed', error: String(error) });
-    // Recovery must not silently replace failed Home content with an error page.
+    // Recovery must not silently replace failed required Page content with an error page.
     if (requirePage) throw error;
     // NG1's PageHost renders the shared error page rather than leaving an
     // unrelated previously selected page on screen after a failed navigation.
@@ -1705,9 +1762,7 @@ async function refreshPagePresentation(
   if (
     revision !== pagePresentationRevision ||
     requestedPath !== window.location.pathname ||
-    (requirePage &&
-      (window.location.pathname !== '/' ||
-        language !== (state.currentLanguageId.toLowerCase() === 'el' ? 'EL' : 'EN')))
+    (requirePage && language !== (state.currentLanguageId.toLowerCase() === 'el' ? 'EL' : 'EN'))
   ) {
     if (requirePage) throw new Error('EJS1 recovery page presentation was superseded.');
     return;
@@ -1914,12 +1969,12 @@ async function refreshPagePresentation(
           openReferenceList: (relatedEntity, parentLevelPath, select, invocation) => {
             authSurfaceHost.openListSelector(relatedEntity, parentLevelPath, select, invocation);
           },
-          openReferenceViewer: (relatedEntity, parentLevelPath, recordId) => {
-            authSurfaceHost.openEntryViewer(relatedEntity, parentLevelPath, recordId);
+          openReferenceViewer: (relatedEntity, parentLevelPath, recordId, source) => {
+            authSurfaceHost.openEntryViewer(relatedEntity, parentLevelPath, recordId, source);
           },
-          openValueObjectViewer: (objectKey, record) => {
+          openValueObjectViewer: (objectKey, record, collectionKey) => {
             authSurfaceHost.open('semantic.readonlyObject', {
-              params: { objectKey, record },
+              params: { objectKey, record, collectionKey },
               allowXClosure: true,
               allowBackdropClosure: true,
             });
@@ -2055,6 +2110,7 @@ async function refreshPagePresentation(
     pendingDocumentationLocation = null;
   }
   presentedPagePath = window.location.pathname;
+  ordinaryRecoveryAvailable = true;
   const pageTitle =
     displayedPage === UI_ERROR_PAGE
       ? 'Page unavailable'
@@ -2223,7 +2279,8 @@ function navigateUiPage(
     sessionGeneration: number;
   },
 ): void {
-  if (systemOutage || (sessionProtected && !sessionInterrupted)) return;
+  if (systemOutage || workspaceRecovery?.blocked || (sessionProtected && !sessionInterrupted))
+    return;
   const traversal = restoringHistoryMove ?? acceptingHistoryMove;
   if (traversal) {
     const generation = state.nativeRoot.sessionGeneration;
@@ -2401,6 +2458,8 @@ function requestProtectedSignIn(): void {
   void authFlows
     .run('auth.signin')
     .then(() => {
+      if (workspaceRecovery?.blocked) return;
+      if (workspaceRecovery?.blocked) return;
       if (accountSession.authenticated && pendingProtectedPage) {
         const destination = pendingProtectedPage;
         pendingProtectedPage = null;
@@ -2417,6 +2476,7 @@ function requestProtectedSignIn(): void {
 }
 
 function settleProtectedPageRequest(): void {
+  if (workspaceRecovery?.blocked) return;
   if (protectedSignInInFlight) return;
   if (pendingProtectedPage) {
     if (accountSession.authenticated) {
@@ -2443,6 +2503,7 @@ function settleProtectedPageRequest(): void {
  * the trusted Node host alone performs the cookie mutation.
  */
 function signOut(approved = false): void {
+  if (workspaceRecovery?.blocked) return;
   if (systemOutage || accountSession.logoutPending) return;
   closeTopLevelShellMenus();
   accountMenuOpen = false;
@@ -2463,6 +2524,7 @@ function signOut(approved = false): void {
 }
 
 function selectPlatform(platformId: string | null, approved = false): void {
+  if (workspaceRecovery?.blocked) return;
   if (state.platformSelectionLocked) return;
   if (systemOutage || (!accountSession.authenticated && accountSession.status !== 'anonymous'))
     return;
@@ -2482,7 +2544,8 @@ function selectPlatform(platformId: string | null, approved = false): void {
 }
 
 function selectNavigation(item: UiNavigationItem): void {
-  if (systemOutage || (sessionProtected && !sessionInterrupted)) return;
+  if (systemOutage || workspaceRecovery?.blocked || (sessionProtected && !sessionInterrupted))
+    return;
   closeTopLevelShellMenus();
 
   // NG1 treats the metadata logout URL as an application command, not a
@@ -3102,6 +3165,10 @@ document.addEventListener('click', (event) => {
   if (!systemOutage) navigateUiPage(url.pathname + url.search + url.hash);
 });
 function handlePopState(): void {
+  if (workspaceRecovery?.blocked) {
+    window.history.replaceState(window.history.state, '', presentedPagePath);
+    return;
+  }
   const targetIndex = window.history.state?.__manatosUiIndex;
   const destination = window.location.pathname + window.location.search + window.location.hash;
   const restoring = restoringHistoryMove;
@@ -3230,6 +3297,124 @@ window.addEventListener('unhandledrejection', (event) => {
   });
 });
 
+function recoveryOrdinaryPage() {
+  if (!ordinaryRecoveryAvailable || mountedListPage || mountedEntryPage) return null;
+  return pageContentHost.recovery;
+}
+function retireRecoveryPresentation(): void {
+  authSurfaceHost.retireRecoveryPresentation();
+  retirePageForSessionChange(true);
+  ordinaryRecoveryAvailable = false;
+  pageContentHost.retire();
+}
+async function openRecoveryPage(
+  path: string,
+  _parent: UiWorkspaceReplayOwner | null,
+  signal: AbortSignal,
+): Promise<UiWorkspaceReplayOwner> {
+  signal.throwIfAborted();
+  // During reconstruction, replace only; commit the verified Page history on acknowledgement.
+  commitUiHistory(path, true);
+  await refreshPagePresentation(true);
+  renderSystemOutage();
+  signal.throwIfAborted();
+  if (presentedPagePath !== path) throw new Error('Recovery Page presentation changed');
+  const native = mountedNativeEntryPage?.surface ?? mountedListPage?.nativeSurface;
+  if (native) {
+    await awaitWorkspaceRecoveryReady(() => native.captureRecovery('replay'), signal);
+    workspaceRecovery!.recordPage(path);
+    return { native };
+  }
+  const ordinary = recoveryOrdinaryPage();
+  if (!ordinary) throw new Error('Recovery Page unavailable');
+  await awaitWorkspaceRecoveryReady(() => ordinary.capture('replay'), signal);
+  workspaceRecovery!.recordPage(path);
+  return { ordinary };
+}
+function beginWorkspaceDiscovery(fresh: boolean): void {
+  if (!accountSession.authenticated || systemOutage) return;
+  void workspaceRecovery?.discover(() => {
+    if (pendingProtectedPage) {
+      const destination = pendingProtectedPage;
+      pendingProtectedPage = null;
+      navigateUiPage(destination);
+    } else if (fresh) navigateAfterSignIn();
+    else void refreshPagePresentation();
+  });
+}
+workspaceRecovery = new UiBrowserWorkspaceRecovery(state, {
+  host: 'ejs1',
+  gate: (blocked) => {
+    if (blocked) {
+      ++pagePresentationRevision;
+      ++protectedNavigationRevision;
+      closeTopLevelShellMenus();
+      EjsTransientMenus.forDocument(document).close();
+    }
+    renderSystemOutage();
+    renderNavigation();
+  },
+  suspendSession: () => {
+    accountSession.blockForOutage();
+    settleReSignIn(false);
+  },
+  sessionRetired: async () => {
+    accountSession.retireOutageIdentity();
+    await accountSession.signOut();
+  },
+  surfaces: authSurfaceHost,
+  prepareProposal: async () => {
+    commitUiHistory('/account', true);
+    await refreshPagePresentation(true);
+  },
+  commitPageHistory: commitUiHistory,
+  promoted: (restored) => {
+    if (restored) pendingProtectedPage = null;
+  },
+  retirePresentation: retireRecoveryPresentation,
+  presentationRetired: () =>
+    !mountedEntryPage &&
+    !mountedListPage &&
+    !mountedAdministrationPage &&
+    !ordinaryRecoveryAvailable &&
+    authSurfaceHost.recoveryPresentationRetired,
+  ordinaryPage: recoveryOrdinaryPage,
+  prepareContext: (platform, language, signal) =>
+    prepareWorkspaceRecoveryContext(state, browserAuth, platform, language, signal),
+  open: (opening, parent, signal) =>
+    openBrowserWorkspaceSurface(
+      state,
+      {
+        page: openRecoveryPage,
+        entry: (native) =>
+          mountedNativeEntryPage?.surface === native
+            ? mountedNativeEntryPage
+            : authSurfaceHost.recoveryEntry(native),
+        list: (...args) => authSurfaceHost.openListSelector(...args),
+        entryPopup: (...args) => authSurfaceHost.openEntry(...args),
+        readonlyObject: (objectKey, record, collectionKey) => {
+          authSurfaceHost.open('semantic.readonlyObject', {
+            params: { objectKey, record, collectionKey },
+            allowXClosure: true,
+            allowBackdropClosure: true,
+          });
+        },
+        storage: (id, readOnly) => {
+          if (!mountedAdministrationPage?.openRecoveryStorage)
+            throw new Error('Storage Page unavailable');
+          mountedAdministrationPage.openRecoveryStorage(id, readOnly);
+        },
+        picture: async (owner, field, files, collection) => {
+          if (!owner.content) throw new Error('Picture owner unavailable');
+          await owner.content.openRecoveryPicture(field, files, collection);
+        },
+      },
+      opening,
+      parent,
+      signal,
+    ),
+});
+
 let previousBootstrap = bootstrapRuntime.snapshot();
 const unsubscribeBootstrapStatus = bootstrapRuntime.subscribe((bootstrap, verified) => {
   const transition = uiBootstrapRecoveryTransition(
@@ -3244,14 +3429,15 @@ const unsubscribeBootstrapStatus = bootstrapRuntime.subscribe((bootstrap, verifi
     systemOutage = true;
     ++pagePresentationRevision;
     systemRetryStatus = '';
-    // Hide the retained workspace synchronously, before suspending its session.
-    renderSystemOutage();
-    closeTopLevelShellMenus();
-    accountSession.blockForOutage();
-    settleReSignIn(false);
-    reSignInPopup?.close('host');
     pendingProtectedPage = null;
     if (restoringHistoryMove) restoringHistoryMove.resume = () => {};
+    // Gate and capture all physical owners before destructive retirement.
+    void workspaceRecovery!.captureOutage().then((ok) => {
+      if (!ok) systemRetryStatus = workspaceRecovery!.captureFailureMessage;
+      renderSystemOutage();
+    });
+    renderSystemOutage();
+    closeTopLevelShellMenus();
   } else if (transition === 'suspend-transport') {
     // Never expose stale grants during a transient API outage.
     accountSession.blockForTransportFailure();
@@ -3259,7 +3445,7 @@ const unsubscribeBootstrapStatus = bootstrapRuntime.subscribe((bootstrap, verifi
     accountSession.retry();
   } else if (transition === 'recover-outage') {
     void retrySystemOutage(true);
-  } else if (transition === 'refresh-outage') renderSystemOutage();
+  } else if (transition === 'refresh-outage' || busyRuntime.reconnecting) renderSystemOutage();
   if (lastDebuggerAllowed !== debuggerAllowed()) enforceDebuggerPermissions();
 
   renderBootstrapStatus(bootstrap);
@@ -3314,6 +3500,7 @@ const onPageHide = (event: PageTransitionEvent) => {
   document.body.classList.remove(
     'ejs-popup-debugger-foreground',
     'session-verification-pending',
+    'session-reconnecting',
     'session-outage-reauthentication',
   );
   documentationPopupManager?.destroy();

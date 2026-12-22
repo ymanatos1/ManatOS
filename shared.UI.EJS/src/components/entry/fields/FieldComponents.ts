@@ -98,6 +98,12 @@ export function updateEntryFieldControl(
   }
 }
 
+export function retainEntryFieldInput(slot: HTMLElement, input: HTMLInputElement): void {
+  const component = mounted.get(slot);
+  if (!component) throw new Error('Recovered Entry Field unmounted');
+  component.retainRecoveredInput(input);
+}
+
 /** Dispose each mounted field exactly once when its containing layout is removed. */
 export function disposeEntryFieldControls(root: ParentNode): void {
   for (const slot of root.querySelectorAll<HTMLElement>('[data-entry-typed-field]')) {

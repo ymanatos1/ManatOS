@@ -862,6 +862,7 @@ test('P1: authoritative deltas are recomposed from session defaults on every pla
   );
   const permissions = {
     ...base,
+    platformCapabilityOverrides: { panoptes: { independentEndCustomerCreate: true } },
     platformEntityOverrides: {
       panoptes: {
         'sys-users': { create: true },
@@ -879,6 +880,8 @@ test('P1: authoritative deltas are recomposed from session defaults on every pla
     owner.setUser(user, 'password');
     const node = owner.context.getNode('$user.permissions');
     assert.equal(node.getChild('platformEntityOverrides'), null);
+    assert.equal(node.getChild('platformCapabilityOverrides'), null);
+    assert.equal(owner.entryPolicySubject.independentEndCustomerCreate, true);
     assert.equal(owner.activePlatformPolicyId, 'panoptes');
     assert.equal(owner.entityCapabilitiesFor('sys-users').create, true);
     assert.equal(owner.entityCapabilitiesFor('sys-principals').update, true);
@@ -892,6 +895,7 @@ test('P1: authoritative deltas are recomposed from session defaults on every pla
       owner.selectPlatform(target);
       const active = target === panoptes;
       assert.equal(owner.activePlatformPolicyId, active ? 'panoptes' : null);
+      assert.equal(owner.entryPolicySubject?.independentEndCustomerCreate === true, active);
       assert.equal(owner.entityCapabilitiesFor('sys-users').create, active);
       assert.equal(owner.entityCapabilitiesFor('sys-principals').update, active);
       assert.equal(owner.entityCapabilitiesFor('sys-users').delete, target === protocrm);
@@ -899,6 +903,20 @@ test('P1: authoritative deltas are recomposed from session defaults on every pla
     }
     assert.equal(base.platforms.common.entities['sys-users'].create, false);
     assert.equal(base.platforms.panoptes.entities['sys-guards'].create, true);
+    const refreshedPermissions = {
+      ...permissions,
+      platformCapabilityOverrides: { panoptes: { independentEndCustomerCreate: false } },
+    };
+    assert.equal(
+      owner.refreshAccountFields(
+        createRuntimeUserContext(identity, refreshedPermissions),
+        owner.userGeneration,
+        true,
+      ),
+      true,
+    );
+    assert.equal(owner.entryPolicySubject.independentEndCustomerCreate, false);
+    assert.equal(owner.entityCapabilitiesFor('sys-users').create, true);
     // An Account-only refresh cannot change a latent (currently inactive) policy delta.
     owner.selectPlatform(protocrm);
     assert.throws(
@@ -909,6 +927,7 @@ test('P1: authoritative deltas are recomposed from session defaults on every pla
     owner.setUser(createRuntimeUserContext(identity, base));
     owner.selectPlatform(panoptes);
     assert.equal(owner.entityCapabilitiesFor('sys-users').create, false);
+    assert.equal(owner.entryPolicySubject.independentEndCustomerCreate, false);
     owner.setUser(null);
     assert.equal(owner.activePlatformPolicyId, null);
     owner.selectPlatform(protocrm);

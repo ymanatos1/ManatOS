@@ -9,6 +9,7 @@ import { stripVTControlCharacters } from 'node:util';
 const isWindows = process.platform === 'win32';
 const npmCommand = isWindows ? process.env.ComSpec || 'cmd.exe' : 'npm';
 const family = parseWorkspaceFamily();
+const skipHeadlessBrowserTests = process.argv.includes('--skip-headless');
 
 const familyPaths = family === null ? [] : workspaceFamilies[family];
 
@@ -213,6 +214,7 @@ const results = Object.fromEntries(
       status: 'NOT RUN',
       passed: null,
       total: null,
+      skipped: 0,
     },
   ]),
 );
@@ -223,7 +225,10 @@ function runStep(step) {
 
     const child = spawn(step.command, step.args, {
       stdio: ['inherit', 'pipe', 'pipe'],
-      env: process.env,
+      env: {
+        ...process.env,
+        MANATOS_SKIP_HEADLESS_BROWSER_TESTS: skipHeadlessBrowserTests ? '1' : '0',
+      },
     });
 
     child.on('error', (error) => {
@@ -256,20 +261,24 @@ function runStep(step) {
         const cleanOutput = stripVTControlCharacters(output);
         let passed = 0;
         let total = 0;
+        let skipped = 0;
         let counted = false;
         for (const line of cleanOutput.split(/\r?\n/)) {
           if (/^\s*Tests\s+/.test(line)) {
             const pass = line.match(/(\d+)\s+passed/);
             const size = line.match(/\((\d+)\)\s*$/);
-            if (pass && size) {
-              passed += Number(pass[1]);
+            const skip = line.match(/(\d+)\s+skipped/);
+            if (size) {
+              passed += Number(pass?.[1] ?? 0);
               total += Number(size[1]);
               counted = true;
             }
+            if (skip) skipped += Number(skip[1]);
           }
         }
         const tapTests = [...cleanOutput.matchAll(/^\s*[ℹ#]\s+tests\s+(\d+)\s*$/gm)];
         const tapPasses = [...cleanOutput.matchAll(/^\s*[ℹ#]\s+pass\s+(\d+)\s*$/gm)];
+        const tapSkipped = [...cleanOutput.matchAll(/^\s*[ℹ#]\s+skipped\s+(\d+)\s*$/gm)];
         if (tapTests.length === tapPasses.length) {
           for (let i = 0; i < tapTests.length; i += 1) {
             total += Number(tapTests[i][1]);
@@ -277,9 +286,11 @@ function runStep(step) {
             counted = true;
           }
         }
+        for (const match of tapSkipped) skipped += Number(match[1]);
         if (counted) {
           result.passed = passed;
           result.total = total;
+          result.skipped = skipped;
         }
       }
 
@@ -327,6 +338,7 @@ function printSummary(success) {
 
   const totalPassed = numericResults.reduce((sum, result) => sum + result.passed, 0);
   const totalTests = numericResults.reduce((sum, result) => sum + result.total, 0);
+  const totalSkipped = testResults.reduce((sum, result) => sum + result.skipped, 0);
   const allSelectedTestsRan = testResults.every((result) => result.status !== 'NOT RUN');
   const allSelectedTestsCounted = numericResults.length === testResults.length;
   const overallStatus = success ? 'PASS' : 'FAIL';
@@ -340,6 +352,8 @@ function printSummary(success) {
 
   console.log('');
   console.log('============================================================');
+  if (skipHeadlessBrowserTests)
+    console.log('  Development verification: headless browser tests excluded');
   console.log(
     `  ${colors.bold}${titleColor}ManatOS verification${scope} ${
       success ? 'PASSED' : 'FAILED'
@@ -359,13 +373,17 @@ function printSummary(success) {
   console.log('');
   for (const step of selectedSteps.filter((candidate) => candidate.kind === 'test')) {
     const result = results[step.key];
+    const skipped =
+      skipHeadlessBrowserTests && result.skipped ? ` (${result.skipped} skipped)` : '';
     console.log(
-      `  ${(step.label + ':').padEnd(20)} ${colorResult(result.status, result.passed, result.total)}`,
+      `  ${(step.label + ':').padEnd(20)} ${colorResult(result.status, result.passed, result.total)}${skipped}`,
     );
   }
 
   console.log('');
   console.log(`  ${'Total tests:'.padEnd(20)} ${totalText}`);
+  if (skipHeadlessBrowserTests && testResults.some((result) => result.status !== 'NOT RUN'))
+    console.log(`  Tests skipped:       ${totalSkipped}`);
   console.log('============================================================');
   console.log('');
 }

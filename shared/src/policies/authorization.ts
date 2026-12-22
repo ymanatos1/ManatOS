@@ -107,6 +107,16 @@ export const permissionExplanationCodes = Object.freeze([
   'ownerCollectionSupportingListDenied',
   'panoptesOrganizationUnavailable',
   'panoptesPrincipalRead',
+  'panoptesCompanyRead',
+  'panoptesIndependentEndCustomerCreate',
+  'panoptesIndependentEndCustomerCreateDenied',
+  'panoptesContractorCreateRequired',
+  'panoptesAssignedProjectRead',
+  'panoptesGuardAccessDenied',
+  'panoptesGuardOwnCompany',
+  'panoptesGuardCompanyHierarchy',
+  'panoptesGuardAssignedSupplierRead',
+  'panoptesProjectCompanyReferences',
   'panoptesUserRead',
   'panoptesUserCreate',
   'panoptesPrincipalCreate',
@@ -137,6 +147,7 @@ export type PermissionFieldCondition =
       readonly kind: 'principalType';
       readonly values: readonly string[];
       readonly matches: boolean;
+      readonly companyRole?: Readonly<{ values: readonly string[]; matches: boolean }>;
     };
 
 export interface PermissionFieldFact {
@@ -231,6 +242,18 @@ function validEnumValues(enumKey: string, values: readonly string[]): boolean {
   );
 }
 
+function validCompanyRoleCondition(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const condition = value as Record<string, unknown>;
+  return (
+    Object.keys(condition).every((key) => ['matches', 'values'].includes(key)) &&
+    typeof condition.matches === 'boolean' &&
+    permissionValues(condition.values) &&
+    condition.values.length > 0 &&
+    validEnumValues('CompanyRole', condition.values)
+  );
+}
+
 function isPermissionFieldFact(value: unknown): value is PermissionFieldFact {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const fact = value as Record<string, unknown>;
@@ -251,10 +274,13 @@ function isPermissionFieldFact(value: unknown): value is PermissionFieldFact {
     ((condition.kind === 'delegatedUser' &&
       Object.keys(condition).every((key) => ['kind', 'matches'].includes(key))) ||
       (condition.kind === 'principalType' &&
-        Object.keys(condition).every((key) => ['kind', 'matches', 'values'].includes(key)) &&
+        Object.keys(condition).every((key) =>
+          ['kind', 'matches', 'values', 'companyRole'].includes(key),
+        ) &&
         permissionValues(condition.values) &&
         condition.values.length > 0 &&
-        validEnumValues('SysBOPrincipalType', condition.values)))
+        validEnumValues('SysBOPrincipalType', condition.values) &&
+        (condition.companyRole === undefined || validCompanyRoleCondition(condition.companyRole))))
   );
 }
 

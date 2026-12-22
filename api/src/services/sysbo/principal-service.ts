@@ -25,6 +25,8 @@ import {
   type SysPrincipalTelephoneNumber,
   type SysBOPrincipal,
   SysBOPrincipalType,
+  PANOPTES_PLATFORM_ID,
+  panoptesCompanyHasProjects,
 } from '@manatos/shared/modern';
 
 import type { InMemoryDataStore } from '../../storage/in-memory-data-store.js';
@@ -141,6 +143,18 @@ function canonicalAddressKey(value: PrincipalAddressInput): string {
 }
 
 export class SysBOPrincipalService extends GenericSysBOService<SysBOPrincipal> {
+  protected override async projectRuntimeFields(item: SysBOPrincipal): Promise<SysBOPrincipal> {
+    const record = await super.projectRuntimeFields(item);
+    if (apiContextRuntime.currentPlatformId() !== PANOPTES_PLATFORM_ID) return record;
+    const projected = {
+      ...record,
+      companyRoleLocked: panoptesCompanyHasProjects(
+        record.id,
+        this.store.collectionForObjectKey('sys-projects')?.values() ?? [],
+      ),
+    };
+    return projected;
+  }
   private readonly aggregateBefore = new AsyncLocalStorage<ReadonlyMap<string, SysBOPrincipal>>();
 
   constructor(store: InMemoryDataStore) {

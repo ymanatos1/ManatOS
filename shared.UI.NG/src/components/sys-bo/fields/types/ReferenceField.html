@@ -148,7 +148,7 @@
       <p class="manatos-reference-selection-error" role="alert">{{ selectionError() }}</p>
       }
       <footer>
-        <button type="button" [disabled]="selecting() || !hasValue()" (click)="clear()">
+        <button type="button" [disabled]="selecting() || !canClear()" (click)="clear()">
           <i class="bi bi-x-circle" aria-hidden="true"></i> {{ text('clear') }}
         </button>
         <button type="button" [disabled]="selecting()" (click)="add()">

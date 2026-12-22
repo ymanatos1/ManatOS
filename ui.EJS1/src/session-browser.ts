@@ -64,7 +64,6 @@ export class Ejs1BrowserSession {
   private signingOut: Promise<void> | null = null;
   private retryTimer: ReturnType<typeof setInterval> | null = null;
   private outage = false;
-  private outageReSignInRequired = false;
   private pendingLogout = false;
   private pendingFreshSignIn = false;
   private sessionStatus: Ejs1SessionStatus = 'restoring';
@@ -82,6 +81,7 @@ export class Ejs1BrowserSession {
     ) => void,
     private readonly auth: Ejs1TrackedBrowserAuthClient = new Ejs1TrackedBrowserAuthClient(),
     private readonly connectivityVerified: () => boolean = () => true,
+    private readonly beforeFreshAuthentication: () => void = () => {},
   ) {
     state.configureAccountRefresh(
       () => this.auth.session(),
@@ -164,8 +164,7 @@ export class Ejs1BrowserSession {
         generation: this.generation,
         status: this.sessionStatus,
         logoutPending: this.pendingLogout,
-        connectivityVerified:
-          (expectedStatus === 'unverified' || !this.outage) && this.connectivityVerified(),
+        connectivityVerified: !this.outage && this.connectivityVerified(),
       }),
       isCurrent,
       commit: (authorization) => {
@@ -173,7 +172,6 @@ export class Ejs1BrowserSession {
         const { user } = authorization.session;
         this.user = { id: user.id, name: user.name, role: user.role };
         this.outage = false;
-        this.outageReSignInRequired = false;
         this.sessionStatus = 'authenticated';
         ++this.acceptedSessionRevision;
         this.authNotice = null;
@@ -246,7 +244,6 @@ export class Ejs1BrowserSession {
 
   /** Suspend the live owner; a prolonged transport failure is not Sign Out. */
   blockForOutage(): void {
-    this.outageReSignInRequired ||= this.sessionStatus === 'interrupted';
     this.outage = true;
     ++this.generation;
     this.stopRecovery();
@@ -255,41 +252,17 @@ export class Ejs1BrowserSession {
     this.refreshPresentation();
   }
 
-  /** Recover a fresh same-owner session, or retain it for explicit ReSignIn. */
-  async resumeWorkspaceAfterOutage(): Promise<boolean> {
-    if (!this.user || this.pendingLogout) return false;
-    if (!this.outage && this.sessionStatus !== 'interrupted')
-      throw new Error('No suspended outage workspace.');
-    const generation = this.generation;
-    await this.auth.settlePendingSignIn();
-    if (this.restoring) await this.restoring;
-    if (generation !== this.generation || !this.connectivityVerified())
-      throw new Error('Outage recovery was superseded.');
-    if (!this.user || this.pendingLogout) return false;
-    const isCurrent = () =>
-      generation === this.generation &&
-      (this.outage || this.sessionStatus === 'interrupted') &&
-      !this.pendingLogout &&
-      this.connectivityVerified();
-    await recoverUiRetainedSession(
-      () => this.verifyReSignIn(undefined, isCurrent, 'unverified'),
-      isCurrent,
-      () => {
-        this.outageReSignInRequired = true;
-        this.outage = false;
-        this.sessionStatus = 'interrupted';
-        this.authNotice = null;
-        this.refreshPresentation(true);
-      },
-      this.outageReSignInRequired,
-    );
-    return true;
+  retireOutageIdentity(): void {
+    if (!this.outage || this.state.nativeRoot.preferenceOwnerId)
+      throw new Error('Outage workspace retirement is incomplete');
+    this.user = null;
+    this.pendingFreshSignIn = false;
+    this.refreshPresentation(true);
   }
 
   /** Called only after verified connectivity AND a confirmed host logout. */
   unblockAfterRecovery(): void {
     this.outage = false;
-    this.outageReSignInRequired = false;
     this.pendingLogout = false;
     this.user = null;
     this.sessionStatus = 'anonymous';
@@ -305,7 +278,7 @@ export class Ejs1BrowserSession {
     if (signingOut) await signingOut;
     if (!this.outage || this.user || generation !== this.generation || !this.connectivityVerified())
       throw new Error('Outage recovery was superseded.');
-    if (signingOut && !this.pendingLogout && this.sessionStatus === 'anonymous') return;
+    if (!this.pendingLogout && this.sessionStatus === 'anonymous') return;
     await this.auth.signOut();
     if (generation !== this.generation || !this.connectivityVerified())
       throw new Error('Outage recovery was superseded.');
@@ -479,6 +452,7 @@ export class Ejs1BrowserSession {
       this.startRecovery();
       throw new Error('Connectivity must be verified before accepting the session.');
     }
+    if (!this.user) this.beforeFreshAuthentication();
     this.state.applyPlatformAuthorization(authorization);
     const identity = authorization.session.user;
     this.user = { id: identity.id, name: identity.name, role: identity.role };

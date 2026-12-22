@@ -844,7 +844,7 @@ test('existing EJS reference browse/create callbacks delegate to native server-v
       assert.equal(browse.invocation.purpose, 'select');
       assert.deepEqual(browse.invocation.initialSelection, []);
       assert.equal(browse.parent, page.levelPath);
-      assert.equal(await browse.select([], () => true), false);
+      assert.equal(await browse.select([], () => true), true);
       assert.equal(await browse.select([CANDIDATE, UUID], () => true), false);
       assert.equal(await browse.select([CANDIDATE], () => true), true);
       assert.equal(page.level.data.current.principalId, CANDIDATE);

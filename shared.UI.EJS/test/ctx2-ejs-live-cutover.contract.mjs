@@ -52,7 +52,10 @@ async function loaded(page) {
 // Inspect the *running browser* rather than counting retained shared legacy
 // constructors, which are still needed by NG1 and dual-mode Host APIs.
 test('one live EJS1 owner for root, Flow, Popups, List and Entry; no legacy fallback', () => {
-  assert.match(browser, /const state = new Ctx2ApplicationState\('EJS', '1', uiState\)/);
+  assert.match(
+    browser,
+    /const state = new Ctx2ApplicationState\(\s*'EJS',\s*'1',\s*uiState,\s*document\.documentElement\.dataset\.uiEnvironment/,
+  );
   assert.match(browser, /new EjsUiSurfaceManager\(\s*state\.nativeRoot\s*,/);
   assert.match(browser, /new FlowRunner\(state\.nativeRoot\s*,/);
   assert.match(browser, /mountCtx2ListPageHost\(document, state\.nativeRoot,/);
@@ -152,7 +155,7 @@ test('edit and Create route modes use native fields; Save remains governed by ex
 });
 
 test('principal/session changes cannot reuse native Page UI owners or stale pending translations', () => {
-  assert.match(browser, /function retirePageForSessionChange\(\): void/);
+  assert.match(browser, /function retirePageForSessionChange\(force = false\): void/);
   assert.match(browser, /generation === pageSessionGeneration/);
   assert.match(
     browser,
@@ -265,10 +268,10 @@ test('failed native List EJS Host mount cannot leave a physical Page behind', as
 // before invoking cleanup callbacks, never read from mutable globals after.
 test('authorization replacement clears old owner handles before releasing them', () => {
   const fn = browser.slice(
-    browser.indexOf('function retirePageForSessionChange(): void'),
+    browser.indexOf('function retirePageForSessionChange(force = false): void'),
     browser.indexOf(
       'let mountedEntryViewSelector:',
-      browser.indexOf('function retirePageForSessionChange(): void'),
+      browser.indexOf('function retirePageForSessionChange(force = false): void'),
     ),
   );
   assert.match(fn, /const previousEntry = mountedEntryPage;/);

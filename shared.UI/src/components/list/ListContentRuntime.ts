@@ -1,8 +1,12 @@
-import { uiInvocationEntityKey } from '../../runtime/surface/invocation.js';
+import {
+  uiEntityRecoveryInvocation,
+  uiInvocationEntityKey,
+} from '../../runtime/surface/invocation.js';
 /** Shared List query/paging/filter/effect implementation, reused directly by
  * CTX2 and by the original legacy Page. No CTX owner is created here. */
 import {
   allSysBOMetadata,
+  equivalentCalculatedValue,
   compileExpression,
   evaluateExpressionScoped,
   recordEvalEnvironment,
@@ -25,6 +29,12 @@ import {
   type UiSurfaceResourcePort,
 } from '../../runtime/surface/resource-port.js';
 import type { UiSurfaceContentContext } from '../../runtime/surface/content-contract.js';
+import { assertUiRecoveryInvocation } from '../../runtime/surface/recovery.js';
+import type {
+  UiRecoveryRecord,
+  UiSurfaceRecoveryCapture,
+  UiSurfaceRecoveryCapturePurpose,
+} from '../../runtime/surface/recovery.js';
 import type { UiEntityInvocation } from '../../runtime/surface/invocation.js';
 import { UiEmbeddedEffectDispatcher } from '../../runtime/effect-dispatcher.js';
 import type { UiListEffect } from './embedded/base.js';
@@ -32,6 +42,8 @@ import type { UiRuntimeCatalogue } from '../../runtime/ctx2-ui-root.js';
 import {
   uiListSuperFilterExceptions,
   toggleUiListSuperFilter,
+  captureUiListSuperFilterSelections,
+  restoreUiListSuperFilterSelections,
   type UiListSuperFilterGroup,
 } from './ListSuperFilters.js';
 
@@ -498,6 +510,200 @@ export class UiListContentRuntime {
     if (!this.queryRuntime) return;
     this.queryRuntime.clearSelection();
     this.publishModel(this.queryRuntime.snapshot);
+  }
+
+  /** List recovery owns intent, not the previous authorized rows or totals. */
+  private recoveryState(): UiRecoveryRecord {
+    const {
+      control,
+      state: { list },
+      data,
+    } = this.level;
+    const query = this.queryRuntime?.snapshot.query;
+    if (!query) throw new Error('List recovery query is unavailable');
+    const entityKey = uiInvocationEntityKey(control.invocation.entityName);
+    const metadata =
+      entityKey &&
+      (this.runtime
+        ? this.runtime.entityMetadata(entityKey)
+        : allSysBOMetadata[entityKey as keyof typeof allSysBOMetadata]);
+    if (
+      !metadata ||
+      Object.keys(data.filters).some(
+        (field) =>
+          field !== 'search' &&
+          (!metadata.fieldDefinition[field] || metadata.fieldDefinition[field]!.sensitive),
+      )
+    )
+      throw new Error('List recovery filter is unavailable');
+    return {
+      view: list.view,
+      // An in-flight query may still show the preceding result's paging.
+      page: query.page,
+      pageSize: query.pageSize,
+      sort: query.sort ?? '',
+      direction: query.direction,
+      filters: { ...data.filters },
+      superFilters: captureUiListSuperFilterSelections(list.superFilters ?? []),
+      selectedIds: [...data.listModel.selectedIds],
+      filtersVisible: list.filtersVisible,
+      filtersDocked: list.filtersDocked,
+      // A transient View chooser is not an independent business Surface.
+    };
+  }
+  captureRecovery(purpose: UiSurfaceRecoveryCapturePurpose = 'outage'): UiSurfaceRecoveryCapture {
+    if (this.disposed || !this.queryRuntime || this.initialSelectionPending)
+      return { status: 'blocked', reason: 'not-ready' };
+    const {
+      control,
+      state: { list },
+    } = this.level;
+    if (purpose === 'replay' && (list.loading || !list.loadSucceeded))
+      return { status: 'blocked', reason: 'not-ready' };
+    try {
+      return {
+        status: 'captured',
+        snapshot: {
+          invocation: uiEntityRecoveryInvocation(control.invocation, control.host),
+          state: this.recoveryState(),
+          hasChanges: false,
+        },
+      };
+    } catch {
+      return { status: 'blocked', reason: 'incomplete-state' };
+    }
+  }
+  async applyRecovery(state: UiRecoveryRecord, invocation: UiRecoveryRecord): Promise<void> {
+    const runtime = this.queryRuntime;
+    if (
+      this.disposed ||
+      !runtime ||
+      this.level.state.list.loading ||
+      !this.level.state.list.loadSucceeded
+    )
+      throw new Error('List recovery requires a fresh initialized List');
+    const {
+      control,
+      state: { list },
+    } = this.level;
+    const entity = uiInvocationEntityKey(control.invocation.entityName)!;
+    assertUiRecoveryInvocation(
+      uiEntityRecoveryInvocation(control.invocation, control.host),
+      invocation,
+    );
+    const {
+      view,
+      page,
+      pageSize,
+      sort,
+      direction,
+      filters,
+      selectedIds,
+      superFilters,
+      filtersVisible,
+      filtersDocked,
+    } = state;
+    if (
+      typeof view !== 'string' ||
+      !uiListAvailableViews(entity, 'EN', this.runtime).some((item) => item.key === view) ||
+      typeof page !== 'number' ||
+      !Number.isSafeInteger(page) ||
+      page < 1 ||
+      typeof pageSize !== 'number' ||
+      !list.pageSizeOptions.includes(pageSize) ||
+      typeof sort !== 'string' ||
+      (direction !== 'asc' && direction !== 'desc') ||
+      typeof filtersVisible !== 'boolean' ||
+      typeof filtersDocked !== 'boolean' ||
+      !filters ||
+      Array.isArray(filters) ||
+      typeof filters !== 'object' ||
+      filters instanceof Blob ||
+      !Array.isArray(selectedIds) ||
+      selectedIds.some(
+        (id) => typeof id !== 'string' || !id || uiListRowExcluded(this.level, id),
+      ) ||
+      new Set(selectedIds).size !== selectedIds.length ||
+      (list.selectionMode === 'none' && selectedIds.length > 0) ||
+      (list.selectionMode === 'single' && selectedIds.length > 1)
+    )
+      throw new Error('Invalid List recovery intent');
+    // Sort and filters may survive a view change; admit against the complete
+    // set of currently authorized List views, not just the visible columns.
+    const views = uiListAvailableViews(entity, 'EN', this.runtime);
+    if (
+      sort &&
+      !views.some((item) =>
+        uiListResolvedColumns(entity, item.key, 'EN', this.runtime).some(
+          (column) => column.field === sort && column.sortable,
+        ),
+      )
+    )
+      throw new Error('List recovery sort is unavailable');
+    const allowed = new Set(
+      views.flatMap((item) =>
+        uiListFilterFields(entity, 'EN', item.key, this.runtime).map((field) => field.field),
+      ),
+    );
+    const metadata = this.runtime
+      ? this.runtime.entityMetadata(entity)
+      : allSysBOMetadata[entity as keyof typeof allSysBOMetadata];
+    for (const [field, value] of Object.entries(filters))
+      if (
+        typeof value !== 'string' ||
+        (field !== 'search' &&
+          (!allowed.has(field) ||
+            value.length > 512 ||
+            !metadata?.fieldDefinition[field] ||
+            metadata.fieldDefinition[field]!.sensitive))
+      )
+        throw new Error('List recovery filter is unavailable');
+    const groups = restoreUiListSuperFilterSelections(
+      list.superFilters ?? [],
+      superFilters as unknown as ReturnType<typeof captureUiListSuperFilterSelections>,
+    );
+    this.setView(view);
+    for (const [field, value] of Object.entries(filters))
+      this.host.set(`data.filters.${field}`, value);
+    runtime.clearSelection();
+    for (const id of selectedIds) runtime.select(id as string);
+    // Use the existing cross-page eligibility check, also used for opening selections.
+    this.initialSelectionPending = selectedIds.length > 0;
+    // Install the exact captured panel state in one publication. The normal
+    // docking action opens the panel, which would otherwise create and close
+    // a transient menu during replay and reenter its renderer callbacks.
+    this.publishListState({ filtersDocked, filtersVisible, viewsOpen: false });
+    const { search, ...columnFilters } = filters as Record<string, string>;
+    await this.loadQuery(
+      (engine) =>
+        engine.setQuery({
+          page,
+          pageSize,
+          sort: sort || undefined,
+          direction,
+          search,
+          filters: columnFilters,
+          listExceptions: uiListSuperFilterExceptions(groups, this.baseListExceptions),
+        }),
+      false,
+      groups,
+    );
+  }
+  verifyRecovery(state: UiRecoveryRecord, invocation?: UiRecoveryRecord): boolean {
+    if (invocation && !this.disposed) {
+      const { control } = this.level;
+      assertUiRecoveryInvocation(
+        uiEntityRecoveryInvocation(control.invocation, control.host),
+        invocation,
+      );
+    }
+    return (
+      !this.disposed &&
+      !this.initialSelectionPending &&
+      this.level.state.list.loadSucceeded &&
+      !this.level.state.list.loading &&
+      equivalentCalculatedValue(this.recoveryState(), state)
+    );
   }
 
   private publishListState(change: Partial<UiListPageLevel['state']['list']>): void {

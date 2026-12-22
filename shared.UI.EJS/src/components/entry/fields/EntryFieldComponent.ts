@@ -1,3 +1,4 @@
+import { equivalentCalculatedValue } from '@manatos/shared/modern';
 import { dispatchUiNativeComponentEvent, uiNativeFieldInteraction } from '@manatos/shared-ui';
 import { mountFieldToolsMenu, disposeFieldToolsMenu } from './FieldToolsMenu.js';
 import {
@@ -34,7 +35,10 @@ export abstract class EntryFieldComponent {
   private dispatcher: EjsFieldControlDispatch | null = null;
   private hasProjection = false;
   private projectedValue: unknown;
-  private localEdit: { target: HTMLInputElement; value: unknown; valid: boolean } | null = null;
+  private readonly localEdits = new Map<
+    HTMLInputElement,
+    { value: unknown; valid: boolean; recovered?: true }
+  >();
   private composing: HTMLInputElement | null = null;
   private deferredAuthoritativeInput: HTMLInputElement | null = null;
   private reconciliationRefresh: ReturnType<typeof setTimeout> | null = null;
@@ -88,9 +92,10 @@ export abstract class EntryFieldComponent {
     else if (input.hasAttribute('placeholder')) input.removeAttribute('placeholder');
     if (input.value === value) {
       if (this.composing !== input) this.deferredAuthoritativeInput = null;
+      if (this.localEdits.get(input)?.recovered) this.localEdits.delete(input);
       return;
     }
-    const edit = this.localEdit;
+    const edit = this.localEdits.get(input);
     if (!field.readOnly && this.composing === input) {
       if (
         (!edit || !edit.valid || !Object.is(field.value, edit.value)) &&
@@ -106,14 +111,28 @@ export abstract class EntryFieldComponent {
     if (
       !field.readOnly &&
       !requiresAuthoritativeSync &&
-      input.ownerDocument.activeElement === input &&
-      edit?.target === input &&
-      ((this.hasProjection && Object.is(field.value, this.projectedValue)) ||
-        (edit.valid && Object.is(field.value, edit.value)))
+      edit &&
+      // A reopened parent may immediately lose focus to the next recovered
+      // child. Preserve each readable native draft until its canonical value
+      // changes or the user edits that control again.
+      ((edit.recovered &&
+        this.hasProjection &&
+        equivalentCalculatedValue(field.value, this.projectedValue)) ||
+        (input.ownerDocument.activeElement === input &&
+          ((this.hasProjection && Object.is(field.value, this.projectedValue)) ||
+            (edit.valid && Object.is(field.value, edit.value)))))
     )
       return;
     input.value = value;
-    if (edit?.target === input) this.localEdit = null;
+    this.localEdits.delete(input);
+  }
+
+  /** Resume native reconciliation without synthesizing input or a new edit.
+   * IME pre-edit text resumes as ordinary provisional text. */
+  retainRecoveredInput(target: HTMLInputElement): void {
+    if (!this.field || this.field.readOnly || !this.root.contains(target))
+      throw new Error('Entry Field no longer owns recovered input');
+    this.localEdits.set(target, { value: undefined, valid: false, recovered: true });
   }
 
   /** Complete a concrete projection atomically, after its native writes. */
@@ -165,11 +184,9 @@ export abstract class EntryFieldComponent {
       // A focusout may precede the final native change event. Reconcile after
       // the event sequence, but never interrupt an unfinished IME composition.
       if (this.composing) return;
-      if (
-        this.localEdit &&
-        this.localEdit.target.ownerDocument.activeElement !== this.localEdit.target
-      )
-        this.localEdit = null;
+      for (const [target, edit] of this.localEdits)
+        if (!edit.recovered && target.ownerDocument.activeElement !== target)
+          this.localEdits.delete(target);
       if (this.field && this.root.isConnected) this.updateProjection(this.field);
     }, 0);
   }
@@ -186,14 +203,13 @@ export abstract class EntryFieldComponent {
     if (
       native.type === 'focusout' &&
       native.target instanceof HTMLInputElement &&
-      (this.localEdit?.target === native.target ||
-        this.deferredAuthoritativeInput === native.target)
+      (this.localEdits.has(native.target) || this.deferredAuthoritativeInput === native.target)
     )
       this.scheduleReconciliation();
     const facts = this.nativeInteraction(native);
     if (
       (native.type === 'input' ||
-        (native.type === 'change' && this.localEdit?.target !== native.target)) &&
+        (native.type === 'change' && !this.localEdits.has(native.target as HTMLInputElement))) &&
       native.target instanceof HTMLInputElement &&
       !native.target.readOnly &&
       !native.target.disabled &&
@@ -208,13 +224,15 @@ export abstract class EntryFieldComponent {
               ...(facts.checked === undefined ? {} : { checked: facts.checked }),
             })
           : undefined;
-      this.localEdit = { target: native.target, value, valid: value !== undefined };
+      for (const [target, edit] of this.localEdits)
+        if (!edit.recovered) this.localEdits.delete(target);
+      this.localEdits.set(native.target, { value, valid: value !== undefined });
     }
     // Date-like native controls may emit change after focusout, without input.
     if (
       native.type === 'change' &&
       native.target instanceof HTMLInputElement &&
-      this.localEdit?.target === native.target &&
+      this.localEdits.has(native.target) &&
       native.target.ownerDocument.activeElement !== native.target
     )
       this.scheduleReconciliation();
@@ -266,7 +284,7 @@ export abstract class EntryFieldComponent {
     if (slot) disposeFieldToolsMenu(slot);
     if (this.reconciliationRefresh !== null) clearTimeout(this.reconciliationRefresh);
     this.reconciliationRefresh = null;
-    this.localEdit = null;
+    this.localEdits.clear();
     this.composing = null;
     this.deferredAuthoritativeInput = null;
     this.projectedValue = undefined;

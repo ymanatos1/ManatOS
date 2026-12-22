@@ -49,7 +49,9 @@ export class FieldToolsMenu implements OnDestroy {
     }
     if (id === 'view') {
       if (field.relatedEntityKey && typeof field.value === 'string')
-        this.entry.viewRelatedEntry(field.relatedEntityKey, field.value);
+        this.entry.viewRelatedEntry(field.relatedEntityKey, field.value, {
+          callerField: field.field,
+        });
       return;
     }
     if (id === 'add') {

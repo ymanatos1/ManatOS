@@ -151,6 +151,17 @@ describe('Panoptes delegated Users and Principals', () => {
     expect(
       (await request(app).get(`${principals}/${foreignPerson}`).set(spiros.headers)).status,
     ).toBe(403);
+    const externalCompany = await request(app).get(`${principals}/${pentagon}`).set(spiros.headers);
+    expect(externalCompany.status).toBe(200);
+    const externalCapabilities = await request(app)
+      .get(`${principals}/${pentagon}/$capabilities`)
+      .set(spiros.headers);
+    expect(externalCapabilities.status).toBe(200);
+    expect(externalCapabilities.body.data.capabilities).toMatchObject({
+      read: true,
+      update: false,
+      delete: false,
+    });
     expect((await request(app).get(`${users}/${spiros.id}`).set(pentagonos.headers)).status).toBe(
       403,
     );

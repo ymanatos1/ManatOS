@@ -1,10 +1,16 @@
 import { panoptesDelegatedParentTypes, SysBOPrincipalType } from '@manatos/shared/modern';
 import type { InMemoryDataStore } from '../../storage/in-memory-data-store.js';
 
+export type PanoptesOrganizationStore = Pick<InMemoryDataStore, 'committedAuthorizationRows'> &
+  Partial<Pick<InMemoryDataStore, 'committedExtensionRecord'>>;
+
+export const PANOPTES_PRINCIPAL_EXTENSION = 'principals_panoptes';
+
 export interface PanoptesOrganizationScope {
   readonly personId: string;
   readonly companyId: string;
   readonly companyName?: string;
+  readonly companyRole?: string;
   readonly rootId: string;
   containsPrincipal(principalId: string): boolean;
   canReadPrincipal(principalId: string): boolean;
@@ -16,7 +22,7 @@ export interface PanoptesOrganizationScope {
  * Membership is not permission: callers must separately authorize the operation.
  */
 export function resolvePanoptesOrganizationScope(
-  store: Pick<InMemoryDataStore, 'committedAuthorizationRows'>,
+  store: PanoptesOrganizationStore,
   userId: string,
 ): PanoptesOrganizationScope | null {
   const principals = store.committedAuthorizationRows('sys-principals');
@@ -90,10 +96,15 @@ export function resolvePanoptesOrganizationScope(
     }
   }
   const companyName = principals.get(companyId)?.name;
+  const companyRole = store.committedExtensionRecord?.(
+    PANOPTES_PRINCIPAL_EXTENSION,
+    companyId,
+  )?.companyRole;
   return Object.freeze({
     personId,
     companyId,
     ...(typeof companyName === 'string' && companyName ? { companyName } : {}),
+    ...(typeof companyRole === 'string' ? { companyRole } : {}),
     rootId: id,
     containsPrincipal: (principalId: string) => members.has(principalId),
     canReadPrincipal: (principalId: string) =>

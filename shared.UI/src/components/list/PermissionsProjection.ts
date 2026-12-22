@@ -95,6 +95,14 @@ function normalizedFacts(facts: PermissionExplanations): string {
                     condition: {
                       ...fact.field.condition,
                       values: [...fact.field.condition.values].sort(),
+                      ...(fact.field.condition.companyRole
+                        ? {
+                            companyRole: {
+                              ...fact.field.condition.companyRole,
+                              values: [...fact.field.condition.companyRole.values].sort(),
+                            },
+                          }
+                        : {}),
                     },
                   },
                 }

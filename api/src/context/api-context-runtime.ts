@@ -804,7 +804,7 @@ export class ApiContextRuntime {
     this.getContext().mutate('consolidated', () => {
       for (const child of user.getChildren()) child.delete();
       user.setValue(projection ? undefined : null);
-      if (defaults?.platformEntityOverrides)
+      if (defaults?.platformEntityOverrides || defaults?.platformCapabilityOverrides)
         this.permissionDefaults.set(scope.requestNode, defaults);
       else this.permissionDefaults.delete(scope.requestNode);
       if (projection) {

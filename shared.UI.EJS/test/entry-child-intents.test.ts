@@ -142,12 +142,11 @@ describe('EJS1 concrete Entry child native intent ownership', () => {
       { kind: 'related-sort', key: 'licenses', field: 'name' },
       { kind: 'related-sort', key: 'licenses', field: 'name' },
       { kind: 'related-open', key: 'licenses', id: 'abc' },
-      { kind: 'related-open', key: 'licenses', id: 'abc' },
       { kind: 'related-size', key: 'licenses', size: '25' },
     ]);
     disposeRelatedListIntents(collection);
     list.querySelector<HTMLButtonElement>('[data-list-page-action="next"]')!.click();
-    expect(intents).toHaveLength(9);
+    expect(intents).toHaveLength(8);
     disposeEntryRelatedCollections(collection);
     collection.remove();
   });

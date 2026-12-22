@@ -1,5 +1,6 @@
 import {
   allManatOSObjectMetadata,
+  equivalentCalculatedValue,
   enumItemsForField,
   resolveMetadataText,
   allManatOSValueObjectMetadata,
@@ -12,6 +13,14 @@ import { createMessagePopupDefinition } from '../../popups/messages/definitions.
 import { uiEntryReadOnlyRepresentation, type UiEntryFieldPresentation } from './EntryMetadata.js';
 import { createUiFieldBehavior } from '../fields/registry.js';
 import type { UiRuntimeCatalogue } from '../../runtime/ctx2-ui-root.js';
+import type { Ctx2UiSurfaceRuntime } from '../../runtime/surface/ctx2-surface-runtime.js';
+import { uiInvocationEntityKey } from '../../runtime/surface/invocation.js';
+import { assertUiRecoveryInvocation } from '../../runtime/surface/recovery.js';
+import type {
+  UiRecoveryRecord,
+  UiSurfaceRecoveryCapability,
+} from '../../runtime/surface/recovery.js';
+import { uiEntryRelatedCollection } from './EntrySections.js';
 
 /** Value-object row projection belongs to the value-object popup, not Entry tab composition. */
 export interface UiReadonlyObjectFieldRow {
@@ -143,6 +152,7 @@ export function uiReadonlyObjectPopupDefinition(objectKey: string, runtime?: UiR
   return {
     ...base,
     id: 'semantic.readonlyObject',
+    recovery: 'recoverable',
     presentation: { content: 'readonly-object' },
     view: {
       ...base.view!,
@@ -150,4 +160,87 @@ export function uiReadonlyObjectPopupDefinition(objectKey: string, runtime?: UiR
       content: [],
     },
   } as const;
+}
+
+/** The viewer is a clean business Surface. Its parent collection is the
+ * reopening authority; the original popup's raw record is never serialized. */
+export function uiReadonlyObjectRecoveryCapability(
+  parent: Ctx2UiSurfaceRuntime | null | undefined,
+  params: () => Readonly<Record<string, unknown>>,
+  runtime: UiRuntimeCatalogue,
+): UiSurfaceRecoveryCapability {
+  const state = (): UiRecoveryRecord => {
+    const { objectKey, record, collectionKey } = params();
+    if (
+      !parent?.isActive ||
+      typeof objectKey !== 'string' ||
+      !uiIsValueObject(objectKey) ||
+      typeof collectionKey !== 'string' ||
+      !record ||
+      typeof record !== 'object' ||
+      Array.isArray(record)
+    )
+      throw new Error('Readonly object recovery source unavailable');
+    const recordId = (record as Record<string, unknown>)['id'];
+    const entityKey = uiInvocationEntityKey(
+      parent.level.getNode('.control.invocation.entityName')?.getValue(),
+    );
+    const view = parent.level.getNode('.state.entry.uiViewKey')?.getValue();
+    const collection =
+      entityKey &&
+      uiEntryRelatedCollection(
+        entityKey,
+        collectionKey,
+        typeof view === 'string' ? view : undefined,
+        runtime,
+      );
+    if (
+      !collection ||
+      (collection.relatedEntityKey ?? collection.entityKey) !== objectKey ||
+      typeof recordId !== 'string'
+    )
+      throw new Error('Readonly object recovery source changed');
+    const resource = parent.nodes.data
+      .getChild('relatedCollections')
+      ?.getChild(collectionKey)
+      ?.snapshotValue() as { rows?: unknown; loading?: boolean; error?: unknown } | undefined;
+    if (!resource || resource.loading || resource.error || !Array.isArray(resource.rows))
+      throw new Error('Readonly object recovery collection unavailable');
+    const rows = resource.rows.filter(
+      (row) => row && typeof row === 'object' && row.id === recordId,
+    );
+    if (rows.length !== 1 || !equivalentCalculatedValue(rows[0], record))
+      throw new Error('Readonly object recovery record unavailable');
+    return { objectKey, collectionKey, recordId };
+  };
+  const verify = (expected: UiRecoveryRecord): boolean => {
+    try {
+      return equivalentCalculatedValue(state(), expected);
+    } catch {
+      return false;
+    }
+  };
+  return {
+    capture: () => {
+      try {
+        const source = state();
+        return {
+          status: 'captured',
+          snapshot: {
+            invocation: { kind: 'semantic.readonlyObject', ...source },
+            state: source,
+            hasChanges: false,
+          },
+        };
+      } catch {
+        return { status: 'blocked', reason: 'incomplete-state' };
+      }
+    },
+    apply: (expected, opening) => {
+      assertUiRecoveryInvocation({ kind: 'semantic.readonlyObject', ...expected }, opening);
+      if (!verify(expected))
+        throw new Error('Readonly object recovery requires its current authorized parent row');
+    },
+    verify,
+  };
 }

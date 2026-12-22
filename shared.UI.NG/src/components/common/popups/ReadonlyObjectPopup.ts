@@ -1,6 +1,7 @@
 import { Component } from '@angular/core';
 import {
   uiReadonlyObjectPopupDefinition,
+  uiReadonlyObjectRecoveryCapability,
   createMessagePopupDefinition,
   type UiPopupDefinition,
 } from '@manatos/shared-ui';
@@ -32,6 +33,20 @@ export class ReadonlyObjectPopup extends PopupBase {
       String(invocation.params?.['objectKey'] ?? ''),
       this.nativeRoot() ?? undefined,
     );
-    return super.open(invocation, event);
+    const existing = this.popupContext();
+    const popup = super.open(invocation, event);
+    if (!existing) {
+      const runtime = popup.nativeRuntime;
+      const root = this.nativeRoot();
+      if (!runtime || !root) throw new Error('Readonly object recovery owner unavailable');
+      runtime.surface.registerRecoveryCapability(
+        uiReadonlyObjectRecoveryCapability(
+          this.nativeParent(),
+          () => runtime.level.data.content,
+          root,
+        ),
+      );
+    }
+    return popup;
   }
 }

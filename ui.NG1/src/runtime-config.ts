@@ -5,6 +5,7 @@ export interface Ng1PublicRuntimeConfig {
 declare global {
   // Set by /manatos-config.js before Angular starts. This object is public.
   var manatosConfig: Readonly<Partial<Ng1PublicRuntimeConfig>> | undefined;
+  var manatosUiEnvironment: string | undefined;
 }
 
 function normalizeApiBaseUrl(value: unknown): string {

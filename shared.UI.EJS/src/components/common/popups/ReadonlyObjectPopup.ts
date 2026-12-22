@@ -2,6 +2,7 @@ import type { PopupPresentationRuntime } from '../../surfaces/PopupPresentationC
 import {
   uiReadonlyObjectPopupDefinition,
   uiReadonlyObjectRows,
+  uiReadonlyObjectRecoveryCapability,
   type UiSurfaceOpenOptions,
 } from '@manatos/shared-ui';
 import type { EjsPopupHost } from './PopupBase.js';
@@ -9,7 +10,11 @@ import { PopupBase } from './PopupBase.js';
 
 /** Metadata-driven, readonly value-object details in the existing popup lifecycle. */
 export class ReadonlyObjectPopup extends PopupBase {
-  constructor(invocation: UiSurfaceOpenOptions, host: EjsPopupHost) {
+  constructor(
+    invocation: UiSurfaceOpenOptions,
+    private readonly owner: EjsPopupHost,
+  ) {
+    const host = owner;
     super(
       'semantic.readonlyObject',
       uiReadonlyObjectPopupDefinition(
@@ -64,5 +69,19 @@ export class ReadonlyObjectPopup extends PopupBase {
         if (existing?.parentElement) render(existing.parentElement, runtime);
       },
     });
+  }
+  override open() {
+    const handle = super.open();
+    const runtime = this.popupRuntime;
+    if (!runtime || !this.nativeSurface)
+      throw new Error('Readonly object recovery owner unavailable');
+    this.nativeSurface.registerRecoveryCapability(
+      uiReadonlyObjectRecoveryCapability(
+        this.owner.nativeParent,
+        () => runtime.level.data.content,
+        this.owner.nativeRoot,
+      ),
+    );
+    return handle;
   }
 }

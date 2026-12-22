@@ -123,6 +123,49 @@ export class WorkspaceRecoveryController {
     };
 
     const currentUrl = () => `${location.pathname}${location.search}${location.hash}`;
+    // Existing version-2 images were stored in opening order. Keep them recoverable.
+    const levelsInRestoreOrder = (recoveryPackage: any): any[] =>
+      recoveryPackage?.order === 'latest-first'
+        ? [...(recoveryPackage.levels || [])].reverse()
+        : recoveryPackage?.levels || [];
+
+    const sameOriginRoute = (value: unknown): string | null => {
+      if (typeof value !== 'string' || !value) return null;
+      try {
+        const url = new URL(value, location.href);
+        return url.origin === location.origin ? `${url.pathname}${url.search}${url.hash}` : null;
+      } catch {
+        return null;
+      }
+    };
+
+    const pageRoute = (level: any, recoveryPackage?: any): string | null => {
+      const saved = sameOriginRoute(level?.url);
+      if (saved) return saved;
+      const control = level?.control || {};
+      const entity = control.entityKey ? `/bo/${encodeURIComponent(control.entityKey)}` : null;
+      if (control.kind === 'list') return entity;
+      if (control.kind === 'entry') {
+        const legacyUrl = sameOriginRoute(recoveryPackage?.rootUrl);
+        if (
+          control.name === 'account' ||
+          control.path === '/ui/page:account' ||
+          (legacyUrl === '/account' &&
+            control.entityKey === 'sys-users' &&
+            control.path === '/ui/page:entry')
+        )
+          return '/account';
+        if (entity && control.recordId) {
+          const route = `${entity}/${encodeURIComponent(control.recordId)}`;
+          return legacyUrl && new URL(legacyUrl, location.origin).pathname === route
+            ? legacyUrl
+            : route;
+        }
+        if (entity && control.mode === 'create') return `${entity}/new`;
+      }
+      if (control.kind === 'static') return sameOriginRoute(recoveryPackage?.rootUrl);
+      return sameOriginRoute(browserWindow.ManatOS?.surfaceRecovery?.recoveryUrl?.(level));
+    };
     const RECOVERY_CYCLE_KEY = 'manatos.workspace-recovery.cycle.v1';
 
     type RecoveryCycle = {
@@ -250,7 +293,23 @@ export class WorkspaceRecoveryController {
         node = node.level;
         path += '.level';
       }
-      if (result.length) result[result.length - 1].state.navigation = selectedNavigation();
+      if (result.length) {
+        const current = result[result.length - 1];
+        current.state.navigation = selectedNavigation();
+        current.url = currentUrl();
+        // An ordinary Entry is reached from the List's normal query URL.
+        // Preserve that URL (including filters/sort) for its retained parent.
+        const referrer = sameOriginRoute(document.referrer);
+        for (const level of result.slice(0, -1)) {
+          const route = pageRoute(level);
+          level.url =
+            referrer &&
+            route &&
+            new URL(referrer, location.origin).pathname === new URL(route, location.origin).pathname
+              ? referrer
+              : route;
+        }
+      }
       return result;
     };
 
@@ -276,6 +335,7 @@ export class WorkspaceRecoveryController {
         ),
         ...(browserWindow.ManatOS?.popup?.runtime?.snapshotDescriptors?.() || []).map(
           (descriptor: any) => ({
+            path: descriptor.path || null,
             control: {
               host: 'popup',
               kind: 'modal',
@@ -333,60 +393,83 @@ export class WorkspaceRecoveryController {
     };
 
     const collectAndGentleClose = async (userId: any) => {
-      const levels = [...pageLevelsInRestoreOrder(), ...popupLevelsInRestoreOrder()];
-
-      // Capture the complete outage transaction before mutating or closing any
-      // surface. The IndexedDB package is the single recovery authority.
-      for (const level of levels) {
-        if (level.restore?.type !== 'base' || !level.path) continue;
-        level.userChanges = captureUserChanges(level);
-        const liveDirty = browserWindow.ManatOS?.ctx?.get?.(`${level.path}.state.dirty`) === true;
-        if (level.control.supportsUserChanges && liveDirty && level.userChanges == null) {
-          throw new Error(
-            `Recovery capture is incomplete for dirty surface ${level.control.path || level.path}.`,
-          );
+      const openingOrder = [...pageLevelsInRestoreOrder(), ...popupLevelsInRestoreOrder()];
+      const rootUrl = recoveryRootUrl(openingOrder);
+      const levels: any[] = [];
+      const host = browserWindow.ManatOS?.uiHost;
+      for (const level of openingOrder.reverse()) {
+        if (level.restore?.type === 'base' && level.path) {
+          try {
+            level.userChanges = captureUserChanges(level);
+          } catch {
+            level.userChanges = null;
+          }
+        }
+        try {
+          levels.push(structuredClone(level));
+        } catch {
+          // Retain the Surface's reopening information even if its draft cannot be captured.
+          const descriptor = { ...level, userChanges: null };
+          if (descriptor.restore?.descriptor) {
+            descriptor.restore = {
+              ...descriptor.restore,
+              descriptor: { ...descriptor.restore.descriptor, userChanges: null },
+            };
+          }
+          try {
+            levels.push(structuredClone(descriptor));
+          } catch {
+            // Best-effort capture: continue with the remaining Surfaces.
+          }
+        }
+        if (!level.path) continue;
+        try {
+          await host?.prepareGentleClose?.(level.path);
+        } catch {
+          // The explicit discard below still bypasses business Save.
+        }
+        try {
+          const context = browserWindow.ManatOS?.ctx;
+          if (context?.get?.(`${level.path}.state.dirty`) === true) {
+            context.replace(`${level.path}.state.dirty`, false, {
+              source: 'workspace-recovery-gentle-close',
+            });
+          }
+          await host?.closePath?.(level.path, 'system-unavailable', 'discard');
+        } catch (error) {
+          console.error('Recovery could not close a captured Surface.', error);
         }
       }
 
-      const hasUserChanges = levels.some((level) => level.userChanges != null);
-      const recoveryPackage = hasUserChanges
-        ? {
-            version: VERSION,
-            userId,
-            savedAt: new Date().toISOString(),
-            rootUrl: recoveryRootUrl(levels),
-            levels,
-          }
-        : null;
-
-      // Persist first. No dirty reset, Close/Cancel path, or UI disposal may run
-      // before the authoritative recovery package is safely committed.
-      if (recoveryPackage) await writePackage(recoveryPackage);
-
-      // The recovery package is now authoritative. Dispose the captured UI through
-      // the canonical lifecycle with an explicit discard decision. Do not rewrite
-      // semantic baselines or dirty state merely to make the old UI closable.
+      // Retire any remaining transient surfaces through the existing root lifecycle.
       clearLegacyOutageDrafts(userId);
       try {
-        const disposed = await browserWindow.ManatOS?.uiHost?.disposeAll?.(
-          hasUserChanges ? 'system-unavailable' : 'system-unavailable-clean',
-          { decision: 'discard' },
-        );
-        if (disposed !== true) {
-          console.error('Recovery could not dispose the captured UI through canonical lifecycle.');
-        }
+        if (browserWindow.ManatOS?.ctx?.value?.ui?.level)
+          await host?.disposeAll?.('system-unavailable', { decision: 'discard' });
       } catch (error) {
-        // Recovery is already durable. A stale live-runtime disposal failure must
-        // never suppress the system-unavailable presentation or invalidate the
-        // captured package that will be offered after fresh authentication.
-        console.error('Recovery UI disposal failed after the workspace was persisted.', error);
+        console.error('Recovery UI disposal failed.', error);
       } finally {
         // Typed UiLevel disposal owns semantic lifecycle. Popup runtime owns only
         // the final physical DOM retirement required by the outage boundary.
         browserWindow.ManatOS?.popup?.runtime?.retireAllVisibleModals?.();
         browserWindow.ManatOS?.popup?.runtime?.retireAllPhysicalSurfaces?.();
       }
-      return recoveryPackage;
+      if (!levels.length || levels[levels.length - 1]?.control?.host !== 'page') return null;
+      const recoveryPackage = {
+        version: VERSION,
+        userId,
+        savedAt: new Date().toISOString(),
+        order: 'latest-first',
+        rootUrl,
+        levels,
+      };
+      try {
+        await writePackage(recoveryPackage);
+        return recoveryPackage;
+      } catch {
+        // Storage failure forfeits this image and must not obstruct the outage transition.
+        return null;
+      }
     };
 
     const invalidateLocalIdentity = () => {
@@ -415,10 +498,12 @@ export class WorkspaceRecoveryController {
         icon: 'bi-cloud-arrow-down',
       });
       try {
-        const recoveryPackage = await collectAndGentleClose(userId);
-        invalidateLocalIdentity();
-        return recoveryPackage;
+        return await collectAndGentleClose(userId);
+      } catch (error) {
+        console.error('Workspace recovery capture failed.', error);
+        return null;
       } finally {
+        invalidateLocalIdentity();
         browserWindow.ManatOS?.busy?.hide?.();
       }
     };
@@ -606,7 +691,7 @@ export class WorkspaceRecoveryController {
     };
 
     const restoredSurfaceData = (recoveryPackage: any) =>
-      (recoveryPackage?.levels || []).map((level: any) => {
+      levelsInRestoreOrder(recoveryPackage).map((level: any) => {
         const surfacePresentation = recoverySurfaceCaption(level);
         return {
           caption: surfacePresentation.caption,
@@ -796,7 +881,7 @@ export class WorkspaceRecoveryController {
     };
 
     const offer = async (userId: any) => {
-      const recoveryPackage = await readPackage(userId);
+      const recoveryPackage = await readPackage(userId).catch(() => null);
       if (!recoveryPackage) return 'none';
       return await new Promise((resolve) => {
         const modalElement = recoveryModal();
@@ -821,9 +906,7 @@ export class WorkspaceRecoveryController {
         const onRestore = async () => {
           cleanup();
           modal.hide();
-          // Start recovery in the current authenticated document. Missing base
-          // surfaces are reconstructed by their typed provider from the captured
-          // semantic state; the stored root URL is not itself a recovery target.
+          // Start with the first saved Page, even when Account is currently open.
           const resumeUrl = currentUrl();
           const cycle: RecoveryCycle = {
             userId: recoveryPackage.userId,
@@ -932,48 +1015,69 @@ export class WorkspaceRecoveryController {
       });
       try {
         await waitForBaseInitialization();
-        const recoveryLevels = recoveryPackage.levels || [];
+        const recoveryLevels = levelsInRestoreOrder(recoveryPackage);
+        const orderedPackage = { ...recoveryPackage, levels: recoveryLevels };
+        if (recoveryLevels[0]?.control?.host !== 'page')
+          throw recoveryFailure('The recovery image has no first Page.', null);
         for (let levelIndex = restoreIndex; levelIndex < recoveryLevels.length; levelIndex += 1) {
           const level = recoveryLevels[levelIndex];
           const type = level?.restore?.type;
           if (type === 'base') {
+            const target = pageRoute(level, recoveryPackage);
+            // The first Page must be activated through its normal GET navigation,
+            // even if its logical CTX owner is already present beneath another Page.
+            if (levelIndex === 0 && target && target !== currentUrl()) {
+              continueRecoveryAt(recoveryPackage, levelIndex, target);
+              location.assign(target);
+              return false;
+            }
+            const currentPath = (() => {
+              let node = browserWindow.ManatOS?.ctx?.value?.ui?.level;
+              let path = 'ctx.ui.level';
+              let semanticMatch: string | null = null;
+              while (node) {
+                if (
+                  node.control?.path === level.control.path &&
+                  node.control?.mode === level.control.mode &&
+                  String(node.control?.recordId || '') === String(level.control?.recordId || '')
+                )
+                  return path;
+                if (
+                  !semanticMatch &&
+                  browserWindow.ManatOS?.surfaceRecovery?.matchesRecoveryTarget?.(level, node)
+                ) {
+                  semanticMatch = path;
+                }
+                node = node.level;
+                path += '.level';
+              }
+              return semanticMatch;
+            })();
+            if (!currentPath) {
+              const resumed = await browserWindow.ManatOS?.surfaceRecovery?.resumeMissing?.({
+                recoveryPackage: orderedPackage,
+                level,
+                levelIndex,
+                continueRecoveryAt: (levelIndex: number, resumeUrl: string) =>
+                  continueRecoveryAt(recoveryPackage, levelIndex, resumeUrl),
+                recoveryFailure,
+              });
+              if (resumed) return false;
+              if (target && target !== currentUrl()) {
+                continueRecoveryAt(recoveryPackage, levelIndex, target);
+                location.assign(target);
+                return false;
+              }
+              throw recoveryFailure(
+                `Recovery target is unavailable for ${level.control.path}.`,
+                level,
+              );
+            }
             if (Array.isArray(level.state?.navigation)) {
               await restoreNavigation(level.state.navigation);
               await waitForDomQuiescence(document);
             }
-            if (level.userChanges && level.control?.path) {
-              const currentPath = (() => {
-                let node = browserWindow.ManatOS?.ctx?.value?.ui?.level;
-                let path = 'ctx.ui.level';
-                let semanticMatch: string | null = null;
-                while (node) {
-                  if (node.control?.path === level.control.path) return path;
-                  if (
-                    !semanticMatch &&
-                    browserWindow.ManatOS?.surfaceRecovery?.matchesRecoveryTarget?.(level, node)
-                  ) {
-                    semanticMatch = path;
-                  }
-                  node = node.level;
-                  path += '.level';
-                }
-                return semanticMatch;
-              })();
-              if (!currentPath) {
-                const resumed = await browserWindow.ManatOS?.surfaceRecovery?.resumeMissing?.({
-                  recoveryPackage,
-                  level,
-                  levelIndex,
-                  continueRecoveryAt: (levelIndex: number, resumeUrl: string) =>
-                    continueRecoveryAt(recoveryPackage, levelIndex, resumeUrl),
-                  recoveryFailure,
-                });
-                if (resumed) return false;
-                throw recoveryFailure(
-                  `Recovery target is unavailable for ${level.control.path}.`,
-                  level,
-                );
-              }
+            if (level.userChanges) {
               const applied = await browserWindow.ManatOS?.uiHost?.applyUserChanges?.(
                 currentPath,
                 level.userChanges,
@@ -1001,11 +1105,17 @@ export class WorkspaceRecoveryController {
               ...(level.restore.descriptor || {}),
               userChanges: level.userChanges || null,
             };
-            await browserWindow.ManatOS?.popup?.entry?.restoreDescriptor?.(descriptor);
+            if (
+              (await browserWindow.ManatOS?.popup?.entry?.restoreDescriptor?.(descriptor)) !== true
+            )
+              throw recoveryFailure('The Entry Popup could not be restored.', level);
           } else if (type === 'modal') {
-            await browserWindow.ManatOS?.popup?.runtime?.restoreDescriptor?.(
-              level.restore.descriptor,
-            );
+            if (
+              (await browserWindow.ManatOS?.popup?.runtime?.restoreDescriptor?.(
+                level.restore.descriptor,
+              )) !== true
+            )
+              throw recoveryFailure('The Popup could not be restored.', level);
           }
         }
         /*
@@ -1055,7 +1165,7 @@ export class WorkspaceRecoveryController {
     const considerRecoveryForCurrentUser = async () => {
       const userId = currentUserId();
       if (!userId || userId === 'anonymous') return;
-      const recoveryPackage = await readPackage(userId);
+      const recoveryPackage = await readPackage(userId).catch(() => null);
       if (!recoveryPackage) return;
       const cycle = matchingRecoveryCycle(recoveryPackage);
       if (cycle && cycle.resumeUrl === currentUrl()) {

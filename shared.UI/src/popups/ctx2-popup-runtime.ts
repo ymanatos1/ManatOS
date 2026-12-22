@@ -276,6 +276,7 @@ export class Ctx2UiPopupRuntime {
           embedded?.dispose();
         }
       },
+      definition.recovery ?? 'unclassified',
     );
     this.surface = surface;
     const mounted = embedded as Ctx2UiEmbeddedRuntime | null;
@@ -626,6 +627,7 @@ export class Ctx2UiPopupRuntime {
       this.#disposed = true;
       return;
     }
+    this.surface.assertCloseAllowed();
     if (this.surface.hasChild()) throw new Error('Cannot dispose Popup while nested child is open');
     this.#disposing = true;
     let failure: unknown;

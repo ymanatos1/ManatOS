@@ -42,6 +42,8 @@ export * from './debugger/api-traffic/api-traffic-view.js';
 export * from './debugger/api-traffic/api-traffic-context.js';
 
 export * from './pages/page.js';
+export * from './pages/page-recovery.js';
+export * from './administration/page-recovery.js';
 export * from './runtime/content/template.js';
 export * from './pages/source.js';
 export * from './pages/runtime.js';
@@ -85,6 +87,10 @@ export {
 export type { UiReactiveExpression } from './runtime/reactivity.js';
 
 export * from './runtime/surface/invocation.js';
+export * from './runtime/surface/recovery.js';
+export * from './runtime/surface/workspace-recovery-store.js';
+export * from './runtime/surface/workspace-outage-recovery.js';
+export * from './runtime/surface/workspace-recovery-replay.js';
 export * from './runtime/surface/actions.js';
 export * from './runtime/surface/lifecycle.js';
 export * from './runtime/surface/events.js';
@@ -176,3 +182,6 @@ export {
   syncCanonicalRichText,
   disposeCanonicalRichText,
 } from './browser/canonical-rich-text.js';
+
+export * from './browser/workspace-recovery-opening.js';
+export * from './browser/workspace-recovery-browser.js';

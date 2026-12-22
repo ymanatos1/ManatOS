@@ -10,7 +10,12 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import type { PictureEditorPolicy, PreparedPicture } from '@manatos/shared-ui';
+import {
+  assertPictureRecoveryTransform,
+  type PictureRecoveryTransform,
+  type PictureEditorPolicy,
+  type PreparedPicture,
+} from '@manatos/shared-ui';
 
 type Tool = 'move' | 'crop';
 type CropMode = 'proportional' | 'free';
@@ -56,6 +61,10 @@ export class PictureEditor implements AfterViewInit, OnDestroy {
   private generation = 0;
   private alive = true;
   private initialized = false;
+  private loadedFile: File | null = null;
+  private loadingFile: File | null = null;
+  private recoveryWait: { file: File; resolve: () => void; reject: (error: Error) => void } | null =
+    null;
   private loadFrame: number | null = null;
   private loadTask: ReturnType<typeof setTimeout> | null = null;
 
@@ -71,6 +80,7 @@ export class PictureEditor implements AfterViewInit, OnDestroy {
   }
   ngOnDestroy(): void {
     this.alive = false;
+    this.finishRecoveryWait(new Error('Picture editor retired'));
     this.generation++;
     if (this.loadFrame !== null) cancelAnimationFrame(this.loadFrame);
     if (this.loadTask !== null) clearTimeout(this.loadTask);
@@ -91,9 +101,64 @@ export class PictureEditor implements AfterViewInit, OnDestroy {
     this.edited.set(true);
     this.paint();
   }
+  private finishRecoveryWait(error?: Error): void {
+    const wait = this.recoveryWait;
+    this.recoveryWait = null;
+    if (error) wait?.reject(error);
+    else wait?.resolve();
+  }
+  awaitRecoveryReady(file: File): Promise<void> {
+    if (!this.alive || this.recoveryWait)
+      return Promise.reject(new Error('Picture editor unavailable'));
+    if (this.ready() && this.loadedFile === file) return Promise.resolve();
+    if (this.loadingFile === file && this.error()) return Promise.reject(new Error(this.error()));
+    return new Promise((resolve, reject) => {
+      this.recoveryWait = { file, resolve, reject };
+    });
+  }
+  recoveryTransform(): PictureRecoveryTransform {
+    const canvas = this.canvas()?.nativeElement,
+      image = this.image;
+    if (
+      !this.alive ||
+      !this.ready() ||
+      !canvas ||
+      !image ||
+      this.gesture ||
+      this.loadedFile !== this.file()
+    )
+      throw new Error('Picture editor not ready');
+    return {
+      canvasWidth: canvas.width,
+      canvasHeight: canvas.height,
+      imageWidth: image.naturalWidth,
+      imageHeight: image.naturalHeight,
+      scale: this.scale,
+      origin: { ...this.origin },
+      crop: this.crop ? { ...this.crop } : null,
+      tool: this.tool(),
+      cropMode: this.cropMode(),
+      edited: this.edited(),
+    };
+  }
+  restoreRecoveryTransform(value: PictureRecoveryTransform): void {
+    assertPictureRecoveryTransform(value, this.policy(), this.recoveryTransform());
+    this.scale = value.scale;
+    this.origin = { ...value.origin };
+    this.crop = value.crop ? { ...value.crop } : null;
+    this.tool.set(value.tool);
+    this.cropMode.set(value.cropMode);
+    this.zoom.set(value.scale / this.minScale);
+    this.edited.set(value.edited);
+    this.paint();
+  }
   /** Show the popup and its loading state before starting image decode. */
   private scheduleLoad(file: File): void {
     const generation = ++this.generation;
+    if (this.recoveryWait && this.recoveryWait.file !== file)
+      this.finishRecoveryWait(new Error('Recovery picture source changed'));
+    this.loadedFile = null;
+    this.loadingFile = file;
     this.ready.set(false);
     this.error.set('');
     this.image = null;
@@ -110,9 +175,10 @@ export class PictureEditor implements AfterViewInit, OnDestroy {
   }
   private async load(file: File, generation: number): Promise<void> {
     if (this.imageUrl) URL.revokeObjectURL(this.imageUrl);
-    const url = URL.createObjectURL(file);
-    this.imageUrl = url;
+    this.imageUrl = null;
     try {
+      const url = URL.createObjectURL(file);
+      this.imageUrl = url;
       const image = new Image();
       image.src = url;
       await image.decode();
@@ -135,11 +201,15 @@ export class PictureEditor implements AfterViewInit, OnDestroy {
       this.cropMode.set(this.policy().cropModes[0] ?? 'proportional');
       this.tool.set('move');
       this.edited.set(false);
+      this.loadedFile = file;
       this.ready.set(true);
       this.paint();
+      if (this.recoveryWait?.file === file) this.finishRecoveryWait();
     } catch {
-      if (generation === this.generation)
+      if (generation === this.generation) {
         this.error.set(resolveMetadataText('@UIS.PictureUnableOpenPicture', this.language()));
+        if (this.recoveryWait?.file === file) this.finishRecoveryWait(new Error(this.error()));
+      }
     }
   }
   /** Keep the decoded image covering the entire preview during move and zoom. */

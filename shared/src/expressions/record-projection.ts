@@ -53,6 +53,9 @@ function recordCalculationOrder(
     const used = new Set<string>();
     const visit = (node: ExpressionNode): void => {
       switch (node.kind) {
+        case 'related-entry':
+          visit(node.source);
+          break;
         case 'variable': {
           if (!node.absolute) {
             const first = staticMember(node.members[0]);

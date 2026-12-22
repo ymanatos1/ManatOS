@@ -73,6 +73,8 @@ export function createNgNativePictureEditorSurface(
       nodes.data.addChild('totalFiles', totalFiles);
     },
     parent,
+    undefined,
+    'recoverable',
   );
   if (surface.levelPath !== `${parent.levelPath}.level`) {
     surface.dispose();

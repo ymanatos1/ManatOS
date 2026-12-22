@@ -140,6 +140,9 @@ export class EntryLayoutCollectionComponent {
     const collection = this.collection();
     const id = row['id'];
     if (collection && typeof id === 'string')
-      this.entry.viewRelatedEntry(collection.relatedEntityKey ?? collection.entityKey, id, row);
+      this.entry.viewRelatedEntry(collection.relatedEntityKey ?? collection.entityKey, id, {
+        record: row,
+        callerCollection: this.item().reference,
+      });
   }
 }

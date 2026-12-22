@@ -35,6 +35,7 @@ import {
   evaluateExpressionAsyncScoped as evaluateExpressionAsync,
   recordEvalEnvironment,
   projectCalculatedRecord,
+  createRelatedFieldResolver,
   reactiveDependencyMatchesChange,
   compileExpression,
   tokenizeContextPath,
@@ -1030,6 +1031,16 @@ export async function uiEntryProjectRecord(
             scope,
             capabilities: ['pure', 'clock', 'ctx'],
             capabilityDelegate,
+            relatedFieldResolver: createRelatedFieldResolver(
+              (provenance) =>
+                provenance.owner === scope || provenance.owner === scope.fields
+                  ? entityKey
+                  : undefined,
+              (key) =>
+                options.runtime
+                  ? (options.runtime.entityMetadata(key) ?? undefined)
+                  : allManatOSObjectMetadata[key as keyof typeof allManatOSObjectMetadata],
+            ),
           },
           caller,
           {
@@ -1673,10 +1684,27 @@ export function uiEntryFieldTools(
         ...(field.canEditRelated === true ? ['edit' as const] : []),
         'add',
         'select',
-        ...(!field.required && capabilities.includes('clear') ? ['clear' as const] : []),
+        ...(capabilities.includes('clear') ? ['clear' as const] : []),
       ]
     : capabilities.filter((id) => id !== 'inspect-ctx' || options.inspectCtx === true);
   return actions.map((id) => definitions[id]);
+}
+
+/** Quick reference selectors share the same clear admission as the semantic
+ * Field action. The Field Tools display toggle does not hide selector actions. */
+export function uiEntryReferenceCanClear(
+  field: UiEntryFieldPresentation,
+  runtime?: UiRuntimeCatalogue,
+): boolean {
+  return (
+    field.type === 'reference' &&
+    !!field.relatedEntityKey &&
+    typeof field.value === 'string' &&
+    field.value.length > 0 &&
+    uiEntryFieldTools({ ...field, fieldToolsVisible: true }, {}, runtime).some(
+      (tool) => tool.id === 'clear' && tool.enabled,
+    )
+  );
 }
 
 export interface UiEntryVisibilityContext {

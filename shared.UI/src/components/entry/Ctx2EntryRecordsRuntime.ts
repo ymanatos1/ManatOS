@@ -6,7 +6,11 @@
  * calculation/validation, Save/Create and view transitions. This deliberately
  * is NOT a second Entry business runtime and is not installed in live UIS.
  */
-import { resolveSysBOUIView, type ManatOSObjectMetadata } from '@manatos/shared/modern';
+import {
+  relatedEntryTarget,
+  resolveSysBOUIView,
+  type ManatOSObjectMetadata,
+} from '@manatos/shared/modern';
 import {
   createCtx2EntryFields,
   mountCtx2EntryCalculatedFields,
@@ -17,6 +21,7 @@ import {
   type CtxValue,
 } from '@manatos/shared/context2';
 import { Ctx2UiRoot } from '../../runtime/ctx2-ui-root.js';
+import type { UiRecordCommit } from '../../runtime/surface/content-contract.js';
 import {
   Ctx2UiSurfaceRuntime,
   type Ctx2UiSurfaceNodes,
@@ -24,6 +29,7 @@ import {
 import {
   createUiSurfaceResult,
   createUiEntityInvocation,
+  uiEntityRecoveryPolicy,
   uiNativeInvocationCaller,
   type UiEntityInvocationOpening,
 } from '../../runtime/surface/invocation.js';
@@ -233,7 +239,11 @@ export class Ctx2UiEntryRecordsRuntime {
       ...opening,
       entityName: metadata.name,
       purpose: mode,
-      caller: uiNativeInvocationCaller(options.parent),
+      caller: uiNativeInvocationCaller(
+        options.parent,
+        opening.callerField,
+        opening.callerCollection,
+      ),
       presentation: { ...opening.presentation, layout: 'entry', view: viewKey },
     });
     assertEntryInvocationRules(metadata.fieldDefinition, invocation.rules);
@@ -308,6 +318,7 @@ export class Ctx2UiEntryRecordsRuntime {
           options.release?.();
         }
       },
+      uiEntityRecoveryPolicy(invocation),
     );
     const builtBranches = branches as { original: Ctx2Node; current: Ctx2Node } | null;
     const builtState = owned as {
@@ -376,6 +387,33 @@ export class Ctx2UiEntryRecordsRuntime {
     }
     this.#calculated = mounted;
     return mounted;
+  }
+
+  /** A saved related record can change calculations without changing its reference ID. */
+  invalidateRelatedEntryCalculations(commit: UiRecordCommit): void {
+    if (
+      !this.isActive ||
+      !this.#calculated ||
+      this.#calculated.isDisposed() ||
+      commit.kind !== 'update' ||
+      !commit.recordId
+    )
+      return;
+    const current = this.branch('current');
+    for (const [name, definition] of Object.entries(this.metadata.fieldDefinition)) {
+      if (definition.type !== 'reference') continue;
+      const field = current.getChild(name);
+      if (
+        field?.getValue() === commit.recordId &&
+        relatedEntryTarget(
+          this.metadata,
+          name,
+          (key) => this.#root.entityMetadata(key) ?? undefined,
+        ) === commit.entityKey
+      ) {
+        field.invalidateValue();
+      }
+    }
   }
 
   /** Presentation-only statuses, derived from actual Field nodes and canonical policy. */
@@ -481,7 +519,7 @@ export class Ctx2UiEntryRecordsRuntime {
     const current = this.snapshot('current');
     const entry = this.#entryState;
     const state = this.fieldState()[field];
-    if (!entryFieldOptionAllowed(state, value)) return;
+    if (!entryFieldOptionAllowed(state, value, this.metadata.fieldDefinition[field]?.type)) return;
     const planned = planEntryFieldEdit(
       this.entityKey,
       field,
@@ -601,6 +639,7 @@ export class Ctx2UiEntryRecordsRuntime {
   }
   dispose(): void {
     if (this.#disposed) return;
+    this.surface.assertCloseAllowed();
     this.#disposed = true;
     this.surface.dispose();
   }

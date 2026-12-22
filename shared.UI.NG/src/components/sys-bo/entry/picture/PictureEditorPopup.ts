@@ -16,6 +16,7 @@ import {
   type Ctx2UiRoot,
   type Ctx2UiSurfaceRuntime as NativePictureSurface,
   pictureEditorPolicy,
+  pictureEditorRecoveryCapability,
   type PreparedPicture,
   type PictureEditorPolicy,
 } from '@manatos/shared-ui';
@@ -163,6 +164,41 @@ export class PictureEditorPopup implements AfterViewInit, OnDestroy {
       }
       this.previews.set(previews);
       if (!this.stillOwned()) throw new Error('Picture Editor owner retired during initialization');
+      this.surface.registerRecoveryCapability(
+        pictureEditorRecoveryCapability({
+          field: original.field,
+          collection: original.collection,
+          files: original.files,
+          policy: this.policy(),
+          live: () => this.stillOwned() && this.request() === original,
+          busy: () => this.busy(),
+          index: () => this.index(),
+          prepared: () => this.prepared,
+          transform: () => {
+            const editor = this.editor();
+            if (!editor) throw new Error('Picture editor not mounted');
+            return editor.recoveryTransform();
+          },
+          apply: async (index, prepared, transform) => {
+            const generation = this.generation;
+            const editor = this.editor();
+            if (!editor || !this.stillOwned(generation))
+              throw new Error('Picture editor unavailable');
+            this.index.set(index);
+            this.sync();
+            await editor.awaitRecoveryReady(original.files[index]!);
+            if (!this.stillOwned(generation) || this.editor() !== editor || this.index() !== index)
+              throw new Error('Picture editor retired during recovery');
+            editor.restoreRecoveryTransform(transform);
+            this.prepared.splice(
+              0,
+              this.prepared.length,
+              ...prepared.map((value) => value && { ...value }),
+            );
+            this.sync();
+          },
+        }),
+      );
       this.lease = uiModalHost.acquire(
         document,
         () => this.dialog()?.nativeElement ?? null,

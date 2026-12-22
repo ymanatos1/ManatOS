@@ -56,8 +56,10 @@ export function reconcileRestrictedOptionValue(
 
 export interface EntryPolicySubject {
   readonly platformId: string;
+  readonly independentEndCustomerCreate?: boolean;
   readonly role: string;
   readonly userId: string;
+  readonly referenceRestrictions?: EntryReferenceRestrictionMap;
 }
 
 export type EntryPolicyMode = 'create' | 'edit' | 'view';
@@ -67,6 +69,11 @@ export interface EntryReferenceRestriction {
   readonly field: string;
   readonly values: readonly string[];
 }
+
+/** Account-scoped reference eligibility, keyed by source entity and Field. */
+export type EntryReferenceRestrictionMap = Readonly<
+  Record<string, Readonly<Record<string, EntryReferenceRestriction>>>
+>;
 
 export interface EntryFieldRestriction {
   /** Operation-local restrictions, never changes to canonical BO metadata. */

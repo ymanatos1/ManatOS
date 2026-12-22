@@ -154,6 +154,11 @@
 
     const health = await response.json();
     applyAlive(health?.alive === true);
+    // The health payload is the API-specific result. Ordinary UI-server
+    // responses must not reset this independent count in the watchdog.
+    if (health?.alive === false) window.ManatOS?.connectivity?.reportFailure?.('api-health');
+    else if (health?.alive === true) window.ManatOS?.connectivity?.reportSuccess?.('api-health');
+    if (window.ManatOS?.connectivity?.unavailable) return;
 
     const revision = Number(health?.bootstrapRevision);
     if (Number.isFinite(revision) && revision !== lastRevision) {

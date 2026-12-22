@@ -375,7 +375,7 @@ export class EntryContext {
     this.actionRuntime()?.setRelatedView(reference, viewKey);
   }
   /** Only semantic Entry links opt into the ordinary document-level page router. */
-  followEntryLink(event: MouseEvent, entityKey: string, recordId: string): void {
+  followEntryLink(event: MouseEvent, entityKey: string, recordId: string, field: string): void {
     if (this.level()?.control.invocation.presentation.entryLinkTarget === 'page') {
       if (
         !this.nativeCurrent() ||
@@ -386,14 +386,18 @@ export class EntryContext {
       return;
     }
     event.preventDefault();
-    this.viewRelatedEntry(entityKey, recordId);
+    this.viewRelatedEntry(entityKey, recordId, { callerField: field });
   }
   viewRelatedEntry(
     entityKey: string,
     recordId: string,
-    record?: Readonly<Record<string, unknown>>,
+    source:
+      | { callerField: string }
+      | { callerCollection: string; record: Readonly<Record<string, unknown>> },
   ): void {
     if (uiIsValueObject(entityKey)) {
+      if (!('callerCollection' in source)) return;
+      const { record, callerCollection: collectionKey } = source;
       if (
         !this.nativeCurrent() ||
         !this.runtime ||
@@ -404,7 +408,7 @@ export class EntryContext {
         return;
       this.dismissReferenceSelector();
       this.surfaces.open('semantic.readonlyObject', {
-        params: { objectKey: entityKey, record },
+        params: { objectKey: entityKey, record, collectionKey },
         allowXClosure: true,
         allowBackdropClosure: true,
       });
@@ -418,7 +422,12 @@ export class EntryContext {
     )
       return;
     this.dismissReferenceSelector();
-    this.surfaces.openEntryViewer(entityKey, this.runtime.levelPath, recordId);
+    this.surfaces.openEntryViewer(
+      entityKey,
+      this.runtime.levelPath,
+      recordId,
+      'callerField' in source ? source : { callerCollection: source.callerCollection },
+    );
   }
   /** Use the ONE mounted Entry business runtime. Save policy remains unchanged. */
   save(handoff?: UiEntrySaveHandoff): Promise<Readonly<Record<string, unknown>> | null> {

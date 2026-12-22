@@ -12,6 +12,8 @@ import {
 import type { Ctx2UiRoot } from '@manatos/shared-ui';
 import {
   storageDeleteConfirmation,
+  uiStoragePageRecovery,
+  uiStorageSelectable,
   UiBrowserAdministrationClient,
   UiDirtyCloseCoordinator,
   type UiStorageAdapter,
@@ -138,15 +140,7 @@ export class StoragePageHost implements OnInit, OnDestroy {
 
   /** Only ready or already active targets with a runtime adapter can be selected. */
   protected canSelect(item: UiStorageConfiguration): boolean {
-    const snapshot = this.snapshot();
-    if (!snapshot || this.adapter(item.adapterId)?.runtimeAvailable !== true) {
-      return false;
-    }
-
-    const currentOrSelected =
-      item.id === snapshot.runningConfigurationId || item.id === snapshot.selectedConfigurationId;
-
-    return item.status === 'ready' || currentOrSelected;
+    return uiStorageSelectable(this.snapshot(), item);
   }
 
   /** Superusers may inspect a saved configuration but never start creation. */
@@ -161,6 +155,15 @@ export class StoragePageHost implements OnInit, OnDestroy {
     const root = this.nativeRoot();
     this.wizardOwner.set(root ? this.surfaces.nativePopupBinding(root) : null);
     this.editing.set(item);
+  }
+
+  openRecoveryStorage(id: string | null, expectedReadOnly: boolean): void {
+    const snapshot = this.snapshot();
+    if (!snapshot || this.loading() || this.busy() || this.readOnly() !== expectedReadOnly)
+      throw new Error('Storage recovery Page unavailable');
+    const config = id === null ? 'new' : snapshot.configurations.find((item) => item.id === id);
+    if (!config) throw new Error('Storage configuration unavailable');
+    this.open(config);
   }
 
   /** Refresh server state after every mutation; never infer running storage locally. */
@@ -268,6 +271,22 @@ export class StoragePageHost implements OnInit, OnDestroy {
     return url?.startsWith('/images/storage-adapters/') ? url : '/images/storage-adapters/json.svg';
   }
 
+  readonly recovery = uiStoragePageRecovery({
+    ready: () => !this.disposed && !this.loading(),
+    busy: () => this.busy() || !!this.draggingConfigurationId,
+    readOnly: this.readOnly,
+    snapshot: this.snapshot,
+    draft: () => ({
+      selected: this.selected(),
+      debugEnabled: this.debugEnabled(),
+      debugDirectory: this.debugDirectory(),
+    }),
+    replace: (draft) => {
+      this.selected.set(draft.selected);
+      this.debugEnabled.set(draft.debugEnabled);
+      this.debugDirectory.set(draft.debugDirectory);
+    },
+  });
   private draggingConfigurationId = '';
 
   /** Mirror EJS0 row reordering, but persist through the existing bulk-order endpoint. */

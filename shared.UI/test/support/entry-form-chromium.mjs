@@ -11,6 +11,8 @@ import {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+export const skipHeadlessBrowserTests = process.env['MANATOS_SKIP_HEADLESS_BROWSER_TESTS'] === '1';
+
 function browserExecutable() {
   const paths = [
     process.env['MANATOS_BROWSER_PATH'],
@@ -37,8 +39,18 @@ function browserExecutable() {
   return browser;
 }
 
-export async function openLayoutBrowser() {
-  const profile = mkdtempSync(join(tmpdir(), 'manatos-uis-browser-'));
+export async function openLayoutBrowser({
+  profile: existingProfile,
+  url = 'about:blank',
+  allowPopups = false,
+} = {}) {
+  if (skipHeadlessBrowserTests)
+    throw new Error(
+      'Headless browser test must be marked for exclusion in development verification.',
+    );
+  const profile = existingProfile ?? mkdtempSync(join(tmpdir(), 'manatos-uis-browser-'));
+  const portFile = join(profile, 'DevToolsActivePort');
+  rmSync(portFile, { force: true });
   const flags = [
     '--headless=new',
     '--disable-gpu',
@@ -48,8 +60,10 @@ export async function openLayoutBrowser() {
     '--no-default-browser-check',
     '--remote-debugging-port=0',
     `--user-data-dir=${profile}`,
-    'about:blank',
+    url,
   ];
+  // The IndexedDB concurrency fixture opens an independent tab without a user gesture.
+  if (allowPopups) flags.unshift('--disable-popup-blocking');
   if (process.platform !== 'win32') flags.unshift('--no-sandbox', '--disable-dev-shm-usage');
   const browser = spawn(browserExecutable(), flags, { stdio: 'ignore', windowsHide: true });
   let socket;
@@ -61,7 +75,12 @@ export async function openLayoutBrowser() {
       resolve({ error: { message: 'Browser closed' } });
     }
     pending.clear();
-    browser.kill();
+    if (browser.exitCode === null && browser.signalCode === null) {
+      const exited = new Promise((resolve) => browser.once('exit', resolve));
+      browser.kill();
+      await awaitVerificationStep(exited, 'Timed out closing Chromium.', verificationTimeouts.test);
+    }
+    if (existingProfile) return;
     // Windows may need a moment to release the temporary profile locks.
     for (let attempt = 0; attempt < 10; attempt++) {
       try {
@@ -73,7 +92,6 @@ export async function openLayoutBrowser() {
     }
   };
   try {
-    const portFile = join(profile, 'DevToolsActivePort');
     let port;
     const deadline = Date.now() + verificationTimeouts.test;
     const remaining = () => Math.max(1, deadline - Date.now());

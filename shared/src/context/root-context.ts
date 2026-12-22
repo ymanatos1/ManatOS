@@ -257,6 +257,7 @@ export function createEntitiesContext(
 export interface SystemContextOptions {
   scope?: string;
   runtimeMode?: string;
+  developerMode?: boolean;
   apiBaseUrl?: string;
   clientKind: string;
   clientVersion: string;
@@ -271,7 +272,7 @@ export function createHostSystemContext(options: SystemContextOptions): ManatOSH
     scope: options.scope ?? 'sys',
     runtime: Object.freeze({
       mode: runtimeMode,
-      developerMode: runtimeMode !== 'production',
+      developerMode: options.developerMode ?? runtimeMode !== 'production',
     }),
     server: Object.freeze({ apiBaseUrl: options.apiBaseUrl ?? '' }),
     client: Object.freeze({

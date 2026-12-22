@@ -47,6 +47,7 @@ test('G3C real shell Page publishes actual four namespaces and registered popup 
     const page = s.page.activeSurface;
     assert.strictEqual(s.owners.get('ctx.ui.level'), page);
     assert.equal(page.nodes.control.getChild('kind').getValue(), 'page');
+    assert.equal(page.recoveryPolicy, 'recoverable');
     assert.ok(page.nodes.control.getChild('invocation'));
     assert.strictEqual(s.root.context.getNode('ctx.ui.level'), page.level);
     s.page.sync({ kind: 'ordinary' });

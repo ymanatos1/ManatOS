@@ -4,6 +4,7 @@ import { createUiFieldBehavior } from '../../dist/components/fields/registry.js'
 import {
   uiEntryFieldPresentation,
   uiEntryFieldTools,
+  uiEntryReferenceCanClear,
 } from '../../dist/components/entry/EntryMetadata.js';
 
 const guid = '11111111-1111-4111-8111-111111111111';
@@ -31,4 +32,19 @@ test('Email and Telephone have no manual trim tool', () => {
     assert.equal(behavior.type, expectedType);
     assert.equal(behavior.control.tools.includes('trim'), false);
   }
+});
+
+test('Quick reference Empty follows the canonical clear policy', () => {
+  const model = uiEntryFieldPresentation('sys-principals', 'parentId', guid, 'EN');
+  assert.equal(model.type, 'reference');
+  const optional = { ...model, required: false, readOnly: false };
+  assert.equal(uiEntryReferenceCanClear(optional), true);
+  assert.equal(uiEntryReferenceCanClear({ ...optional, required: true }), true);
+  assert.equal(uiEntryReferenceCanClear({ ...optional, readOnly: true }), false);
+  assert.equal(uiEntryReferenceCanClear({ ...optional, value: null }), false);
+  assert.equal(uiEntryReferenceCanClear({ ...optional, fieldToolsVisible: false }), true);
+  assert.equal(
+    uiEntryFieldTools({ ...optional, required: true }).some((tool) => tool.id === 'clear'),
+    true,
+  );
 });

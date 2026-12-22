@@ -50,6 +50,7 @@ export const sysBOPostsUIMetadata: SysBOUIMetadata = {
       generalTab([
         { kind: 'field', field: 'name', span: 8 },
         { kind: 'field', field: 'enabled', span: 4 },
+        { kind: 'field', field: 'description', span: 12 },
         { kind: 'field', field: 'projectId' },
         { kind: 'field', field: 'locationId' },
         { kind: 'field', field: 'minimumGuards' },
@@ -58,7 +59,6 @@ export const sysBOPostsUIMetadata: SysBOUIMetadata = {
         { kind: 'field', field: 'coverageEndTime' },
         { kind: 'field', field: 'validFrom' },
         { kind: 'field', field: 'validUntil' },
-        { kind: 'field', field: 'description', span: 12 },
       ]),
       tab(
         'assignments',

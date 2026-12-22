@@ -33,16 +33,6 @@ export function uiEntryMergeReferences(
   return merged;
 }
 
-/** Presentation-only action column for embedded related Lists. No entity field is created. */
-export const UI_ENTRY_RELATED_VIEW_ACTION_FIELD = '__relatedView';
-export function uiEntryRelatedViewActionColumn(language: MetadataLanguage) {
-  return {
-    field: UI_ENTRY_RELATED_VIEW_ACTION_FIELD,
-    caption: resolveMetadataText('@UIS.EntryView', language),
-    sizing: 'action' as const,
-  };
-}
-
 /** Inspect the physical CTX2 parent of all related collection nodes.
  * Authorization belongs to the invoking UI's existing debugger boundary.
  */

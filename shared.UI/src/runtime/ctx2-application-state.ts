@@ -82,12 +82,20 @@ export class Ctx2ApplicationState {
     readonly clientKind: string,
     readonly clientVersion: string,
     readonly uiState: UiStateRuntime,
+    runtimeMode = 'development',
   ) {
     const platform = this.#storedPlatform(uiState.tab.platformId);
     this.diagnostics = new UiDiagnosticsRuntime(uiState);
     this.debuggerState = new UiDebuggerState(uiState);
     this.nativeRoot = new Ctx2UiRoot(
-      { clientKind, clientVersion, company: this.company, currentPlatform: platform },
+      {
+        clientKind,
+        clientVersion,
+        company: this.company,
+        currentPlatform: platform,
+        runtimeMode,
+        developerMode: runtimeMode === 'development',
+      },
       this.diagnostics.expressionDiagnosticSink,
     );
     this.context = this.nativeRoot.context;
@@ -199,6 +207,7 @@ export class Ctx2ApplicationState {
     }
   }
   #applyTabPlatform(): void {
+    if (this.nativeRoot.workspaceAuthorizationFrozen) return;
     const current = this.currentPlatformId;
     const allowed = this.nativeRoot.allowedPlatformIds;
     if (
@@ -510,6 +519,7 @@ export class Ctx2ApplicationState {
   get hasVerifiedSession(): boolean {
     return (
       this.nativeRoot.isReady &&
+      !this.nativeRoot.workspaceOutageFrozen &&
       this.context.getNode('$user.session.status')?.getValue() === 'active' &&
       isUiBrowserSessionFresh(this.nativeRoot.userSessionExpiresAt)
     );
@@ -608,7 +618,7 @@ export class Ctx2ApplicationState {
   }
   selectPlatform(platformId: string | null): void {
     this.#assertActive();
-    if (this.platformSelectionLocked) return;
+    if (this.nativeRoot.workspaceAuthorizationFrozen || this.platformSelectionLocked) return;
     const platform =
       platformId === null || !platformId.trim()
         ? null

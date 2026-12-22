@@ -109,6 +109,7 @@ export function defineStoragePopup(
 
   return {
     id: 'administration.storage',
+    recovery: 'recoverable',
     presentation: { content: 'storage', variant: 'storage', tabNavigation: 'visible' },
     initialTab: 'configuration',
     showLanguageSelection: true,

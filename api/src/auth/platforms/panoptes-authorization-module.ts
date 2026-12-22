@@ -6,14 +6,17 @@ import {
   panoptesPrincipalRoot,
   panoptesRequiresProposedMutation,
 } from './panoptes-policy.js';
-import { preparePanoptesMutationAccess } from './panoptes-mutation-policy.js';
+import {
+  preparePanoptesMutationAccess,
+  validatePanoptesCompanyIntegrity,
+  validatePanoptesGuardMutations,
+} from './panoptes-mutation-policy.js';
 
 export const panoptesAuthorizationModule: PlatformAuthorizationModule = {
   authorization: panoptesPolicy,
+  validateIntegrity: validatePanoptesCompanyIntegrity,
   createDefaults(subject, store, entityKey, values, purpose) {
-    return subject.role === SysBOUserRole.Superuser
-      ? panoptesCreateDefaults(subject, store, entityKey, values, purpose)
-      : values;
+    return panoptesCreateDefaults(subject, store, entityKey, values, purpose);
   },
   derivedExpression(subject, store, name, args) {
     // Restrict the exception to the exact canonical root-ID expression signature.
@@ -30,8 +33,16 @@ export const panoptesAuthorizationModule: PlatformAuthorizationModule = {
     return panoptesPrincipalRoot(subject, store, args[0]);
   },
   prepareMutation(subject, committed, operationBefore) {
-    return panoptesRequiresProposedMutation(subject)
+    const delegated = panoptesRequiresProposedMutation(subject)
       ? preparePanoptesMutationAccess(subject, committed, operationBefore)
       : undefined;
+    return {
+      ...delegated,
+      actorId: subject.userId,
+      validate(proposed) {
+        delegated?.validate(proposed);
+        validatePanoptesGuardMutations(subject, committed, operationBefore, proposed);
+      },
+    };
   },
 };

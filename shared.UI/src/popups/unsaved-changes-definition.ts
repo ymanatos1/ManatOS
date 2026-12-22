@@ -3,6 +3,7 @@ import type { UiPopupDefinition } from './popup-definition.js';
 /** Decision-only popup; Save eligibility is a fixed opening-time capability. */
 export const UNSAVED_CHANGES_POPUP: UiPopupDefinition = {
   id: 'semantic.unsavedChanges',
+  recovery: 'excluded',
   presentation: { variant: 'unsaved' },
   showLanguageSelection: true,
   allowFontScale: true,

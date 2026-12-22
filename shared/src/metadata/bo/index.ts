@@ -6,6 +6,7 @@
 export * from './types.js';
 export * from './create-defaults.js';
 export * from './relationships.js';
+export * from './related-entry-resolution.js';
 export * from './manatos/contacts/bo-email-addresses.js';
 export * from './manatos/principals/bo-principal-email-addresses.js';
 export * from './manatos/contacts/bo-telephone-numbers.js';

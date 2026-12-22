@@ -23,6 +23,8 @@ type DenialReason =
   | 'platformDenied'
   | 'roleCreateDenied'
   | 'collectionGrantDenied'
+  | 'panoptesContractorCreateRequired'
+  | 'panoptesGuardAccessDenied'
   | 'panoptesOrganizationUnavailable';
 
 /** A denial reason can describe only an actual denial, never replace a grant. */

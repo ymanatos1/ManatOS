@@ -7,6 +7,7 @@ import {
   type EntryFieldRestriction,
   type EntryPolicyMode,
   type EntryPolicyRecord,
+  type EntryReferenceRestrictionMap,
 } from '@manatos/shared/modern';
 import type { AuthorizationRule } from './authorization-rule.js';
 import type { AuthorizationSubject, SysBOAuthorizationAction } from './authorization-service.js';
@@ -25,6 +26,8 @@ export interface PlatformAuthorizationDecision {
   }): AuthorizationRule | undefined;
   /** Session projection only: reuse the same prepared authority facts. */
   recordScopeRevision?(): string | undefined;
+  capabilities?(): Readonly<Record<string, boolean>>;
+  referenceRestrictions?(): EntryReferenceRestrictionMap;
 }
 
 /** Reference admission and final confirmation have distinct platform-specific requirements. */
@@ -82,6 +85,7 @@ export interface PlatformMutationAccess {
 
 export interface PlatformAuthorizationModule {
   readonly authorization: PlatformAuthorizationPolicy;
+  validateIntegrity?(before: Readonly<DatabaseState>, after: Readonly<DatabaseState>): void;
   createDefaults?(
     subject: AuthorizationSubject,
     store: InMemoryDataStore,
@@ -175,6 +179,14 @@ export function activePlatformDerivedExpression(
 ): string | undefined {
   const active = activeRequestPolicy();
   return active?.policy.derivedExpression?.(active.subject, store, name, args);
+}
+
+/** Platform-owned business invariants apply independently of the caller's role or active platform. */
+export function validatePlatformDataIntegrity(
+  before: Readonly<DatabaseState>,
+  after: Readonly<DatabaseState>,
+): void {
+  for (const policy of platformPolicies.values()) policy.validateIntegrity?.(before, after);
 }
 
 /** Capture the authenticated policy at transaction admission. A later request

@@ -9,6 +9,7 @@ import {
   entryDirtyClosePresentation,
   dirtyEntryInUiChain,
   observeUiPopupTrigger,
+  uiRelatedEntryPopupPurpose,
   type UiBusyPresentation,
   type UiLanguageDefinition,
   type UiSurfaceCloseReason,
@@ -68,6 +69,7 @@ export class EjsUiSurfaceManager implements UiSurfaceManager {
     ['semantic.readonlyObject', (invocation, host) => new ReadonlyObjectPopup(invocation, host)],
     ['message.error', (invocation, host) => new ErrorPopup(invocation, host)],
     ['semantic.changeReport', (invocation, host) => new ChangeReportPopup(invocation, host)],
+    ['semantic.workspaceRecovery', (invocation, host) => new ChangeReportPopup(invocation, host)],
     ['semantic.unsavedChanges', (invocation, host) => new UnsavedChangesPopup(invocation, host)],
     [
       'administration.storage',
@@ -397,7 +399,7 @@ export class EjsUiSurfaceManager implements UiSurfaceManager {
       },
       recordId,
       mode,
-      (key, parent, id) => this.openEntryViewer(key, parent, id),
+      (key, parent, id, source) => this.openEntryViewer(key, parent, id, source),
       this.entityCapabilitiesFor(entityKey),
       this.entityCapabilitiesFor,
       (path) => {
@@ -411,9 +413,9 @@ export class EjsUiSurfaceManager implements UiSurfaceManager {
         });
       },
       () => this.debuggerAvailable,
-      (objectKey, record) =>
+      (objectKey, record, collectionKey) =>
         this.open('semantic.readonlyObject', {
-          params: { objectKey, record },
+          params: { objectKey, record, collectionKey },
           allowXClosure: true,
           allowBackdropClosure: true,
         }),
@@ -486,8 +488,20 @@ export class EjsUiSurfaceManager implements UiSurfaceManager {
     }
   }
 
-  openEntryViewer(entityKey: string, parentLevelPath: string, recordId: string) {
-    return this.openEntry(entityKey, parentLevelPath, 'view', recordId);
+  openEntryViewer(
+    entityKey: string,
+    parentLevelPath: string,
+    recordId: string,
+    source: Pick<UiEntityInvocationOpening, 'callerField' | 'callerCollection'> = {},
+  ) {
+    return this.openEntry(
+      entityKey,
+      parentLevelPath,
+      uiRelatedEntryPopupPurpose(source),
+      recordId,
+      undefined,
+      source,
+    );
   }
 
   openEntryCreator(
@@ -514,6 +528,37 @@ export class EjsUiSurfaceManager implements UiSurfaceManager {
   }
 
   /** Close nested popups before their owning Entry Page is replaced. */
+  recoveryEntry(parent: Ctx2UiSurfaceRuntime) {
+    return (
+      this.entryCreators.find((popup) => popup.nativeSurface === parent)?.recoveryEntryRuntime ??
+      null
+    );
+  }
+
+  get recoveryPresentationRetired(): boolean {
+    return !this.entries.length && !this.entryCreators.length && !this.listSelectors.length;
+  }
+
+  retireRecoveryPresentation(): void {
+    // Use the ordinary close primitives; continue retiring independent handles
+    // even if an individual renderer fails. Native retirement already owns
+    // child-first CTX closure during an outage.
+    let firstError: unknown;
+    const close = (release: () => void): void => {
+      try {
+        release();
+      } catch (error) {
+        firstError ??= error;
+      }
+    };
+    for (const popup of [...this.entryCreators].reverse())
+      close(() => this.closeEntryCreator(popup));
+    for (const popup of [...this.listSelectors].reverse())
+      close(() => this.closeListSelector(popup));
+    for (const entry of [...this.entries].reverse()) close(() => this.closeEntry(entry, 'host'));
+    if (firstError !== undefined) throw firstError;
+  }
+
   closeDescendants(parentLevelPath: string): void {
     if (!/^ctx\.ui(?:\.level)+$/.test(parentLevelPath))
       throw new Error('Invalid owner Surface path.');
@@ -710,33 +755,11 @@ export class EjsUiSurfaceManager implements UiSurfaceManager {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
-    let firstError: unknown;
     try {
-      for (const popup of [...this.entryCreators].reverse()) {
-        try {
-          this.closeEntryCreator(popup);
-        } catch (error) {
-          firstError ??= error;
-        }
-      }
-      for (const popup of [...this.listSelectors].reverse()) {
-        try {
-          this.closeListSelector(popup);
-        } catch (error) {
-          firstError ??= error;
-        }
-      }
-      for (const entry of [...this.entries].reverse()) {
-        try {
-          this.closeEntry(entry, 'host');
-        } catch (error) {
-          firstError ??= error;
-        }
-      }
+      this.retireRecoveryPresentation();
     } finally {
       this.popupTrigger.dispose();
       this.busyOverlay.destroy();
     }
-    if (firstError !== undefined) throw firstError;
   }
 }

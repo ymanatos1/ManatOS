@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { entryCss, entryLayoutFixture } from './support/entry-form-fixtures.mjs';
-import { openLayoutBrowser } from './support/entry-form-chromium.mjs';
+import { openLayoutBrowser, skipHeadlessBrowserTests } from './support/entry-form-chromium.mjs';
 
 // This test runs the real NG/EJS layout CSS and native-template-derived DOM in
 // Chromium/Edge. Angular TestBed and EJS renderer tests independently verify
@@ -50,7 +50,9 @@ const measure = () =>
 const closeEnough = (actual: number, expected: number, tolerance = 3) =>
   expect(Math.abs(actual - expected)).toBeLessThanOrEqual(tolerance);
 
-describe('Form layout — browser-computed NG1/EJS1 geometry', () => {
+const describeBrowser = describe.skipIf(skipHeadlessBrowserTests);
+
+describeBrowser('Form layout — browser-computed NG1/EJS1 geometry', () => {
   beforeAll(async () => {
     browser = await openLayoutBrowser();
   });
@@ -275,10 +277,10 @@ describe('Form layout — browser-computed NG1/EJS1 geometry', () => {
       }
     }
   });
+});
 
-  it('uses the same scoped CSS contract in both native stylesheets', () => {
-    const responsive = (css: string) =>
-      css.split('/* All Entry layout modes share')[1]?.split('.manatos-entry-tab-panel')[0];
-    expect(responsive(entryCss('ng'))).toBe(responsive(entryCss('ejs')));
-  });
+it('uses the same scoped CSS contract in both native stylesheets', () => {
+  const responsive = (css: string) =>
+    css.split('/* All Entry layout modes share')[1]?.split('.manatos-entry-tab-panel')[0];
+  expect(responsive(entryCss('ng'))).toBe(responsive(entryCss('ejs')));
 });

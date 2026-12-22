@@ -13,7 +13,7 @@ import {
 import { BrowserApiTransport } from '../../dist/api/browser-api-transport.js';
 import { ManatosApiClient } from '../../dist/api/api-client.js';
 import { ApiHandler } from '../../dist/api/apiHandler.js';
-import { UiBusyRuntime } from '../../dist/runtime/ui-busy-runtime.js';
+import { UiBusyRuntime, resolveUiBusyCopy } from '../../dist/runtime/ui-busy-runtime.js';
 import {
   MANATOS_API_DIAGNOSTICS_ENVELOPE_HEADER,
   MANATOS_API_DIAGNOSTICS_ENVELOPE_VERSION,
@@ -2320,4 +2320,49 @@ test('Q final diagnostic context metadata cannot invalidate the native viewer or
       assert.deepEqual(locals[UI_SURFACE_UPSTREAM_TRACE].at(-1).diagnostics, diagnostics);
     },
   );
+});
+
+test('reconnection immediately blocks foreground actions, follows retries and hands off to capture', () => {
+  const busy = new UiBusyRuntime(60_000);
+  assert.equal(busy.updateReconnection(true, true, 1), true);
+  assert.equal(busy.snapshot().visible, true);
+  assert.equal(
+    resolveUiBusyCopy(busy.snapshot().presentation, 'EN').message,
+    'Checking the connection. Attempt 1/3.',
+  );
+  busy.updateReconnection(true, true, 2);
+  assert.match(resolveUiBusyCopy(busy.snapshot().presentation, 'EN').message, /2\/3/);
+  assert.match(resolveUiBusyCopy(busy.snapshot().presentation, 'EL').message, /2\/3/);
+  busy.updateReconnection(true, false, 0);
+  assert.equal(busy.snapshot().visible, true);
+  assert.equal(
+    resolveUiBusyCopy(busy.snapshot().presentation, 'EN').message,
+    'Checking the connection and your session.',
+  );
+  const finish = busy.begin({ title: '@CM.CapturingWorkspace' });
+  assert.equal(busy.snapshot().presentation.title, '@CM.Reconnecting');
+  assert.equal(busy.updateReconnection(false, true, 3), false);
+  assert.equal(busy.snapshot().visible, true);
+  assert.equal(busy.snapshot().presentation.title, '@CM.CapturingWorkspace');
+  finish();
+  assert.equal(busy.snapshot().visible, false);
+  assert.equal(busy.updateReconnection(true, false, 0), false);
+  assert.equal(busy.updateReconnection(false, true, 1), false);
+  busy.updateReconnection(true, true, 1);
+  busy.updateReconnection(false, false, 0);
+  assert.equal(busy.snapshot().visible, false);
+});
+
+test('busy copy resolves recovery keys and preserves literal captions', () => {
+  for (const language of ['EN', 'EL']) {
+    const capture = resolveUiBusyCopy({ title: '@CM.CapturingWorkspace' }, language);
+    const recovery = resolveUiBusyCopy({ title: '@CM.RecoveringWorkspace' }, language);
+    assert.ok(!capture.title.startsWith('@CM.'));
+    assert.ok(!recovery.title.startsWith('@CM.'));
+    assert.notEqual(capture.title, recovery.title);
+    assert.equal(
+      resolveUiBusyCopy({ title: 'Literal title', message: 'Literal message' }, language).message,
+      'Literal message',
+    );
+  }
 });

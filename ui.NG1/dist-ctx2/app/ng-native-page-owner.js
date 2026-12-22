@@ -80,8 +80,10 @@ export class NgNativePageOwner {
                     control
                         .addChild('invocation', undefined, null, 'ui-invocation')
                         .addChild('params', { route: 'ordinary' });
-                });
+                }, null, undefined, 'recoverable');
                 try {
+                    if (this.hooks.ordinaryRecovery)
+                        page.registerRecoveryCapability(this.hooks.ordinaryRecovery);
                     this.unregister = this.hooks.register(page);
                     this.rootPage = page;
                 }
@@ -171,6 +173,9 @@ export class NgNativePageOwner {
         this.list = null;
         this.rootPage = null;
         this.listEntity = null;
+    }
+    retire() {
+        this.closeAll();
     }
     dispose() {
         if (this.disposed)

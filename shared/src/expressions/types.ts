@@ -1,4 +1,5 @@
 import type { ContextNavigation, IEvalEnvironment } from './eval-environment.js';
+import type { OperandMemberProvenance } from './operand-preparation.js';
 
 /** Scalar literal types supported directly by the ManatOS expression grammar. */
 export type ExpressionLiteralValue = string | number | boolean | null;
@@ -46,6 +47,24 @@ export interface ExpressionVariableNode {
   /** True only for an explicit $ root-qualified reference. */
   absolute: boolean;
 }
+
+export interface ExpressionRelatedEntryNode {
+  kind: 'related-entry';
+  source: ExpressionVariableNode;
+  steps: readonly { readonly field: string; readonly optional: boolean }[];
+}
+
+/** Semantic identity is opaque to the evaluator and belongs to the resolver. */
+export type RelatedFieldOrigin =
+  | { readonly kind: 'member'; readonly provenance: OperandMemberProvenance }
+  | { readonly kind: 'related'; readonly provenance: unknown };
+
+export type ExpressionRelatedFieldResolver = (
+  value: unknown,
+  origin: RelatedFieldOrigin,
+  field: string,
+  execution: ExpressionExecutionContext,
+) => Promise<{ readonly value: unknown; readonly provenance: unknown }>;
 
 export type ExpressionBinaryOperator =
   | '+'
@@ -125,6 +144,7 @@ export type ExpressionNode =
   | ExpressionLiteralNode
   | ExpressionArrayNode
   | ExpressionVariableNode
+  | ExpressionRelatedEntryNode
   | ExpressionBinaryOperationNode
   | ExpressionUnaryOperationNode
   | ExpressionGroupNode
@@ -169,6 +189,7 @@ export interface ExpressionExecutionContext {
   entityResolver?: EntityResolver;
   /** Optional host bridge for reached capabilities that this owner deliberately delegates. */
   capabilityDelegate?: ExpressionCapabilityDelegate;
+  relatedFieldResolver?: ExpressionRelatedFieldResolver;
 }
 
 export interface ExpressionFunctionEvaluationContext {

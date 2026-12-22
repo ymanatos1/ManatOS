@@ -81,10 +81,16 @@ test('EJS1 Account never retains a Users List as its physical parent', () => {
 test('EJS1 browser and server construct only native application owners', () => {
   const browser = source('browser.ts');
   const app = source('app.ts');
-  assert.match(browser, /new Ctx2ApplicationState\('EJS', '1', uiState\)/);
+  assert.match(
+    browser,
+    /new Ctx2ApplicationState\(\s*'EJS',\s*'1',\s*uiState,\s*document\.documentElement\.dataset\.uiEnvironment/,
+  );
   assert.match(browser, /new EjsUiSurfaceManager\(\s*state\.nativeRoot\s*,/);
   assert.match(browser, /new Ctx2UiEntryPageRuntime\(state\.nativeRoot/);
-  assert.match(app, /new Ctx2ApplicationState\('EJS', '1', createTransientUiStateRuntime\(\)\)/);
+  assert.match(
+    app,
+    /new Ctx2ApplicationState\('EJS', '1', createTransientUiStateRuntime\(\), runtimeMode\)/,
+  );
   assert.doesNotMatch(
     browser + app,
     /\bnew\s+(ApplicationState|ContextTreeRuntime|UiEntryPageRuntime|UiListPageRuntime|UiPopupRuntime|UiHostLevelRuntime)\s*\(/,
@@ -126,7 +132,7 @@ test('COM-03 cached-page suspension preserves the live EJS1 session recovery own
   assert.equal((browser.match(/unregisterSessionRecovery\(\)/g) ?? []).length, 1);
 });
 
-test('EJS1 prolonged outage retains a dirty Entry and item draft until fresh same-owner verification', async () => {
+test('EJS1 uncertain transport retains a dirty Entry and item draft until fresh same-owner verification', async () => {
   const { Ejs1BrowserSession } = await import('../dist/session-browser.js');
   const state = new Ctx2ApplicationState('EJS', '1', createTransientUiStateRuntime());
   const user = {
@@ -226,7 +232,7 @@ test('EJS1 prolonged outage retains a dirty Entry and item draft until fresh sam
     });
     try {
       connected = false;
-      session.blockForOutage();
+      session.blockForTransportFailure();
       assert.ok(observed.length > 0);
       assert.ok(observed.every((status) => status === 'unverified'));
       assert.equal(session.authenticated, false);
@@ -235,19 +241,18 @@ test('EJS1 prolonged outage retains a dirty Entry and item draft until fresh sam
       assert.equal(session.preservesWorkspace, true);
       assert.equal(page.level.state.entry.dirty, true);
       assert.equal(JSON.stringify(page.level.data), before);
-      await assert.rejects(session.resumeWorkspaceAfterOutage(), /superseded/);
       await session.restore();
       assert.equal(session.status, 'unverified');
       connected = true;
-      assert.equal(await session.resumeWorkspaceAfterOutage(), true);
+      await session.restore();
       assert.equal(session.authenticated, true);
       assert.equal(state.nativeRoot.sessionGeneration, generation);
       assert.equal(JSON.stringify(page.level.data), before);
       assert.equal(page.level.state.entry.dirty, true);
       assert.equal(saves, 0);
-      session.blockForOutage();
+      session.blockForTransportFailure();
       expired = true;
-      assert.equal(await session.resumeWorkspaceAfterOutage(), true);
+      await session.restore();
       assert.equal(session.status, 'interrupted');
       expired = false;
       assert.equal(session.authenticated, false);
@@ -259,10 +264,8 @@ test('EJS1 prolonged outage retains a dirty Entry and item draft until fresh sam
       verifiedMethod = 'password';
       assert.equal(session.authenticated, false);
       assert.equal(page.isActive, true);
-      session.blockForOutage();
-      await assert.rejects(session.verifyReSignIn(), /No interrupted/);
       const previousChecks = checks;
-      assert.equal(await session.resumeWorkspaceAfterOutage(), true);
+      await session.restore();
       assert.equal(session.status, 'interrupted');
       assert.equal(checks, previousChecks, 'a previously expired owner still needs ReSignIn');
       await assert.rejects(
@@ -281,8 +284,8 @@ test('EJS1 prolonged outage retains a dirty Entry and item draft until fresh sam
       assert.equal(await page.save(), null);
       assert.equal(saves, 1);
       assert.equal(page.level.state.entry.blocked, true);
-      session.blockForOutage();
-      assert.equal(await session.resumeWorkspaceAfterOutage(), true);
+      session.blockForTransportFailure();
+      await session.restore();
       assert.equal(session.authenticated, true);
       assert.equal(page.isActive, true);
       assert.equal(page.level.state.entry.dirty, true);
@@ -345,40 +348,37 @@ test('COM-05 EJS1 keeps uncertain or superseded session recovery blocked and ref
     mode = 'healthy';
     await session.restore();
     assert.equal(session.authenticated, true);
-    session.blockForOutage();
+    session.blockForTransportFailure();
     mode = 'unavailable';
-    await assert.rejects(session.resumeWorkspaceAfterOutage(), { code: 'UI_HOST_UNAVAILABLE' });
+    await session.restore();
     assert.equal(session.status, 'unverified');
     assert.equal(session.preservesWorkspace, true);
     mode = 'deferred';
-    const stale = session.resumeWorkspaceAfterOutage();
+    const stale = session.restore();
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(typeof finish, 'function');
-    session.blockForOutage();
+    session.blockForTransportFailure();
     finish(snapshot());
-    await assert.rejects(stale, /changed/);
+    await stale;
     assert.equal(session.status, 'unverified');
     const before = state.nativeRoot.authorizationGeneration;
     const priorExpiry = state.nativeRoot.userSessionExpiresAt;
     const priorGrants = state.context.getNode('$user.permissions');
     mode = 'malformed-expiry';
     canRead = false;
-    await assert.rejects(session.resumeWorkspaceAfterOutage(), {
-      code: 'INVALID_RESPONSE',
-      status: 502,
-    });
+    await session.restore();
     assert.equal(session.status, 'unverified');
     assert.equal(session.preservesWorkspace, true);
     assert.equal(state.nativeRoot.authorizationGeneration, before);
     assert.equal(state.nativeRoot.userSessionExpiresAt, priorExpiry);
     assert.strictEqual(state.context.getNode('$user.permissions'), priorGrants);
     mode = 'healthy';
-    assert.equal(await session.resumeWorkspaceAfterOutage(), true);
+    await session.restore();
     assert.equal(session.authenticated, true);
     assert.notEqual(state.entityCapabilitiesFor('sys-users').read, true);
-    session.blockForOutage();
+    session.blockForTransportFailure();
     mode = 'expired';
-    assert.equal(await session.resumeWorkspaceAfterOutage(), true);
+    await session.restore();
     assert.equal(session.status, 'interrupted');
     assert.equal(session.authenticated, false);
     mode = 'healthy';
@@ -486,7 +486,7 @@ test('EJS1 outage suppresses ordinary page work until styled Home recovery succe
     browser.indexOf('function revealPopupDebuggerPath('),
   );
   assert.ok(
-    retry.indexOf('await accountSession.resumeWorkspaceAfterOutage()') <
+    retry.indexOf('await workspaceRecovery!.captureOutage()') <
       retry.indexOf('await accountSession.revokeAfterOutage()'),
   );
   assert.ok(retry.indexOf('await refreshPagePresentation(true)') > -1);
@@ -499,6 +499,9 @@ test('EJS1 outage suppresses ordinary page work until styled Home recovery succe
     browser.indexOf('function findNavigationItem('),
   );
   assert.match(refresh, /systemOutage && !requirePage/);
+  // Required presentation applies to the actual requested Page, not just Home.
+  assert.match(refresh, /requestedPath !== window\.location\.pathname/);
+  assert.doesNotMatch(refresh, /window\.location\.pathname !== ['"]\/['"]/);
   assert.match(refresh, /!accountSession\.authenticated && accountSession\.status !== 'anonymous'/);
   assert.match(
     refresh,
@@ -513,10 +516,11 @@ test('EJS1 outage suppresses ordinary page work until styled Home recovery succe
   );
   const latch = browser.slice(browser.indexOf("if (transition === 'suspend-outage')"));
   assert.ok(
-    latch.indexOf('++pagePresentationRevision') < latch.indexOf('accountSession.blockForOutage()'),
+    latch.indexOf('++pagePresentationRevision') <
+      latch.indexOf('workspaceRecovery!.captureOutage()'),
   );
   assert.ok(
-    latch.indexOf('renderSystemOutage()') < latch.indexOf('accountSession.blockForOutage()'),
+    latch.indexOf('systemOutage = true') < latch.indexOf('workspaceRecovery!.captureOutage()'),
   );
 });
 
@@ -754,7 +758,7 @@ test('P12 a transient failure suspends, rather than retires, the same native use
   }
 });
 
-test('P12 modern EJS shell hides retained unverified surfaces without retiring their owners', () => {
+test('P12 modern EJS shell blocks retained unverified surfaces and visually preserves reconnection', () => {
   const browser = source('browser.ts');
   const guard = browser.slice(
     browser.indexOf('function renderSystemOutage()'),
@@ -765,6 +769,9 @@ test('P12 modern EJS shell hides retained unverified surfaces without retiring t
     /const suspended = systemOutage \|\| \(sessionProtected && !sessionInterrupted\)/,
   );
   assert.match(guard, /systemOutage \|\|\s*suspended/);
+  assert.match(guard, /busyRuntime\.updateReconnection\(/);
+  assert.match(guard, /blocked && \(!reconnecting \|\| hasRetiredEntryPresentation\(\)\)/);
+  assert.match(guard, /page\.toggleAttribute\('inert', blocked\)/);
   assert.match(guard, /classList\.toggle\('session-verification-pending', suspended\)/);
   assert.match(guard, /EjsTransientMenus\.forDocument\(document\)\.close\(\)/);
   assert.match(browser, /uiBootstrapHeaderStatus\(bootstrap\)/);
@@ -781,7 +788,7 @@ test('P12 modern EJS shell hides retained unverified surfaces without retiring t
   const css = readFileSync(new URL('../public/styles/popup.css', import.meta.url), 'utf8');
   assert.match(
     css,
-    /body\.session-verification-pending > \.ejs-semantic-popup-backdrop[\s\S]*?\.ejs-picture-editor-backdrop[\s\S]*?display: none !important/,
+    /body\.session-verification-pending:not\(\.session-reconnecting\) > \.ejs-semantic-popup-backdrop[\s\S]*?\.ejs-picture-editor-backdrop[\s\S]*?display: none !important/,
   );
 });
 
@@ -1123,7 +1130,7 @@ test('COM-04 EJS1 automatic and manual outage recovery share the guarded host ac
   );
   assert.match(
     browser,
-    /await pageContentHost\.waitUntilStyled\(home\.page\);\s*assertCurrent\(\);[\s\S]*?await accountSession\.resumeWorkspaceAfterOutage\(\)/,
+    /await pageContentHost\.waitUntilStyled\(home\.page\);\s*assertCurrent\(\);[\s\S]*?await accountSession\.revokeAfterOutage\(\)/,
   );
   assert.match(browser, /OutageAccessSuspended/);
 });
@@ -1171,7 +1178,7 @@ test('EJS1 passive session presentation never requests ReSignIn; manual actions 
     browser.indexOf('const unregisterDiagnosticScope'),
   );
   assert.doesNotMatch(presentation, /(?:tryEnsure|ensure)ReSignInPopup\(|awaitReSignIn\(/);
-  assert.match(browser, /if \(!verified\) tryEnsureReSignInPopup\(\)/);
+  assert.match(browser, /if \(reSignInWait === waiting\) tryEnsureReSignInPopup\(\)/);
   assert.match(
     browser,
     /intent === 'passive-expiry' \? Promise\.resolve\(false\) : awaitReSignIn\(\)/,
@@ -1180,4 +1187,15 @@ test('EJS1 passive session presentation never requests ReSignIn; manual actions 
     browser,
     /account-details[\s\S]*?accountSession\.status === 'interrupted'[\s\S]*?tryEnsureReSignInPopup\(\)/,
   );
+});
+
+test('WR-07 EJS1 reconstructs the native Page navigation history, not a Popup substitute', () => {
+  const b = source('browser.ts');
+  const op = b.slice(
+    b.indexOf('async function openRecoveryPage('),
+    b.indexOf('function beginWorkspaceDiscovery('),
+  );
+  assert.match(op, /commitUiHistory\(path, true\)/);
+  assert.match(op, /await refreshPagePresentation\(true\)/);
+  assert.match(op, /workspaceRecovery!\.recordPage\(path\)/);
 });

@@ -258,19 +258,22 @@ describe('NG1 / EJS1 List parity: child-owned Headers and Rows', () => {
     fixture.destroy();
   });
 
-  it('preserves stable Cells when the View-action column is added and removed', async () => {
+  it('preserves stable Cells when the declared columns change without adding a View action', async () => {
     const fixture = await create(List);
     fixture.componentRef.setInput('embeddedRows', [{ id: 'record-a', name: 'Alpha' }]);
     fixture.componentRef.setInput('embeddedColumns', [{ field: 'name', caption: 'Name' }]);
     fixture.detectChanges();
     const root = fixture.nativeElement as HTMLElement;
     const original = root.querySelector('manatos-list-cell');
-    fixture.componentRef.setInput('embeddedViewAction', true);
+    fixture.componentRef.setInput('embeddedColumns', [
+      { field: 'name', caption: 'Name' },
+      { field: 'enabled', caption: 'Enabled' },
+    ]);
     fixture.detectChanges();
     expect(root.querySelectorAll('manatos-list-cell')).toHaveLength(2);
     expect(root.querySelectorAll('manatos-list-cell')[0]).toBe(original);
-    expect(root.querySelector('[data-entry-related-view-row]')).not.toBeNull();
-    fixture.componentRef.setInput('embeddedViewAction', false);
+    expect(root.querySelector('[data-entry-related-view-row]')).toBeNull();
+    fixture.componentRef.setInput('embeddedColumns', [{ field: 'name', caption: 'Name' }]);
     fixture.detectChanges();
     expect(root.querySelectorAll('manatos-list-cell')).toHaveLength(1);
     expect(root.querySelector('manatos-list-cell')).toBe(original);
@@ -541,7 +544,6 @@ describe('PERM-09 generic Multi-view Expandable Related Entries', () => {
     fixture.componentRef.setInput('collection', {
       label: 'Catalogue',
       entityKey: 'sys-users',
-      rowViewVisible: false,
       sortable: false,
       fields,
       nestedRows: { entityKey: 'sys-users', sourceKey: 'members', fields },

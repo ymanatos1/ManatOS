@@ -118,6 +118,7 @@
     const precedingCreate = state.createPromise;
     const precedingCleanup = state.cleanupPromise;
     state.crepe = null;
+    state.editorView = null;
     state.visualReadyValue = null;
     state.visualReadyReadOnly = null;
     state.pendingValue = null;
@@ -132,6 +133,17 @@
     void cleanup.finally(() => {
       if (state.cleanupPromise === cleanup) state.cleanupPromise = null;
     });
+  };
+
+  // Crepe debounces markdownUpdated. A boundary read must include a typed
+  // character even if its ordinary notification has not arrived yet.
+  const synchronizeMarkdown = (state, markdown) => {
+    if (state.renderedMarkdown === markdown) return;
+    state.renderedMarkdown = markdown;
+    if (state.source.value === markdown) return;
+    state.source.value = markdown;
+    state.visualReadyValue = markdown;
+    publish(state.source);
   };
 
   const createVisualEditor = async (root, state) => {
@@ -179,7 +191,7 @@
 
       let crepe = null;
       try {
-        const { Crepe } = await loadCrepeModule();
+        const { Crepe, editorViewCtx, Selection } = await loadCrepeModule();
         if (generation !== state.editorGeneration || state.disposed || state.mode !== 'visual')
           return;
         crepe = new Crepe({ root: state.visual, defaultValue: requestedMarkdown });
@@ -192,13 +204,10 @@
               !state.availableModes.has('visual') ||
               state.source.readOnly ||
               state.crepe !== crepe ||
-              state.syncing ||
-              state.source.value === markdown
+              state.syncing
             )
               return;
-            state.source.value = markdown;
-            state.visualReadyValue = markdown;
-            publish(state.source);
+            synchronizeMarkdown(state, markdown);
           });
         });
         await crepe.create();
@@ -206,6 +215,11 @@
           await safeDestroyCrepe(crepe);
           return;
         }
+        // The editor can normalize an untouched source. Compare against its
+        // initial serialization, never replace clean Markdown just to capture.
+        state.renderedMarkdown = crepe.getMarkdown();
+        state.editorView = crepe.editor.action((ctx) => ctx.get(editorViewCtx));
+        state.Selection = Selection;
         state.crepe = crepe;
         state.visualReadyValue = state.source.value;
         state.visualReadyReadOnly = false;
@@ -426,10 +440,88 @@
     destroyVisualEditor(state);
   };
 
+  const readyState = (root) => {
+    const state = states.get(root);
+    if (
+      !root.isConnected ||
+      !state ||
+      state.disposed ||
+      (state.mode === 'visual' && (state.createPromise || (!state.source.readOnly && !state.crepe)))
+    )
+      throw new Error('Rich text recovery owner unavailable');
+    return state;
+  };
+
+  const flush = (root) => {
+    const state = readyState(root);
+    if (state.mode !== 'visual' || state.source.readOnly) return;
+    // The IME's private visual buffer may precede the editor document.
+    if (state.editorView.composing) throw new Error('Visual composition in progress');
+    synchronizeMarkdown(state, state.crepe.getMarkdown());
+  };
+
+  const capture = (root, includeFocus) => {
+    const state = readyState(root);
+    const { mode, sharedHeight: height, source, visual, preview } = state;
+    const owner = mode === 'preview' ? preview : mode === 'visual' ? visual : source;
+    const result = { mode, height, scroll: owner.scrollTop };
+    if (mode === 'visual' && state.crepe) {
+      if (state.editorView.composing || state.renderedMarkdown !== state.crepe.getMarkdown())
+        throw new Error('Unsynchronized visual editor');
+      if (includeFocus && state.editorView.hasFocus()) {
+        const { type, anchor, head } = state.editorView.state.selection.toJSON();
+        if (!['text', 'node', 'all'].includes(type))
+          throw new Error('Unsupported editor selection');
+        result.selection = { type, anchor, head };
+      }
+    }
+    return result;
+  };
+
+  const restore = async (root, expected, current) => {
+    const state = states.get(root);
+    const { mode, height, scroll, selection } = expected;
+    if (
+      !current() ||
+      !root.isConnected ||
+      !state ||
+      state.disposed ||
+      !state.availableModes.has(mode) ||
+      !Number.isFinite(height) ||
+      height <= 0 ||
+      !Number.isFinite(scroll) ||
+      scroll < 0 ||
+      (root.dataset.richTextResizable === 'false' && height !== state.sharedHeight)
+    )
+      throw new Error('Rich text recovery presentation changed');
+    state.sharedHeight = height;
+    state.source.style.removeProperty('height');
+    syncPolicy(root, state);
+    if (state.sharedHeight !== height) throw new Error('Rich text height unavailable');
+    setMode(root, mode);
+    if (mode === 'visual') await state.createPromise;
+    if (!current() || readyState(root) !== state || state.mode !== mode)
+      throw new Error('Rich text recovery interrupted');
+    if (selection) {
+      const view = state.editorView;
+      if (mode !== 'visual' || !view || !['text', 'node', 'all'].includes(selection.type))
+        throw new Error('Rich text selection unavailable');
+      const target = state.Selection.fromJSON(view.state.doc, selection);
+      view.dispatch(view.state.tr.setSelection(target));
+      view.focus();
+    }
+    const owner =
+      mode === 'preview' ? state.preview : mode === 'visual' ? state.visual : state.source;
+    owner.scrollTop = scroll;
+  };
+
   window.ManatOS ??= {};
   window.ManatOS.richText = {
     mount: mountRichTextRoot,
     sync: syncRichTextRoot,
     dispose: disposeRichTextRoot,
+    flush,
+    capture,
+    restore,
   };
 })();

@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ListRow } from '@manatos/shared-ui-ng';
 
 describe('embedded List row ownership', () => {
-  it('opens the owning record only through its own link or explicit View action', async () => {
+  it('opens the owning record only through its own link', async () => {
     await TestBed.configureTestingModule({
       imports: [ListRow],
       providers: [provideZonelessChangeDetection()],
@@ -52,8 +52,8 @@ describe('embedded List row ownership', () => {
     view.type = 'button';
     view.setAttribute('data-entry-related-view-row', '');
     root.append(view);
-    expect(click(view)).toBe(true);
-    expect(opened).toHaveBeenCalledTimes(2);
+    expect(click(view)).toBe(false);
+    expect(opened).toHaveBeenCalledTimes(1);
     expect(opened).toHaveBeenLastCalledWith(row);
     fixture.destroy();
   });

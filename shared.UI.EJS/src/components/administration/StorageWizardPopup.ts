@@ -143,6 +143,14 @@ export class StorageWizardPopup extends PopupBase {
       this.workflow.subscribe(() => this.syncContext()),
     );
     this.syncContext();
+    const runtime = this.popupRuntime;
+    if (!runtime || !this.nativeSurface) throw new Error('Storage recovery owner unavailable');
+    this.nativeSurface.registerRecoveryCapability(
+      this.workflow.recoveryCapability({
+        current: () => runtime.activeTab.id,
+        select: (id) => runtime.selectTab(id),
+      }),
+    );
     return handle;
   }
 

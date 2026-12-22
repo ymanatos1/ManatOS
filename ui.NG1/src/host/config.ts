@@ -12,6 +12,7 @@ export type Ng1HostEnvironment = 'development' | 'test' | 'production';
 
 export interface Ng1HostConfig {
   readonly nodeEnv: Ng1HostEnvironment;
+  readonly uiEnvironment?: Ng1HostEnvironment;
 
   readonly uiPort: number;
 
@@ -95,6 +96,7 @@ export function readNg1HostConfig(environment: NodeJS.ProcessEnv): Ng1HostConfig
     nodeEnv: parseEnvironment(
       environment['UI_ENVIRONMENT']?.trim() || environment['NODE_ENV']?.trim() || 'development',
     ),
+    uiEnvironment: parseEnvironment(environment['UI_ENVIRONMENT']?.trim() || 'production'),
 
     uiPort: parsePort(required(environment, 'UI_PORT')),
 

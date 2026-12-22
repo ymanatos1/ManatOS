@@ -26,6 +26,7 @@ import {
   calculateEntryAggregatePolicy,
   staticEntryFieldUx,
   entryPolicyRequired,
+  entryPolicyLockedValue,
   isRecordSavingField,
   reconcileRestrictedOptionValue,
   entryPolicyValueMatches,
@@ -230,6 +231,8 @@ export function compileEntryEnumPolicyExpression(
   };
   const rewrite = (node: ExpressionNode): ExpressionNode => {
     switch (node.kind) {
+      case 'related-entry':
+        return { ...node, source: rewrite(node.source) as typeof node.source };
       case 'literal':
         return node;
       case 'variable': {
@@ -293,7 +296,10 @@ function contextualFieldOverride(
 export function entryFieldOptionAllowed(
   state: Pick<UiEntryFieldState, 'allowedValues' | 'excludedValues' | 'required'> | undefined,
   value: unknown,
+  fieldType?: SysBOFieldMetadata['type'],
 ): boolean {
+  // An editable reference may be temporarily empty; requiredness is checked by draft validation.
+  if (fieldType === 'reference' && isEmptyEntryFieldValue(value)) return true;
   return (
     (!state?.allowedValues || entryPolicyValueMatches(state, value)) &&
     !(typeof value === 'string' && state?.excludedValues?.includes(value))
@@ -385,9 +391,16 @@ export function seedEntryInvocationDraft(
       throw new Error('Invalid Entry invocation value Field: ' + key);
     const value = normalizeUiFieldEditValue(definition, fixed ? rule.fixed : rule.default);
     if (value === undefined) throw new Error('Undefined Entry invocation value: ' + key);
-    // The API-projected contextual lock remains authoritative over caller seeds.
+    // Caller seeds may match an explicit contextual lock transition. Other
+    // locked values must retain their authorized draft baseline.
     const restriction = policy?.field(key, 'create', next ?? record);
-    if (restriction?.editable === false && !equivalentCalculatedValue(value, record[key]))
+    if (
+      restriction?.editable === false &&
+      !equivalentCalculatedValue(
+        value,
+        entryPolicyLockedValue(policy?.field(key, 'create', record), restriction, record[key]),
+      )
+    )
       throw new Error('Entry invocation conflicts with a contextual Field lock: ' + key);
     if (!equivalentCalculatedValue(value, record[key])) {
       next ??= { ...record };

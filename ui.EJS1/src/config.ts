@@ -9,6 +9,7 @@ export type Ejs1NodeEnvironment = 'development' | 'test' | 'production';
 
 export interface Ejs1Config {
   readonly nodeEnv: Ejs1NodeEnvironment;
+  readonly uiEnvironment?: Ejs1NodeEnvironment;
   readonly uiPort: number;
   readonly apiBaseUrl: string;
   /** Server-only identity delegation secret; never exposed to browsers. */
@@ -65,6 +66,7 @@ export function readEjs1Config(environment: NodeJS.ProcessEnv): Ejs1Config {
     nodeEnv: parseEnvironment(
       required(environment, environment.NODE_ENV?.trim() ? 'NODE_ENV' : 'UI_ENVIRONMENT'),
     ),
+    uiEnvironment: parseEnvironment(environment.UI_ENVIRONMENT?.trim() || 'production'),
     uiPort: parsePort(required(environment, 'UI_PORT')),
     apiBaseUrl: parseHttpOrigin('API_BASE_URL', required(environment, 'API_BASE_URL')),
     authDelegationSecret: required(environment, 'AUTH_DELEGATION_SECRET'),

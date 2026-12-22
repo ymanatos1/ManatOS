@@ -1,3 +1,9 @@
+import {
+  flushEntryEditors,
+  readEntryRenderer,
+  restoreEntryRenderer,
+  type UiEntryRenderer,
+} from '../../browser/entry-renderer-recovery.js';
 import { uiBrowserUuid } from '../../browser/browser-uuid.js';
 import { entryPolicyReferenceMatches } from '../../policies/platform-entry-policy.js';
 import type {
@@ -47,7 +53,19 @@ import {
   type UiEntryActionIntent,
   type UiEntryDeleteImpact,
 } from '../../runtime/surface/resource-port.js';
-import type { UiEntityInvocation } from '../../runtime/surface/invocation.js';
+import {
+  uiEntityRecoveryInvocation,
+  type UiEntityInvocation,
+} from '../../runtime/surface/invocation.js';
+import {
+  assertUiRecoveryInvocation,
+  assertUiRecoveryValue,
+} from '../../runtime/surface/recovery.js';
+import type {
+  UiRecoveryRecord,
+  UiRecoveryValue,
+  UiSurfaceRecoveryCapture,
+} from '../../runtime/surface/recovery.js';
 import type { UiEntryActionConfirmation } from './EntryActionConfirmation.js';
 import type { UiEntryPresentationExpressionContext } from './EntryMetadata.js';
 import type { UiRuntimeCatalogue } from '../../runtime/ctx2-ui-root.js';
@@ -70,6 +88,7 @@ import {
   uiEntryRelatedCollection,
   uiEntryRelatedViews,
   uiNextRelatedPage,
+  UI_RELATED_PAGE_SIZES,
 } from './EntrySections.js';
 import { uiEntryUIViewOptions } from './EntryViews.js';
 import {
@@ -83,7 +102,11 @@ import {
   type UiEntryFieldsState,
 } from './EntryEditState.js';
 import { UiEntryExternalInvalidations } from './EntryExternalInvalidations.js';
-import { PicturePendingResources, savingPictureValue } from '../picture/PictureEditor.js';
+import {
+  PicturePendingResources,
+  savingPictureValue,
+  type PreparedPicture,
+} from '../picture/PictureEditor.js';
 import { normalizeUiFieldEditValue } from '../fields/field-types.js';
 import {
   collectionItemBinding,
@@ -264,6 +287,28 @@ export class UiEntryContentRuntime {
   private viewTransition: EntryUIViewTransition | null = null;
   private viewGeneration = 0;
   private disposed = false;
+  private cancelRecoveryWait: (() => void) | null = null;
+  private renderer: UiEntryRenderer | null | undefined;
+
+  /** Once a presentation has attached, a detached host cannot fall back to a
+   * headless content snapshot during remount, retirement or authorization. */
+  bindRecoveryRenderer(renderer: UiEntryRenderer): () => void {
+    if (this.disposed || this.renderer)
+      throw new Error('Entry recovery renderer already bound or retired');
+    this.renderer = renderer;
+    return () => {
+      if (this.renderer === renderer) this.renderer = null;
+    };
+  }
+  async openRecoveryPicture(
+    field: string,
+    files: readonly File[],
+    collection: boolean,
+  ): Promise<void> {
+    if (this.disposed || !this.renderer?.ready() || !this.renderer.openRecoveryPicture)
+      throw new Error('Picture recovery renderer unavailable');
+    await this.renderer.openRecoveryPicture(field, files, collection);
+  }
   private readonly expressionDelegate?: ExpressionCapabilityDelegate;
   /** Existing browser Entry capability boundary, shared with its opt-in CTX2
    * calculated Fields. No second resource client or resolver authority. */
@@ -867,6 +912,637 @@ export class UiEntryContentRuntime {
   subscribe(listener: (level: UiEntryLevel) => void): () => void {
     return this.host.subscribe(listener, `${this.level.control.instanceId}:entry-view`);
   }
+  /** Project only original evidence and changed Field values, plus owned
+   * collection intent and private referenced resources. Never persist raw CTX. */
+  private recoveryState(includeFocus = true, omitRenderer = false): UiRecoveryRecord {
+    let partial = omitRenderer || !!this.level.state.entry.pendingProtectedOperationCount;
+    let renderer: ReturnType<typeof readEntryRenderer> | undefined;
+    try {
+      if (this.renderer && !omitRenderer)
+        renderer = readEntryRenderer(
+          this.renderer,
+          this.level,
+          this.entityKey,
+          this.runtime,
+          includeFocus,
+        );
+      else if (this.renderer === null) partial = true;
+    } catch {
+      partial = true;
+    }
+    const {
+      state: { entry },
+      data,
+    } = this.level;
+    const { original, current, history, collectionItemDraft } = data;
+    const metadata =
+      this.runtime?.entityMetadata(this.entityKey) ??
+      allSysBOMetadata[this.entityKey as keyof typeof allSysBOMetadata];
+    if (!original || !current || !metadata) throw new Error('Entry recovery baseline unavailable');
+    const fields = [];
+    const resources: Record<string, PreparedPicture> = {};
+    for (const field of [
+      ...new Set([...Object.keys(original), ...Object.keys(current), ...Object.keys(history)]),
+    ].sort()) {
+      const before = original[field],
+        after = current[field];
+      const beforePresent = Object.hasOwn(original, field),
+        afterPresent = Object.hasOwn(current, field);
+      const journal = history[field];
+      if (beforePresent === afterPresent && equivalentCalculatedValue(before, after) && !journal)
+        continue;
+      const definition = metadata.fieldDefinition[field];
+      if (
+        !definition ||
+        definition.sensitive ||
+        !afterPresent ||
+        (!isRecordSavingField(definition) && !definition.calculation)
+      ) {
+        partial = true;
+        continue;
+      }
+      const validJournal =
+        !journal ||
+        (['picture', 'reference'].includes(definition.type) &&
+          this.validRecoveryJournal(journal, after));
+      if (!validJournal) partial = true;
+      const change = {
+        field,
+        beforePresent,
+        before,
+        after,
+        journal: validJournal ? journal : undefined,
+      };
+      try {
+        assertUiRecoveryValue(change);
+        if (definition.type === 'picture' || definition.type === 'pictures') {
+          const pictures = [after];
+          for (const item of validJournal ? (journal?.changes ?? []) : [])
+            pictures.push(item.before, item.after);
+          Object.assign(resources, this.pictureResources.recoveryResources(pictures));
+        }
+        fields.push(change);
+      } catch {
+        partial = true;
+      }
+    }
+    const collections = Object.entries(data.relatedCollections ?? {})
+      .sort(([a], [b]) => a.localeCompare(b))
+      .flatMap(([key, collection]) => {
+        try {
+          const { pendingRows, draftBaselineRows } = collection;
+          if (draftBaselineRows !== undefined)
+            throw new Error('Entry recovery collection baseline blocked');
+          const changed = pendingRows !== undefined || collectionItemDraft?.collectionKey === key;
+          const baseline = changed
+            ? this.recoveryCollectionBaseline(key, collection.rows, pendingRows)
+            : undefined;
+          const projection = {
+            key,
+            viewKey: collection.viewKey,
+            page: collection.page,
+            pageSize: collection.pageSize,
+            sortField: collection.sortField,
+            sortDirection: collection.sortDirection,
+            baseline,
+            pendingRows,
+          };
+          assertUiRecoveryValue(projection);
+          Object.assign(
+            resources,
+            this.pictureResources.recoveryResources(
+              (pendingRows ?? []).flatMap((row) => Object.values(row)),
+            ),
+          );
+          return [projection];
+        } catch {
+          partial = true;
+          return [];
+        }
+      });
+    let draft =
+      collectionItemDraft &&
+      collections.some((item) => item.key === collectionItemDraft.collectionKey)
+        ? {
+            collectionKey: collectionItemDraft.collectionKey,
+            entityKey: collectionItemDraft.entityKey,
+            itemKey: collectionItemDraft.itemKey,
+            original: collectionItemDraft.original,
+            current: collectionItemDraft.current,
+            issue: collectionItemDraft.issue,
+          }
+        : undefined;
+    if (draft) {
+      try {
+        const definition =
+          this.runtime?.entityMetadata(draft.entityKey) ??
+          allSysBOMetadata[draft.entityKey as keyof typeof allSysBOMetadata];
+        if (
+          !definition ||
+          [...Object.keys(draft.original), ...Object.keys(draft.current)].some(
+            (field) => definition.fieldDefinition[field]?.sensitive,
+          )
+        )
+          throw new Error('Sensitive collection item');
+        assertUiRecoveryValue(draft);
+        Object.assign(
+          resources,
+          this.pictureResources.recoveryResources([
+            ...Object.values(draft.original),
+            ...Object.values(draft.current),
+          ]),
+        );
+      } catch {
+        partial = true;
+        draft = undefined;
+      }
+    }
+    if (collectionItemDraft && !draft) partial = true;
+    if (partial) {
+      // Derived outputs are recalculated from retained input changes.
+      for (let index = fields.length - 1; index >= 0; index--)
+        if (metadata.fieldDefinition[fields[index]!.field]?.calculation) fields.splice(index, 1);
+      // A renderer draft can depend on an omitted field or collection.
+      renderer = undefined;
+    }
+    return {
+      mode: entry.mode,
+      view: entry.uiViewKey,
+      tab: entry.activeTab,
+      ...(partial ? { partial: true } : {}),
+      ...(renderer ? { renderer } : {}),
+      revision:
+        fields.length ||
+        renderer?.inputs.length ||
+        collections.some((item) => item.pendingRows !== undefined) ||
+        draft
+          ? this.recordRevision
+          : null,
+      fields: fields as unknown as UiRecoveryValue,
+      collections: collections as unknown as UiRecoveryValue,
+      draft: draft as unknown as UiRecoveryValue,
+      resources: resources as unknown as UiRecoveryRecord,
+    };
+  }
+
+  /** Original membership evidence, restricted to identity and the admitted
+   * target inputs. No raw related-record projections or cached references. */
+  private recoveryCollectionBaseline(
+    key: string,
+    rows: readonly Readonly<Record<string, unknown>>[],
+    pending: readonly Readonly<Record<string, unknown>>[] | undefined,
+  ) {
+    const binding = this.collectionWriteBinding(key);
+    if (!binding) throw new Error('Entry recovery collection is unavailable');
+    const target = binding.policy.kind === 'junction' ? binding.target : binding.source;
+    if (!target) throw new Error('Entry recovery collection target is unavailable');
+    const fields = new Set(['id']);
+    for (const field of binding.policy.kind === 'junction'
+      ? (binding.policy.resolveOrCreate?.inputFields ?? [])
+      : [])
+      fields.add(field);
+    for (const row of pending ?? []) for (const field of Object.keys(row)) fields.add(field);
+    for (const field of fields)
+      if (
+        field !== 'id' &&
+        (!target.fieldDefinition[field] ||
+          target.fieldDefinition[field]!.sensitive ||
+          !isRecordSavingField(target.fieldDefinition[field]!))
+      )
+        throw new Error('Entry recovery collection Field is unavailable');
+    return rows.map((row) =>
+      Object.fromEntries(
+        [...fields]
+          .filter((field) => Object.hasOwn(row, field))
+          .map((field) => [field, row[field]]),
+      ),
+    );
+  }
+
+  private validRecoveryJournal(journal: UiEntryFieldHistory, current: unknown): boolean {
+    const changes = journal.changes;
+    return (
+      Array.isArray(changes) &&
+      changes.length > 0 &&
+      changes.length <= 20 &&
+      Number.isSafeInteger(journal.cursor) &&
+      journal.cursor >= 0 &&
+      journal.cursor <= changes.length &&
+      changes.every(
+        (change, index) =>
+          !!change &&
+          Object.hasOwn(change, 'before') &&
+          Object.hasOwn(change, 'after') &&
+          (!index || equivalentCalculatedValue(changes[index - 1]!.after, change.before)),
+      ) &&
+      equivalentCalculatedValue(
+        journal.cursor ? changes[journal.cursor - 1]!.after : changes[0]!.before,
+        current,
+      )
+    );
+  }
+
+  /** Await the existing owner's asynchronous projections, not a time delay.
+   * Retirement rejects the only outstanding recovery wait. */
+  private async awaitRecoveryProjections(revision: number): Promise<void> {
+    if (this.cancelRecoveryWait) throw new Error('Entry recovery is already waiting');
+    const ready = () => {
+      if (this.disposed || revision !== this.catalogueRevision || this.authorizationRefreshPending)
+        throw new Error('Entry recovery owner changed');
+      const {
+        state: { entry },
+        data,
+      } = this.level;
+      if (entry.recoveryFailed || !data.original || !data.current)
+        throw new Error('Entry recovery projection unavailable');
+      return (
+        !entry.loading &&
+        !entry.switching &&
+        !entry.calcsPending &&
+        !this.host.calculationsPending &&
+        !Object.values(data.relatedCollections ?? {}).some((collection) => collection.loading)
+      );
+    };
+    if (ready()) return;
+    await new Promise<void>((resolve, reject) => {
+      let stop: (() => void) | undefined;
+      let finished = false;
+      const finish = (error?: unknown) => {
+        if (finished) return;
+        finished = true;
+        this.cancelRecoveryWait = null;
+        stop?.();
+        if (error !== undefined) reject(error);
+        else resolve();
+      };
+      const observe = () => {
+        try {
+          if (ready()) finish();
+        } catch (error) {
+          finish(error);
+        }
+      };
+      this.cancelRecoveryWait = () => finish(new Error('Entry recovery owner retired'));
+      try {
+        stop = this.host.subscribe(observe, `${this.level.control.instanceId}:recovery-ready`);
+        if (finished) stop();
+        else observe();
+      } catch (error) {
+        finish(error);
+      }
+    });
+  }
+
+  private recoveryInvocation(): UiRecoveryRecord {
+    const { control } = this.level;
+    return uiEntityRecoveryInvocation(control.invocation, control.host, {
+      recordId: this.recordId,
+      purpose: this.openingMode,
+      account: !!this.readOnlyRecord,
+    });
+  }
+
+  async captureRecovery(): Promise<UiSurfaceRecoveryCapture> {
+    // Let the browser deliver pending native editor MutationObserver records
+    // before reading Markdown. Then resolve every guard on the live owner.
+    if (this.renderer) await Promise.resolve();
+    if (this.disposed) return { status: 'blocked', reason: 'not-ready' };
+    const {
+      state: { entry },
+      data,
+    } = this.level;
+    if (
+      this.disposed ||
+      entry.loading ||
+      entry.recoveryFailed ||
+      this.authorizationRefreshPending ||
+      !data.original ||
+      !data.current
+    )
+      return { status: 'blocked', reason: 'not-ready' };
+    if (
+      entry.saving ||
+      this.pendingSave ||
+      this.committedRefreshOwner ||
+      entry.switching ||
+      entry.calcsPending ||
+      this.host.calculationsPending ||
+      this.activatingUIView ||
+      this.recordInvalidationRunning
+    )
+      return { status: 'blocked', reason: 'operation-in-progress' };
+    try {
+      let omitRenderer = this.renderer === null;
+      if (this.renderer) {
+        try {
+          flushEntryEditors(this.renderer);
+        } catch {
+          omitRenderer = true;
+        }
+        if (this.level.state.entry.calcsPending || this.host.calculationsPending)
+          return { status: 'blocked', reason: 'operation-in-progress' };
+      }
+      const state = this.recoveryState(true, omitRenderer);
+      const renderer = state.renderer as ReturnType<typeof readEntryRenderer> | undefined;
+      return {
+        status: 'captured',
+        snapshot: {
+          invocation: this.recoveryInvocation(),
+          state,
+          hasChanges:
+            (state.fields as UiRecoveryRecord[]).length > 0 ||
+            (state.collections as UiRecoveryRecord[]).some(
+              (item) => item.pendingRows !== undefined,
+            ) ||
+            state.draft !== undefined ||
+            !!renderer?.inputs.length,
+        },
+      };
+    } catch {
+      return { status: 'blocked', reason: 'incomplete-state' };
+    }
+  }
+
+  async applyRecovery(state: UiRecoveryRecord, invocation: UiRecoveryRecord): Promise<void> {
+    assertUiRecoveryInvocation(this.recoveryInvocation(), invocation);
+    const renderer = this.renderer;
+    if (
+      renderer === null ||
+      (state.renderer !== undefined && !renderer) ||
+      (!state.partial && Boolean(renderer) !== (state.renderer !== undefined))
+    )
+      throw new Error('Entry recovery renderer changed');
+    const {
+      state: { entry },
+      data,
+    } = this.level;
+    if (
+      this.disposed ||
+      entry.loading ||
+      entry.recoveryFailed ||
+      entry.dirty ||
+      entry.saving ||
+      this.authorizationRefreshPending ||
+      !data.original ||
+      !data.current ||
+      entry.mode !== state.mode ||
+      (state.revision !== null && this.recordRevision !== state.revision) ||
+      typeof state.view !== 'string' ||
+      typeof state.tab !== 'string' ||
+      !Array.isArray(state.fields) ||
+      !Array.isArray(state.collections) ||
+      !state.resources ||
+      typeof state.resources !== 'object' ||
+      Array.isArray(state.resources) ||
+      state.resources instanceof Blob
+    )
+      throw new Error('Entry recovery requires a fresh compatible baseline');
+    const revision = this.catalogueRevision;
+    const check = () => {
+      if (this.disposed || this.authorizationRefreshPending || revision !== this.catalogueRevision)
+        throw new Error('Entry recovery owner changed');
+    };
+    const fields = state.fields as unknown as Array<{
+      field: string;
+      beforePresent: boolean;
+      before: unknown;
+      after: unknown;
+      journal?: UiEntryFieldHistory;
+    }>;
+    const metadata =
+      this.runtime?.entityMetadata(this.entityKey) ??
+      allSysBOMetadata[this.entityKey as keyof typeof allSysBOMetadata];
+    if (!metadata || new Set(fields.map((change) => change.field)).size !== fields.length)
+      throw new Error('Invalid Entry recovery Fields');
+    for (const change of fields) {
+      const { field, beforePresent, before, journal } = change;
+      const definition = metadata.fieldDefinition[field];
+      if (
+        !definition ||
+        definition.sensitive ||
+        !Object.hasOwn(change, 'after') ||
+        typeof beforePresent !== 'boolean' ||
+        Object.hasOwn(data.original, field) !== beforePresent ||
+        !equivalentCalculatedValue(data.original[field], before) ||
+        (!isRecordSavingField(definition) && !definition.calculation) ||
+        (journal &&
+          (!['picture', 'reference'].includes(definition.type) ||
+            !this.validRecoveryJournal(journal, change.after)))
+      )
+        throw new Error('Entry recovery Field baseline or history changed');
+    }
+    if (entry.uiViewKey !== state.view) {
+      await this.selectUIView(state.view);
+      check();
+    }
+    this.pictureResources.restoreRecoveryResources(
+      state.resources as unknown as Readonly<Record<string, PreparedPicture>>,
+    );
+    // Prefer currently admitted Fields. A change can make another Field editable.
+    // Derived outputs are never force-written; final verification checks them.
+    await this.awaitRecoveryProjections(revision);
+    const remaining = fields.filter((change) =>
+      isRecordSavingField(metadata.fieldDefinition[change.field]!),
+    );
+    for (;;) {
+      let progress = false;
+      for (let i = 0; i < remaining.length;) {
+        const { field, after } = remaining[i]!;
+        if (
+          !Object.hasOwn(this.level.data.current!, field) ||
+          !equivalentCalculatedValue(this.level.data.current![field], after)
+        )
+          this.applyField(field, after, undefined, true);
+        check();
+        if (
+          Object.hasOwn(this.level.data.current!, field) &&
+          equivalentCalculatedValue(this.level.data.current![field], after)
+        ) {
+          remaining.splice(i, 1);
+          progress = true;
+        } else i++;
+        await this.awaitRecoveryProjections(revision);
+      }
+      if (!remaining.length || !progress) break;
+    }
+    await this.awaitRecoveryProjections(revision);
+    const journals = Object.fromEntries(
+      fields
+        .filter((change) => change.journal)
+        .map((change) => {
+          if (!this.level.state.fields[change.field]?.editable)
+            throw new Error('Entry recovery history is no longer editable');
+          return [change.field, change.journal!];
+        }),
+    );
+    this.setOwned('data.history', journals);
+    // Normal collection staging checks complete authorized membership and write policy.
+    const collections = state.collections as unknown as Array<{
+      key: string;
+      viewKey?: string;
+      page?: number;
+      pageSize?: number;
+      sortField?: string;
+      sortDirection?: 'asc' | 'desc';
+      baseline?: readonly Readonly<Record<string, unknown>>[];
+      pendingRows?: readonly Readonly<Record<string, unknown>>[];
+    }>;
+    if (new Set(collections.map((item) => item.key)).size !== collections.length)
+      throw new Error('Duplicate Entry recovery collection');
+    for (const item of collections) {
+      check();
+      const { key, baseline, pendingRows, viewKey, page, pageSize, sortField, sortDirection } =
+        item;
+      const current = this.level.data.relatedCollections?.[key];
+      if (
+        !current ||
+        (baseline !== undefined &&
+          !equivalentCalculatedValue(
+            baseline,
+            this.recoveryCollectionBaseline(key, current.rows, pendingRows),
+          ))
+      )
+        throw new Error('Entry recovery collection baseline changed');
+      if (pendingRows !== undefined && !this.setRelatedCollectionRows(key, pendingRows))
+        throw new Error('Entry recovery collection denied');
+      if (viewKey !== undefined && viewKey !== current.viewKey) this.setRelatedView(key, viewKey);
+      const collection = uiEntryRelatedCollection(
+        this.entityKey,
+        key,
+        this.level.state.entry.uiViewKey,
+        this.runtime,
+      );
+      const updated = this.level.data.relatedCollections?.[key];
+      const view =
+        collection &&
+        uiEntryRelatedViews(collection, 'EN', this.runtime).find(
+          (candidate) => candidate.key === (updated?.viewKey ?? collection.relatedListView),
+        );
+      if (updated && (page !== undefined || pageSize !== undefined || sortField !== undefined)) {
+        if (
+          (page !== undefined &&
+            (!Number.isSafeInteger(page) ||
+              page < 1 ||
+              page > Math.max(1, Math.ceil(updated.rows.length / (pageSize ?? 10))))) ||
+          (pageSize !== undefined && !UI_RELATED_PAGE_SIZES.some((size) => size === pageSize)) ||
+          (sortField !== undefined &&
+            (!view ||
+              view.sortable === false ||
+              !view.columns.some((column) => column.field === sortField))) ||
+          (sortDirection !== undefined && sortDirection !== 'asc' && sortDirection !== 'desc')
+        )
+          throw new Error('Entry recovery related presentation unavailable');
+        this.setOwned(`data.relatedCollections.${key}`, {
+          ...updated,
+          page,
+          pageSize,
+          sortField,
+          sortDirection,
+        });
+      }
+    }
+    if (state.draft !== undefined) {
+      const draft = state.draft as unknown as Pick<
+        UiCollectionItemDraft,
+        'collectionKey' | 'entityKey' | 'itemKey' | 'original' | 'current' | 'issue'
+      >;
+      if (
+        !this.beginCollectionItem(draft.collectionKey, draft.itemKey) ||
+        this.level.data.collectionItemDraft?.entityKey !== draft.entityKey ||
+        !equivalentCalculatedValue(this.level.data.collectionItemDraft?.original, draft.original)
+      )
+        throw new Error('Entry recovery collection item baseline changed');
+      for (const [field, value] of Object.entries(draft.current))
+        if (!this.setCollectionItemField(field, value))
+          throw new Error('Entry recovery collection item Field denied');
+      if (draft.issue !== undefined) {
+        const binding = collectionItemBinding(this.writableCollectionBinding(draft.collectionKey));
+        const collection = this.level.data.relatedCollections?.[draft.collectionKey];
+        if (!binding || !collection || !this.level.data.collectionItemDraft)
+          throw new Error('Entry recovery item is unavailable');
+        const result = prepareCollectionItemAcceptance(
+          binding,
+          this.level.data.collectionItemDraft,
+          collection.rows,
+          collection.pendingRows,
+          this.runtime,
+        );
+        if (result.draft.issue !== draft.issue)
+          throw new Error('Entry recovery item issue changed');
+        this.publishCollectionItemDraft(
+          { ...this.level.data.collectionItemDraft, issue: draft.issue },
+          binding.target,
+        );
+      }
+    }
+    this.selectTab(state.tab);
+    await this.awaitRecoveryProjections(revision);
+    check();
+    if (renderer && state.renderer !== undefined) {
+      const current = () =>
+        this.renderer === renderer &&
+        !this.disposed &&
+        revision === this.catalogueRevision &&
+        !this.authorizationRefreshPending;
+      if (!current()) throw new Error('Entry recovery renderer changed');
+      await restoreEntryRenderer(
+        renderer,
+        this.level,
+        this.entityKey,
+        this.runtime,
+        state.renderer as ReturnType<typeof readEntryRenderer>,
+        current,
+      );
+      check();
+    }
+  }
+  verifyRecovery(state: UiRecoveryRecord, invocation?: UiRecoveryRecord): boolean {
+    if (
+      this.disposed ||
+      this.level.state.entry.loading ||
+      this.level.state.entry.calcsPending ||
+      this.host.calculationsPending ||
+      this.authorizationRefreshPending
+    )
+      return false;
+    try {
+      if (invocation) assertUiRecoveryInvocation(this.recoveryInvocation(), invocation);
+      const rendered = state.renderer as ReturnType<typeof readEntryRenderer> | undefined;
+      const includeFocus =
+        !!rendered?.focus || !!rendered?.editors.some((editor) => editor.state.selection);
+      const actual = this.recoveryState(includeFocus);
+      if (state.partial === true) {
+        const keys = (value: UiRecoveryValue, key: string) =>
+          new Set((value as UiRecoveryRecord[]).map((item) => item[key]));
+        const fields = keys(state.fields, 'field');
+        const collections = keys(state.collections, 'key');
+        const { renderer: actualRenderer, ...rest } = actual;
+        return equivalentCalculatedValue(
+          {
+            ...rest,
+            partial: true,
+            ...(state.renderer !== undefined ? { renderer: actualRenderer } : {}),
+            revision: state.revision === null ? null : actual.revision,
+            fields: (actual.fields as UiRecoveryRecord[]).filter((item) => fields.has(item.field)),
+            collections: (actual.collections as UiRecoveryRecord[]).filter((item) =>
+              collections.has(item.key),
+            ),
+            draft: state.draft === undefined ? undefined : actual.draft,
+            resources: Object.fromEntries(
+              Object.entries(actual.resources as UiRecoveryRecord).filter(([id]) =>
+                Object.hasOwn(state.resources as UiRecoveryRecord, id),
+              ),
+            ),
+          },
+          state,
+        );
+      }
+      return equivalentCalculatedValue(actual, state);
+    } catch {
+      return false;
+    }
+  }
+
   selectTab(tab: string): void {
     if (this.activatingUIView || this.level.state.entry.recoveryFailed) return;
     if (
@@ -2722,7 +3398,28 @@ export class UiEntryContentRuntime {
       : allSysBOUIMetadata[this.entityKey as keyof typeof allSysBOUIMetadata];
     if (!ui || resolveSysBOUIView(ui, entry.uiViewKey).metadata.record.readOnly === true)
       return null;
-    const collection = uiEntryRelatedCollection(this.entityKey, key, entry.uiViewKey, this.runtime);
+    const binding = this.collectionWriteBinding(key);
+    if (!binding) return null;
+    const existing = data.relatedCollections?.[key];
+    if (existing?.draftBaselineRows !== undefined) return null;
+    if (
+      replacing &&
+      isOwnerCollectionWriteBinding(binding) &&
+      (existing?.writeAllowed !== true || !existing.complete || existing.loading || existing.error)
+    )
+      return null;
+    if (entry.mode !== 'create' && (!existing?.complete || existing.loading || existing.error))
+      return null;
+    return binding;
+  }
+
+  private collectionWriteBinding(key: string): RelatedCollectionWriteBinding | null {
+    const collection = uiEntryRelatedCollection(
+      this.entityKey,
+      key,
+      this.level.state.entry.uiViewKey,
+      this.runtime,
+    );
     if (!collection?.source) return null;
     const metadata = (entityKey: string) =>
       (this.runtime
@@ -2736,17 +3433,6 @@ export class UiEntryContentRuntime {
     } catch {
       return null;
     }
-    if (!binding) return null;
-    const existing = data.relatedCollections?.[key];
-    if (existing?.draftBaselineRows !== undefined) return null;
-    if (
-      replacing &&
-      isOwnerCollectionWriteBinding(binding) &&
-      (existing?.writeAllowed !== true || !existing.complete || existing.loading || existing.error)
-    )
-      return null;
-    if (entry.mode !== 'create' && (!existing?.complete || existing.loading || existing.error))
-      return null;
     return binding;
   }
 
@@ -4316,38 +5002,36 @@ export class UiEntryContentRuntime {
     field: string,
     value: unknown,
     historyOverride?: Readonly<Record<string, UiEntryFieldHistory>>,
+    materializeAbsentUndefined = false,
   ): void {
     if (this.host.canEdit === false || this.authorizationRefreshPending) return;
     const { state, data } = this.level;
     if (!data.original || !data.current) return;
     const fieldState = state.fields[field];
-    if (!entryFieldOptionAllowed(fieldState, value)) return;
+    const metadata = this.runtime
+      ? this.runtime.entityMetadata(this.entityKey)
+      : allSysBOMetadata[this.entityKey as keyof typeof allSysBOMetadata];
+    const definition = metadata?.fieldDefinition[field];
+    if (!entryFieldOptionAllowed(fieldState, value, definition?.type)) return;
     const restriction = fieldState?.referenceRestriction;
-    if (restriction) {
-      if (value == null || value === '') {
-        if (fieldState.required) return;
-      } else if (!Object.is(value, data.original[field])) {
-        const metadata = this.runtime?.entityMetadata(this.entityKey);
-        const definition = metadata?.fieldDefinition[field];
-        const target =
-          metadata &&
-          (relationshipForField(metadata, field)?.relationship.references.objectKey ??
-            definition?.inverseRelationship?.objectKey);
-        const candidate = target
-          ? data.references[target]?.find(
-              (row) =>
-                typeof row.id === 'string' && row.id.toLowerCase() === String(value).toLowerCase(),
-            )
-          : undefined;
-        if (
-          !candidate ||
-          !entryPolicyReferenceMatches(restriction, candidate) ||
-          (candidate.__referenceFieldAvailability as Record<string, unknown> | undefined)?.[
-            field
-          ] !== true
-        )
-          return;
-      }
+    if (restriction && value != null && value !== '' && !Object.is(value, data.original[field])) {
+      const target =
+        metadata &&
+        (relationshipForField(metadata, field)?.relationship.references.objectKey ??
+          definition?.inverseRelationship?.objectKey);
+      const candidate = target
+        ? data.references[target]?.find(
+            (row) =>
+              typeof row.id === 'string' && row.id.toLowerCase() === String(value).toLowerCase(),
+          )
+        : undefined;
+      if (
+        !candidate ||
+        !entryPolicyReferenceMatches(restriction, candidate) ||
+        (candidate.__referenceFieldAvailability as Record<string, unknown> | undefined)?.[field] !==
+          true
+      )
+        return;
     }
     const planned = planEntryFieldEdit(
       this.entityKey,
@@ -4361,6 +5045,7 @@ export class UiEntryContentRuntime {
         recoveryFailed: state.entry.recoveryFailed === true,
         saving: state.entry.saving,
         editable: state.fields[field]?.editable === true,
+        materializeAbsentUndefined,
       },
       historyOverride,
       this.runtime,
@@ -4393,6 +5078,32 @@ export class UiEntryContentRuntime {
     // revision. CTX2 must do so on its own actual per-Field value event.
     for (const field of new Set(fields))
       this.fieldEditRevisions.set(field, this.referenceRevision(field) + 1);
+    if (fields.length) {
+      const current = reconcileEntryReadOnlyValues(
+        this.entityKey,
+        data.original,
+        state.fields,
+        data.current,
+        state.entry.mode,
+        state.entry.permissions,
+        this.evaluationContext ?? this.nativePolicy,
+        state.entry.uiViewKey,
+        this.runtime,
+        this.level.control.invocation.rules,
+      );
+      if (current !== data.current) {
+        // Apply policy transitions to live Fields. Their CTX2 events update
+        // dependent calculations and presentation through this same observer.
+        for (const [key, value] of Object.entries(current)) {
+          if (
+            !equivalentCalculatedValue(value, data.current[key]) &&
+            !equivalentCalculatedValue(value, this.level.data.current?.[key])
+          )
+            this.setOwned(`data.current.${key}`, value);
+        }
+        return;
+      }
+    }
     this.publishEdited(
       data.original,
       data.current,
@@ -4538,6 +5249,8 @@ export class UiEntryContentRuntime {
         this.evaluationContext.unregisterDeclaredType(path);
     }
     this.disposed = true;
+    this.renderer = null;
+    this.cancelRecoveryWait?.();
     this.recordInvalidationPending = false;
     this.pendingSave = null;
     this.committedRefreshOwner = null;

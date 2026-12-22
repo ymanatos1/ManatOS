@@ -269,6 +269,7 @@ test('real native Entry Popup owns one physical child and releases DOM on close'
       assert.equal(handle.isOpen(), true);
       await tick();
       assert.equal(popup.currentLevel?.state.entry.loading, false);
+      assert.equal(popup.currentLevel?.state.entry.mode, 'view');
       assert.equal(backdropCount(doc), 1);
       handle.close();
       assert.equal(handle.isOpen(), false);
@@ -401,9 +402,13 @@ test('native dirty close delegates the live Entry business state to the original
       parent = page(owner),
       host = manager(owner, parent);
     try {
-      const handle = host.openEntry('sys-applications', parent.levelPath, 'edit', UUID);
+      const handle = host.openEntryViewer('sys-applications', parent.levelPath, UUID, {
+        callerCollection: 'applications',
+      });
       const popup = host.entryCreators[0];
       for (let i = 0; i < 100 && popup.currentLevel?.state.entry.loading; i++) await tick();
+      assert.equal(popup.currentLevel.state.entry.mode, 'edit');
+      assert.equal(popup.titleModel().subtitle, 'Edit related entry');
       await popup.nativeRuntime.setField('name', 'Bob');
       assert.equal(popup.currentLevel.state.entry.dirty, true);
       let observed = 0;

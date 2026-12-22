@@ -2,14 +2,129 @@ import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 const testDirectory = dirname(fileURLToPath(import.meta.url));
 const source = (relativePath: string) =>
   readFile(resolve(testDirectory, '..', '..', relativePath), 'utf8');
 
 describe('persistent per-user workspace recovery', () => {
-  it('stores one IndexedDB package with levels in restore order and gentle-closes the live UI', async () => {
+  it('reopens the List from Account before reopening and applying the Entry, including old images', async () => {
+    const list = {
+      control: {
+        host: 'page',
+        kind: 'list',
+        mode: 'browse',
+        path: '/ui/page:sys-principals',
+        entityKey: 'sys-principals',
+      },
+      restore: { type: 'base' },
+    };
+    const entry = {
+      control: {
+        host: 'page',
+        kind: 'entry',
+        mode: 'edit',
+        path: '/ui/page:sys-principals/page:entry',
+        entityKey: 'sys-principals',
+        recordId: 'p1',
+      },
+      restore: { type: 'base' },
+      userChanges: { fields: { description: { value: 'draft' } } },
+    };
+    const listUrl = '/bo/sys-principals?sort=name';
+    const entryUrl = '/bo/sys-principals/p1';
+    const assign = vi.fn();
+    const applyUserChanges = vi.fn(async () => false);
+    const present = vi.fn();
+    const storage = new Map<string, string>();
+    const ctx = { value: { ui: { level: {} } } };
+    vi.stubGlobal('window', {
+      ManatOS: { ctx, uiHost: { applyUserChanges }, errors: { present } },
+      addEventListener: vi.fn(),
+    });
+    vi.stubGlobal('document', {
+      body: { classList: { contains: () => false } },
+      querySelector: () => null,
+    });
+    vi.stubGlobal('HTMLFormElement', class {});
+    vi.stubGlobal('sessionStorage', {
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+    });
+    const location = {
+      origin: 'http://localhost:3001',
+      href: '',
+      pathname: '',
+      search: '',
+      hash: '',
+      assign,
+    };
+    vi.stubGlobal('location', location);
+    const setPage = (url: string, level: object) => {
+      const parsed = new URL(url, location.origin);
+      Object.assign(location, {
+        href: parsed.href,
+        pathname: parsed.pathname,
+        search: parsed.search,
+      });
+      ctx.value.ui.level = level;
+    };
+    const cycle = () => JSON.parse(storage.get('manatos.workspace-recovery.cycle.v1')!);
+    try {
+      const { WorkspaceRecoveryController } =
+        await import('../../src/runtime/workspace-recovery.js');
+      new WorkspaceRecoveryController().install();
+      const recovery = (
+        window as unknown as {
+          ManatOS: {
+            workspaceRecovery: {
+              restorePackage: (image: object, continuation: object) => Promise<boolean>;
+            };
+          };
+        }
+      ).ManatOS.workspaceRecovery;
+      for (const oldImage of [false, true]) {
+        const image = {
+          userId: 'u1',
+          savedAt: 'test',
+          rootUrl: entryUrl,
+          ...(oldImage
+            ? { levels: [list, entry] }
+            : {
+                order: 'latest-first',
+                levels: [
+                  { ...entry, url: entryUrl },
+                  { ...list, url: listUrl },
+                ],
+              }),
+        };
+        setPage('/account', { control: { path: '/ui/page:entry', kind: 'entry' } });
+        await recovery.restorePackage(image, {
+          userId: 'u1',
+          savedAt: 'test',
+          levelIndex: 0,
+          resumeUrl: '/account',
+        });
+        expect(assign).toHaveBeenLastCalledWith(oldImage ? '/bo/sys-principals' : listUrl);
+        setPage(oldImage ? '/bo/sys-principals' : listUrl, list);
+        await recovery.restorePackage(image, cycle());
+        expect(assign).toHaveBeenLastCalledWith(entryUrl);
+        expect(applyUserChanges).not.toHaveBeenCalled();
+        setPage(entryUrl, { ...list, level: entry });
+        await recovery.restorePackage(image, cycle());
+        expect(applyUserChanges).toHaveBeenCalledWith('ctx.ui.level.level', entry.userChanges);
+        // The deliberately failing adapter demonstrates that recovery reports
+        // failure only after activation, instead of claiming a successful replay.
+        expect(present).toHaveBeenCalled();
+        applyUserChanges.mockClear();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('stores one IndexedDB package latest-first after gently closing the live UI', async () => {
     const recovery = await source('src/runtime/workspace-recovery.ts');
     const popup = await source('public/js/popups/entry-popup.js');
     const ownedEntryRecovery = await source('src/runtime/v2/owned-entry-recovery.ts');
@@ -26,24 +141,25 @@ describe('persistent per-user workspace recovery', () => {
     expect(recovery).toContain("const STORE_NAME = 'packages'");
     expect(recovery).toContain('transaction.objectStore(STORE_NAME).get(userId)');
     expect(recovery).toContain(
-      'const levels = [...pageLevelsInRestoreOrder(), ...popupLevelsInRestoreOrder()]',
+      'const openingOrder = [...pageLevelsInRestoreOrder(), ...popupLevelsInRestoreOrder()]',
     );
     expect(recovery).toContain('level.userChanges = captureUserChanges(level)');
     expect(recovery).not.toContain('hierarchyChangesFromLiveLevel');
     expect(recovery).toContain('browserWindow.ManatOS?.surfaceRecovery?.capture?.(level)');
     expect(recovery).toContain('browserWindow.ManatOS?.uiHost?.getUserChanges?.(level.path)');
-    expect(recovery).toContain('Recovery capture is incomplete for dirty surface');
-    expect(recovery).not.toContain('prepareGentleClose?.(level.path)');
+    expect(recovery).toContain('openingOrder.reverse()');
+    expect(recovery).toContain("order: 'latest-first'");
+    expect(recovery).toContain('prepareGentleClose?.(level.path)');
     expect(recovery).not.toContain('popup?.entry?.gentleCloseAll?.()');
     expect(recovery).not.toContain('gentleCloseAllRecoverableModals?.()');
     expect(recovery).toContain('retireAllVisibleModals?.()');
     expect(recovery).toContain('retireAllPhysicalSurfaces?.()');
     expect(recovery).toContain('await writePackage(recoveryPackage)');
     expect(recovery).not.toContain('else await removePackage(userId)');
-    expect(recovery.indexOf('await writePackage(recoveryPackage)')).toBeLessThan(
-      recovery.indexOf('await browserWindow.ManatOS?.uiHost?.disposeAll?.('),
+    expect(recovery.indexOf('await writePackage(recoveryPackage)')).toBeGreaterThan(
+      recovery.indexOf('await host?.disposeAll?.('),
     );
-    expect(recovery.indexOf('await browserWindow.ManatOS?.uiHost?.disposeAll?.(')).toBeLessThan(
+    expect(recovery.indexOf('await host?.disposeAll?.(')).toBeLessThan(
       recovery.indexOf('retireAllVisibleModals?.()'),
     );
     expect(recovery).toContain("runtime.replace('ctx.user', null");
@@ -121,10 +237,10 @@ describe('persistent per-user workspace recovery', () => {
     expect(ownedEntryRecovery).toContain('submitRecoveryPost(target, fields)');
     expect(recoveryNavigation).toContain('form.requestSubmit()');
     expect(recovery).toContain("level?.control?.kind === 'hierarchy'");
-    expect(recovery).toContain('await browserWindow.ManatOS?.uiHost?.disposeAll?.(');
+    expect(recovery).toContain('await host?.disposeAll?.(');
     expect(recovery).toContain("{ decision: 'discard' }");
-    expect(recovery).not.toContain('prepareGentleClose?.(level.path)');
-    expect(recovery).toContain('Recovery UI disposal failed after the workspace was persisted.');
+    expect(recovery).toContain('prepareGentleClose?.(level.path)');
+    expect(recovery).toContain('Recovery UI disposal failed.');
     expect(recovery).toContain('finally {');
     expect(host).toContain('shouldConfirmCancellation(path = currentUserChangePath())');
     expect(host).toContain('cancellationPresentation(path = currentUserChangePath())');

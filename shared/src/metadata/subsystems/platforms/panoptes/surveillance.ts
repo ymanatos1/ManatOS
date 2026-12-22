@@ -104,6 +104,14 @@ export const PANOPTES_SURVEILLANCE_SUBSYSTEM = {
   entityExtensions: {
     'sys-principals': {
       fieldDefinition: {
+        companyRoleLocked: {
+          key: 'companyRoleLocked',
+          label: '@EN.platforms.panoptes.principals.label.CompanyRole',
+          type: 'boolean',
+          order: 23,
+          persistent: false,
+          readOnly: true,
+        },
         companyRole: {
           key: 'companyRole',
           label: '@EN.platforms.panoptes.principals.label.CompanyRole' /* Company role */,

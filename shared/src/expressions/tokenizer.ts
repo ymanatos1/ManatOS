@@ -158,6 +158,13 @@ export function tokenizeExpression(source: string): readonly ExpressionToken[] {
       continue;
     }
 
+    if (source.startsWith('?->', index) || source.startsWith('->', index)) {
+      const operator = source.startsWith('?->', index) ? '?->' : '->';
+      tokens.push({ kind: 'operator', text: operator, position: index });
+      index += operator.length;
+      continue;
+    }
+
     if (char === '?' && source[index + 1] === '.') {
       tokens.push({ kind: 'operator', text: '?.', position: index });
       index += 2;

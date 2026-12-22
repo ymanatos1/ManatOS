@@ -9,6 +9,7 @@ import {
   relationshipCandidateMatches,
   normalizeMetadataFieldValues,
   expressionVariables,
+  persistedRelatedEntryDependencies,
   type ManatOSRelationshipMetadata,
   type SysBOCreateInput,
   type SysBOEntity,
@@ -1106,6 +1107,78 @@ export class GenericSysBOService<T extends SysBOEntity> {
    * cascade and must not invent a numeric cycle/retry mechanism of its own.
    */
   protected async refreshPersistedCalculatedCollection(
+    effective = false,
+    savingRecordId?: string,
+  ): Promise<void> {
+    await this.refreshOwnPersistedCalculatedCollection(effective, savingRecordId);
+
+    // Cross-entity dependencies come from persisted formula metadata. Schedule
+    // affected collections once, in dependency order, within the same transaction.
+    const selected = apiContextRuntime.hasSelectedRuntime();
+    const catalogue = new Map<string, SysBOMetadata<SysBOEntity>>();
+    const metadataFor = (key: string) => {
+      const cached = catalogue.get(key);
+      if (cached) return cached;
+      const canonical = allSysBOMetadata[key as keyof typeof allSysBOMetadata];
+      if (!canonical || (selected && !apiContextRuntime.entityIsEffective(key))) return undefined;
+      const resolved = (
+        selected ? apiContextRuntime.entityMetadata(key) : canonical
+      ) as SysBOMetadata<SysBOEntity> | null;
+      if (resolved) catalogue.set(key, resolved);
+      return resolved ?? undefined;
+    };
+    const dependencies = new Map<string, ReadonlySet<string>>();
+    const hasRelatedCalculation = (fields: Readonly<Record<string, SysBOFieldMetadata>>) =>
+      Object.values(fields).some(
+        (field) => field.calculation?.persisted && field.calculation.expression.includes('->'),
+      );
+    for (const canonical of Object.values(allSysBOMetadata)) {
+      if (
+        !hasRelatedCalculation(canonical.fieldDefinition) &&
+        !Object.values(allManatOSSubsystemMetadata).some((subsystem) => {
+          const extension = subsystem.entityExtensions?.[canonical.key];
+          return extension && hasRelatedCalculation(extension.fieldDefinition);
+        })
+      )
+        continue;
+      const metadata = metadataFor(canonical.key);
+      if (!metadata) continue;
+      const refs = persistedRelatedEntryDependencies(metadata, metadataFor);
+      if (refs.size) dependencies.set(metadata.key, refs);
+    }
+    const affected = new Set([this.metadata.key]);
+    for (const key of affected) {
+      for (const [dependent, inputs] of dependencies) if (inputs.has(key)) affected.add(dependent);
+    }
+    if (affected.size === 1) return;
+    const complete = new Set<string>();
+    const visiting = new Set<string>();
+    const refresh = async (key: string): Promise<void> => {
+      if (complete.has(key)) return;
+      if (visiting.has(key))
+        throw new ValidationAppError('Cyclic cross-entity persisted calculation dependency.');
+      visiting.add(key);
+      for (const input of dependencies.get(key) ?? [])
+        if (input !== key && affected.has(input)) await refresh(input);
+      if (key !== this.metadata.key) {
+        const canonical = allSysBOMetadata[
+          key as keyof typeof allSysBOMetadata
+        ] as SysBOMetadata<SysBOEntity>;
+        const repository = this.store.repositoryForObjectKey(key);
+        if (repository)
+          await new GenericSysBOService(
+            this.store,
+            repository,
+            canonical,
+          ).refreshOwnPersistedCalculatedCollection(selected);
+      }
+      visiting.delete(key);
+      complete.add(key);
+    };
+    for (const key of affected) await refresh(key);
+  }
+
+  private async refreshOwnPersistedCalculatedCollection(
     effective = false,
     savingRecordId?: string,
   ): Promise<void> {

@@ -41,6 +41,8 @@ function bindEntryMode(expression: CompiledExpression): CompiledExpression {
   if (physical.kind !== 'variable') throw new Error('Invalid CTX2 Entry mode selector');
   const visit = (node: ExpressionNode): ExpressionNode => {
     switch (node.kind) {
+      case 'related-entry':
+        return { ...node, source: visit(node.source) as typeof node.source };
       case 'variable':
         return !node.absolute &&
           node.path === 'mode' &&

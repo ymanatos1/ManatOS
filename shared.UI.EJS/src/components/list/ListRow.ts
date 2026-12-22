@@ -5,7 +5,6 @@ import {
   createUiFieldBehavior,
   bindUiRichTooltip,
   uiRelatedCellRichTooltip,
-  UI_ENTRY_RELATED_VIEW_ACTION_FIELD,
   multilingual,
   uiListHasActiveFilters,
   type UiListColumn,
@@ -217,9 +216,7 @@ function renderRelatedRowsMarkup(
     return body;
   }
   const behaviors = columns.map((column) =>
-    column.field === UI_ENTRY_RELATED_VIEW_ACTION_FIELD
-      ? undefined
-      : createUiFieldBehavior(entityKey, column.field, runtime),
+    createUiFieldBehavior(entityKey, column.field, runtime),
   );
   body.innerHTML = records
     .map((record, index) =>

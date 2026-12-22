@@ -36,7 +36,12 @@ export function createExpressionRouter(
 
     const args = Array.isArray(req.body?.args) ? req.body.args : [];
     const subject = req.auth!;
-    const entityResolver = new DataStoreEntityResolver(store, authorization, subject);
+    const entityResolver = new DataStoreEntityResolver(
+      store,
+      authorization,
+      subject,
+      functionName === 'ReadEntityField',
+    );
 
     try {
       const value =

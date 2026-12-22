@@ -14,20 +14,14 @@
     </div>
 
     <div class="manatos-busy-copy" aria-live="polite">
-      <h2 id="manatosBusyTitle">
-        {{ state().presentation.title ?? multilingual().resolve('@CM.PleaseWait') }}
-      </h2>
-      <p id="manatosBusyMessage">
-        {{ state().presentation.message ?? multilingual().resolve('@CM.CompletingOperation') }}
-      </p>
+      <h2 id="manatosBusyTitle">{{ copy().title }}</h2>
+      <p id="manatosBusyMessage">{{ copy().message }}</p>
     </div>
   </div>
 
   @if (state().presentation.onAction) {
   <div class="manatos-busy-actions">
-    <button type="button" (click)="runAction()">
-      {{ state().presentation.actionLabel ?? multilingual().resolve('@CM.Cancel') }}
-    </button>
+    <button type="button" (click)="runAction()">{{ copy().actionLabel }}</button>
   </div>
   }
 </dialog>

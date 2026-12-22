@@ -2,13 +2,12 @@
   'use strict';
 
   /**
-   * Browser-side transport watchdog.
+   * Browser-side connectivity watchdog.
    *
-   * This is intentionally about transport availability only: an HTTP 4xx/5xx
-   * proves that the ManatOS UI/API process answered and therefore must not be
-   * treated as a disconnected system. Polling consumers report only rejected
-   * fetches here. Three consecutive transport failures are enough to stop all
-   * background probes and replace the workspace with a local error surface.
+   * HTTP responses prove that the UI server is reachable. The existing health
+   * probe also reports the API's availability explicitly. Keep the two failure
+   * counts separate so a reachable UI server cannot mask an API outage.
+   * Three consecutive failures of either kind trigger the same recovery.
    * Before teardown, persistent per-user recovery captures the normal UI-open
    * descriptors and recoverable user changes. Retry first terminates any surviving\n   * server session, then reloads the normal Sign-in flow; recovery is offered only\n   * after the newly authenticated user identity is known.
    */
@@ -18,8 +17,8 @@
 
   const state = {
     consecutiveFailures: 0,
+    consecutiveApiFailures: 0,
     unavailable: false,
-    lastFailureSource: null,
     failureBusyVisible: false,
   };
 
@@ -86,7 +85,7 @@
     document.getElementById('detailsPanel')?.classList.add('d-none');
   };
 
-  const enterUnavailable = async () => {
+  const enterUnavailable = async (consecutiveFailures, source) => {
     if (state.unavailable) return;
     state.unavailable = true;
     if (state.failureBusyVisible) {
@@ -100,8 +99,8 @@
     window.dispatchEvent(
       new CustomEvent(UNAVAILABLE_EVENT, {
         detail: {
-          consecutiveFailures: state.consecutiveFailures,
-          source: state.lastFailureSource,
+          consecutiveFailures,
+          source,
         },
       }),
     );
@@ -109,8 +108,8 @@
 
   const reportFailure = (source = 'unknown') => {
     if (state.unavailable) return;
-    state.lastFailureSource = source;
-    state.consecutiveFailures += 1;
+    const consecutiveFailures =
+      source === 'api-health' ? ++state.consecutiveApiFailures : ++state.consecutiveFailures;
     window.dispatchEvent(new CustomEvent('manatos:ui-physical-correlation-invalidated'));
     if (!state.failureBusyVisible) {
       window.ManatOS?.busy?.show?.({
@@ -120,13 +119,15 @@
       });
       state.failureBusyVisible = true;
     }
-    if (state.consecutiveFailures >= FAILURE_THRESHOLD) void enterUnavailable();
+    if (consecutiveFailures >= FAILURE_THRESHOLD)
+      void enterUnavailable(consecutiveFailures, source);
   };
 
-  const reportSuccess = () => {
+  const reportSuccess = (source) => {
     if (state.unavailable) return;
-    state.consecutiveFailures = 0;
-    state.lastFailureSource = null;
+    if (source === 'api-health') state.consecutiveApiFailures = 0;
+    else state.consecutiveFailures = 0;
+    if (state.consecutiveFailures || state.consecutiveApiFailures) return;
     if (state.failureBusyVisible) {
       window.ManatOS?.busy?.hide?.();
       state.failureBusyVisible = false;
@@ -148,6 +149,7 @@
         credentials: 'same-origin',
       });
       if (!response.ok) throw new Error(`Health returned ${response.status}`);
+      if ((await response.json())?.alive !== true) throw new Error('API is still unavailable');
       if (status) status.textContent = 'Connected. Opening Sign in…';
 
       // The outage already invalidated browser-side identity. The old Express/API

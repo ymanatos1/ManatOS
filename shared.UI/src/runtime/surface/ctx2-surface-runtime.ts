@@ -1,3 +1,5 @@
+import type { MetadataLanguage } from '@manatos/shared/modern';
+import type { UiChangeReport } from '../../components/common/change-report/change-report.js';
 /**
  * Stage 15B — one native CTX2 Page/Popup surface owner.
  *
@@ -19,6 +21,16 @@ import { Ctx2UiRoot } from '../ctx2-ui-root.js';
 import type { UiRecordCommit } from './content-contract.js';
 import { disposeUiSurfaceResources } from './lifecycle.js';
 import { UiSurfaceEvents, type UiSurfaceEventListener } from './events.js';
+import {
+  cloneUiSurfaceRecoveryCapture,
+  restoreUiSurfaceRecovery,
+  verifyUiSurfaceRecovery,
+  type UiSurfaceRecoveryCapability,
+  type UiSurfaceRecoveryCapture,
+  type UiSurfaceRecoveryCapturePurpose,
+  type UiSurfaceRecoveryPolicy,
+  type UiSurfaceRecoverySnapshot,
+} from './recovery.js';
 
 /** Actual native namespace nodes, not a mutable JS snapshot of their values. */
 export interface Ctx2UiSurfaceNodes {
@@ -50,6 +62,8 @@ export class Ctx2UiSurfaceRuntime {
   readonly #events: UiSurfaceEvents<Ctx2Node>;
   readonly #releaseContent: (() => void) | undefined;
   readonly #watchers = new Set<() => void>();
+  #recoveryCapability: UiSurfaceRecoveryCapability | undefined;
+  #recoveryInvalidated = false;
   #pendingChildClose: (() => void) | null = null;
   #nativeDeleting = false;
   #contentReleased = false;
@@ -69,8 +83,11 @@ export class Ctx2UiSurfaceRuntime {
     prepare: Ctx2UiSurfacePrepare,
     parent: Ctx2UiSurfaceRuntime | null = null,
     releaseContent?: () => void,
+    readonly recoveryPolicy: UiSurfaceRecoveryPolicy = 'unclassified',
   ) {
     if (!rootOwner.isReady) throw new Error('Native UI root is not ready');
+    if (rootOwner.workspaceAuthorizationFrozen)
+      throw new Error('Native UI Surface opening is frozen for outage recovery');
     if (
       (control.host !== 'page' && control.host !== 'popup') ||
       typeof control.kind !== 'string' ||
@@ -157,7 +174,7 @@ export class Ctx2UiSurfaceRuntime {
     this.levelPath = opened.getPath();
     this.#events = new UiSurfaceEvents(this.levelPath, () => this.#level);
     this.#watchers.add(
-      rootOwner.registerSessionSurface(this.levelPath, () => this.#notifyRetiringPopup()),
+      rootOwner.registerSessionSurface(this.levelPath, () => this.#notifyRetiringPopup(), this),
     );
     // The owning root may be torn down externally (logout/owner retirement)
     // without calling each Page/Popup wrapper's dispose(). Native pre-delete
@@ -220,6 +237,76 @@ export class Ctx2UiSurfaceRuntime {
     if (!this.isActive) throw new Error('Native UI surface retired or not active');
   }
 
+  /** Recovery attaches to the existing physical owner, never to a path or a
+   * parallel hierarchy. Missing support must prevent destructive capture. */
+  registerRecoveryCapability(capability: UiSurfaceRecoveryCapability): void {
+    this.#requireRecoveryOwner();
+    if (this.#recoveryCapability)
+      throw new Error('UI Surface recovery capability already registered');
+    if (
+      typeof capability.capture !== 'function' ||
+      typeof capability.apply !== 'function' ||
+      typeof capability.verify !== 'function'
+    ) {
+      throw new Error('Incomplete UI Surface recovery capability');
+    }
+    this.#recoveryCapability = capability;
+  }
+
+  #requireRecoveryOwner(authorizationGeneration?: number): void {
+    this.#requireActive();
+    if (this.#recoveryInvalidated) throw new Error('UI Surface recovery publication incomplete');
+    if (this.#closingRequested || this.#contentReleased || this.#nativeDeleting)
+      throw new Error('UI Surface recovery owner is closing');
+    if (this.recoveryPolicy !== 'recoverable')
+      throw new Error('UI Surface is excluded or not classified for recovery');
+    if (
+      authorizationGeneration !== undefined &&
+      this.#rootOwner.authorizationGeneration !== authorizationGeneration
+    ) {
+      throw new Error('UI Surface recovery authorization changed');
+    }
+  }
+
+  #requireRecoveryCapability(): UiSurfaceRecoveryCapability {
+    this.#requireRecoveryOwner();
+    if (!this.#recoveryCapability) throw new Error('UI Surface recovery capability is unavailable');
+    return this.#recoveryCapability;
+  }
+
+  async captureRecovery(
+    purpose: UiSurfaceRecoveryCapturePurpose = 'outage',
+  ): Promise<UiSurfaceRecoveryCapture> {
+    const capability = this.#requireRecoveryCapability();
+    const generation = this.#rootOwner.authorizationGeneration;
+    const result = await capability.capture(purpose);
+    this.#requireRecoveryOwner(generation);
+    return cloneUiSurfaceRecoveryCapture(result);
+  }
+
+  /** Invoked only after normal reopening/initialization and authorization.
+   * Never advance to a child until this exact owner has verified restoration. */
+  async restoreRecovery(snapshot: UiSurfaceRecoverySnapshot): Promise<void> {
+    const capability = this.#requireRecoveryCapability();
+    const generation = this.#rootOwner.authorizationGeneration;
+    await restoreUiSurfaceRecovery(capability, snapshot, () =>
+      this.#requireRecoveryOwner(generation),
+    );
+  }
+
+  /** Recheck a restored owner without applying its delta again. */
+  async verifyRecovery(snapshot: UiSurfaceRecoverySnapshot): Promise<void> {
+    const capability = this.#requireRecoveryCapability();
+    const generation = this.#rootOwner.authorizationGeneration;
+    await verifyUiSurfaceRecovery(capability, snapshot, () =>
+      this.#requireRecoveryOwner(generation),
+    );
+  }
+
+  recoveryReport(language: MetadataLanguage): UiChangeReport | null {
+    return this.#requireRecoveryCapability().report?.(language) ?? null;
+  }
+
   /** Live native identity; never expose an old raw-object snapshot. */
   get level(): Ctx2Node {
     this.#requireActive();
@@ -232,14 +319,14 @@ export class Ctx2UiSurfaceRuntime {
 
   /** Subscribe for the lifetime of this exact native resource owner. */
   onRecordCommitted(
-    listener: () => void,
+    listener: (commit: UiRecordCommit) => void,
     authorizationChanged?: (deniedReads: ReadonlySet<string>) => void,
   ): void {
     this.#requireActive();
     const stop = this.#rootOwner.registerRecordChangeListener(
       this,
-      () => {
-        if (this.isActive) listener();
+      (commit) => {
+        if (this.isActive) listener(commit);
       },
       false,
       authorizationChanged
@@ -361,8 +448,15 @@ export class Ctx2UiSurfaceRuntime {
       });
       this.#requireActive();
     } catch (error) {
-      // Coordinated publication does not roll back partial writes. Fail
-      // closed for this owner, including its nested children, and rethrow.
+      // Coordinated publication does not roll back partial writes. During
+      // outage freeze, preserve the inaccessible owner and forbid recovery
+      // admission of that incomplete publication; never destroy a draft
+      // merely because its final capture/late callback failed.
+      if (this.#rootOwner.workspaceClosureProtected) {
+        this.#recoveryInvalidated = true;
+        throw error;
+      }
+      // Outside outage capture the existing fail-closed lifecycle applies.
       try {
         if (this.#ownsPath()) this.#level.delete();
       } catch {
@@ -425,9 +519,23 @@ export class Ctx2UiSurfaceRuntime {
     }
   }
 
+  /** Before the outage package is durable, ordinary close requests must not
+   * destroy the live draft. Native ancestor deletion (e.g. actual application
+   * destruction) still owns its mandatory resource cleanup. */
+  assertCloseAllowed(): void {
+    if (
+      this.#rootOwner.workspaceClosureProtected &&
+      this.#ownsPath() &&
+      !this.#nativeDeleting &&
+      this.#rootOwner.isReady
+    )
+      throw new Error('Native UI Surface closure is frozen for outage recovery');
+  }
+
   /** A Page cannot close while its nested Popup exists; complete on 'deleted'. */
   dispose(): void {
     if (this.#disposed || this.#disposing) return;
+    this.assertCloseAllowed();
     if (this.#nativeDeleting) {
       if (this.#level.getChild('level')) this.#watchForChildClose();
       else this.#finishDispose(true);
@@ -469,6 +577,7 @@ export class Ctx2UiSurfaceRuntime {
       // never orphan that child or release the same content twice on retry.
       if (!this.#contentReleased) {
         this.#contentReleased = true;
+        this.#recoveryCapability = undefined;
         try {
           this.#releaseContent?.();
         } catch (error) {

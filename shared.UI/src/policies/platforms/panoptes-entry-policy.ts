@@ -16,8 +16,9 @@ export function panoptesPolicyAffectedByRecord(
   entityKey: string,
 ): boolean {
   return (
-    (subject.role === SysBOUserRole.Superuser || subject.role === SysBOUserRole.User) &&
-    isPanoptesDelegatedIdentityEntity(entityKey)
+    entityKey === 'sys-projects' ||
+    ((subject.role === SysBOUserRole.Superuser || subject.role === SysBOUserRole.User) &&
+      isPanoptesDelegatedIdentityEntity(entityKey))
   );
 }
 
@@ -28,7 +29,10 @@ export function panoptesEntryPolicy(
   subject: EntryPolicySubject,
   entityKey: string,
 ): PlatformEntryPolicy | undefined {
-  if (subject.role !== SysBOUserRole.Superuser || !isPanoptesDelegatedIdentityEntity(entityKey))
+  if (
+    entityKey !== 'sys-principals' &&
+    (subject.role !== SysBOUserRole.Superuser || !isPanoptesDelegatedIdentityEntity(entityKey))
+  )
     return undefined;
   return {
     field: (field, mode, record) =>

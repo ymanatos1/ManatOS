@@ -61,6 +61,7 @@ import {
   relationshipForField,
   MANATOS_COMPANY,
   evaluateExpressionScoped as evaluateExpression,
+  expressionFunctions,
   recordEvalEnvironment,
   type ManatOSEntryValueSourceMetadata,
 } from '@manatos/shared/modern';
@@ -969,11 +970,16 @@ export async function requestAuthenticatedExpressionFunction(
   if (!raw || typeof raw !== 'object' || Array.isArray(raw))
     throw new UiSysBOResourceFailure(400, 'Invalid expression function request.');
   const { functionName, args } = raw as { functionName?: unknown; args?: unknown };
+  const definition =
+    typeof functionName === 'string' && Object.hasOwn(expressionFunctions, functionName)
+      ? expressionFunctions[functionName]
+      : undefined;
   if (
-    functionName !== 'TraverseEntity' ||
+    definition?.capability !== 'entityResolver' ||
+    !definition.evaluateAsync ||
     !Array.isArray(args) ||
-    args.length < 3 ||
-    args.length > 4
+    args.length < definition.signature.minArguments ||
+    (definition.signature.maxArguments !== null && args.length > definition.signature.maxArguments)
   )
     throw new UiSysBOResourceFailure(400, 'Unsupported expression function.');
   let response: JsonResourceResponse;

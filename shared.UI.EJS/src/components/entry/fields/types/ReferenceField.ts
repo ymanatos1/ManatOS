@@ -5,7 +5,11 @@ import {
   updateNativeSelectChoices,
 } from '../../../common/ChoicePresentation.js';
 import { EjsTransientMenus } from '../../../../runtime/transient-menu.js';
-import type { UiEntryFieldHistory, UiEntryFieldPresentation } from '@manatos/shared-ui';
+import {
+  uiEntryReferenceCanClear,
+  type UiEntryFieldHistory,
+  type UiEntryFieldPresentation,
+} from '@manatos/shared-ui';
 
 /** Native selector displays authenticated Entry candidates and emits one canonical
  * select change; the semantic Field and Entry runtime own validation and editing. */
@@ -226,7 +230,8 @@ export class ReferenceField extends EntryFieldComponent {
       return;
     }
     if (target.closest('[data-entry-reference-clear]')) {
-      if (!this.root.querySelector<HTMLSelectElement>('select[data-entry-control]')?.value) return;
+      if (!this.presentation || !uiEntryReferenceCanClear(this.presentation, this.runtimeCatalogue))
+        return;
       this.toggleSelector(false);
       this.root.dispatchEvent(
         new CustomEvent('manatos:reference-clear', {
@@ -451,7 +456,7 @@ export class ReferenceField extends EntryFieldComponent {
                 field.language,
               );
     }
-    const canClear = this.canSelect && typeof field.value === 'string' && field.value.length > 0;
+    const canClear = uiEntryReferenceCanClear(field, this.runtimeCatalogue);
     const clear = this.selector?.querySelector<HTMLButtonElement>(
       'footer [data-entry-reference-clear]',
     );

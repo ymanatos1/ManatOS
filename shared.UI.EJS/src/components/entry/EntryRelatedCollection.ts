@@ -590,7 +590,6 @@ function updateRelatedMount(mount: HTMLElement, context: RelatedContext): void {
           references: uiEntryMergeReferences(level.data.references, resource.references),
           runtime,
           paging,
-          ...(collection.rowViewVisible === false ? { rowViewVisible: false } : {}),
           viewLayout: view.layout,
           loading: resource.loading,
           sortField: resource.sortField,

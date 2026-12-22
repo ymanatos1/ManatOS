@@ -116,7 +116,10 @@ export class UiEntryReferenceSelection {
   createInvocation(field: string, relatedEntityKey: string): UiEntityInvocationOpening | null {
     const scope = this.listScope(field, relatedEntityKey);
     if (!scope) return null;
-    return { rules: composeUiEntryCallerRules(scope.rules.createRelated, scope.current) };
+    return {
+      callerField: field,
+      rules: composeUiEntryCallerRules(scope.rules.createRelated, scope.current),
+    };
   }
 
   /** Prepare the complete invocation before mounting a generic List selector.
@@ -180,9 +183,10 @@ export class UiEntryReferenceSelection {
     const selected = current[field];
     return {
       purpose: 'select',
+      callerField: field,
       behavior: {
         selection: 'single',
-        allowClear: this.level.state.fields[field]?.required === false,
+        allowClear: true,
       },
       rules: { query: { ...(filter ? { filter } : {}), exclude: [...exclude] } },
       initialSelection: typeof selected === 'string' && selected ? [selected] : [],
@@ -266,7 +270,7 @@ export class UiEntryReferenceSelection {
       this.content.level.state.entry.recoveryFailed ||
       this.content.level.state.entry.switching ||
       !level.state.fields[field]?.editable ||
-      !entryFieldOptionAllowed(level.state.fields[field], id) ||
+      !entryFieldOptionAllowed(level.state.fields[field], id, metadata?.type) ||
       metadata?.type !== 'reference' ||
       metadata.sensitive ||
       target !== relatedEntityKey ||
@@ -275,7 +279,6 @@ export class UiEntryReferenceSelection {
       return false;
     if (id === null) {
       if (
-        level.state.fields[field]?.required !== false ||
         !canCommit() ||
         !this.content.referenceOperationActive(field, fieldRevision, baseline, catalogueRevision)
       )

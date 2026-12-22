@@ -765,3 +765,118 @@ test('PERM-06 both initial and standalone permission reports reject inconsistent
     }
   }
 });
+
+test('WR-03 independent Entry owner recovery preserves the original and modified Field values', async () => {
+  const root = create();
+  const request = async (q) => {
+    if (q.kind === 'sysbo.related') return { rows: [], total: 0, complete: true };
+    assert.equal(q.kind, 'sysbo.entry');
+    return {
+      id: ID,
+      name: 'Before',
+      enabled: true,
+      __recordRevision: 'initial',
+      __surfaceCapabilities: { read: true, update: true },
+    };
+  };
+  const open = (parent, port = { request }) =>
+    new Ctx2UiEntryPageRuntime(root, 'sys-applications', undefined, {
+      ...(parent ? { parent: parent.surface, host: 'popup' } : { host: 'page' }),
+      invocation: { purpose: 'edit', recordId: ID },
+      enableUpdate: true,
+      resourcePort: port,
+    });
+  let parent, child, next, nextChild;
+  try {
+    parent = open();
+    await settle(parent);
+    await parent.setField('name', 'Parent change');
+    child = open(parent);
+    await settle(child);
+    await child.setField('name', 'Child change');
+    // Unknown data from an older adapter must not suppress the valid draft.
+    parent.surface.nodes.data.getChild('current').addChild('unrecoverableField', 'omit this');
+    const childSnapshot = await child.surface.captureRecovery();
+    const parentSnapshot = await parent.surface.captureRecovery();
+    assert.equal(childSnapshot.status, 'captured');
+    assert.equal(parentSnapshot.status, 'captured');
+    assert.equal(parentSnapshot.snapshot.hasChanges, true);
+    assert.equal(parentSnapshot.snapshot.state.partial, true);
+    assert.equal(
+      parentSnapshot.snapshot.state.fields.some((item) => item.field === 'unrecoverableField'),
+      false,
+    );
+    assert.equal(childSnapshot.snapshot.hasChanges, true);
+    assert.ok(!JSON.stringify(childSnapshot.snapshot).includes('ctx.ui'));
+    assert.equal(
+      childSnapshot.snapshot.state.fields.find((item) => item.field === 'name').after,
+      'Child change',
+    );
+    assert.equal(
+      parentSnapshot.snapshot.state.fields.find((item) => item.field === 'name').after,
+      'Parent change',
+    );
+    child.dispose();
+    parent.dispose();
+    next = open();
+    await settle(next);
+    await next.surface.restoreRecovery(parentSnapshot.snapshot);
+    nextChild = open(next);
+    await settle(nextChild);
+    await nextChild.surface.restoreRecovery(childSnapshot.snapshot);
+    assert.equal(next.level.data.original.name, 'Before');
+    assert.equal(next.level.data.current.name, 'Parent change');
+    assert.equal(nextChild.level.data.original.name, 'Before');
+    assert.equal(nextChild.level.data.current.name, 'Child change');
+    assert.equal(next.level.state.entry.dirty, true);
+    assert.equal(nextChild.level.state.entry.dirty, true);
+    nextChild.dispose();
+    next.dispose();
+    const changed = open(undefined, {
+      async request(q) {
+        return { ...(await request(q)), __recordRevision: 'different' };
+      },
+    });
+    try {
+      await settle(changed);
+      await assert.rejects(
+        changed.surface.restoreRecovery({
+          ...parentSnapshot.snapshot,
+          invocation: { ...parentSnapshot.snapshot.invocation, recordId: 'other' },
+        }),
+        /invocation/i,
+      );
+      assert.equal(changed.level.data.current.name, 'Before');
+      await assert.rejects(changed.surface.restoreRecovery(parentSnapshot.snapshot), /baseline/);
+      assert.equal(changed.level.data.current.name, 'Before');
+    } finally {
+      changed.dispose();
+    }
+  } finally {
+    nextChild?.dispose();
+    next?.dispose();
+    child?.dispose();
+    parent?.dispose();
+    root.dispose();
+  }
+});
+
+test('WR-03 private picture bytes are validated and retained without entering current record', async () => {
+  const { PicturePendingResources, pendingPictureDescriptor } =
+    await import('../../dist/components/picture/PictureEditor.js');
+  const data = { contentType: 'image/png', dataBase64: 'YWJj', size: 3 };
+  const descriptor = pendingPictureDescriptor(data, 'pending:abc');
+  const resources = new PicturePendingResources();
+  resources.add(descriptor, data);
+  const captured = resources.recoveryResources([[descriptor]]);
+  assert.deepEqual(captured, { 'pending:abc': data });
+  const fresh = new PicturePendingResources();
+  fresh.restoreRecoveryResources(captured);
+  assert.deepEqual(fresh.recoveryResources([descriptor]), captured);
+  assert.throws(
+    () => fresh.restoreRecoveryResources({ 'pending:bad': { ...data, size: 4 } }),
+    /bytes/,
+  );
+  fresh.remove(descriptor.id);
+  assert.throws(() => fresh.recoveryResources([descriptor]), /unavailable/);
+});

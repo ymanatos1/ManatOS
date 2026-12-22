@@ -90,7 +90,7 @@ export class MultiViewExpandableList {
 
   protected open(row: Readonly<Record<string, unknown>>): void {
     const view = this.owner.presentation;
-    if (view?.rowViewVisible && !view.selector.disabled) this.rowOpen.emit(row);
+    if (view && !view.selector.disabled) this.rowOpen.emit(row);
   }
 
   protected failureText(): string {

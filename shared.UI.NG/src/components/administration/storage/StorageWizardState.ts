@@ -87,6 +87,14 @@ export class StorageWizardState {
     this.popup = popup;
     this.syncContext();
     popup.commitBaseline();
+    const runtime = popup.nativeRuntime;
+    if (!runtime) throw new Error('Storage recovery owner unavailable');
+    runtime.surface.registerRecoveryCapability(
+      this.controller.recoveryCapability({
+        current: () => runtime.activeTab.id,
+        select: (id) => runtime.selectTab(id),
+      }),
+    );
   }
 
   dispose(): void {

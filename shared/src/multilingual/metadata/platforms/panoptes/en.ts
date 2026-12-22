@@ -10,7 +10,7 @@ export const PANOPTES_EN_TEXT = {
     EN: 'Company role',
     EL: 'Ρόλος εταιρείας',
   },
-  'platforms.panoptes.guards.label.Principal': { EN: 'Person', EL: 'Φυσικό πρόσωπο' },
+  'platforms.panoptes.guards.label.Principal': { EN: 'Principal', EL: 'Οντότητα' },
   'platforms.panoptes.guards.label.EmployerCompany': {
     EN: 'Employer company',
     EL: 'Εργοδότρια εταιρεία',
@@ -31,6 +31,10 @@ export const PANOPTES_EN_TEXT = {
     EN: 'End customer company',
     EL: 'Εταιρεία τελικού πελάτη',
   },
+  'platforms.panoptes.projects.label.AssignedTo': {
+    EN: 'Assigned to',
+    EL: 'Ανατέθηκε σε',
+  },
   'platforms.panoptes.projects.label.ValidFrom': {
     EN: 'Valid from',
     EL: 'Έναρξη ισχύος',
@@ -42,6 +46,10 @@ export const PANOPTES_EN_TEXT = {
   'platforms.panoptes.projects.label.Description': {
     EN: 'Description',
     EL: 'Περιγραφή',
+  },
+  'platforms.panoptes.projects.label.Instructions': {
+    EN: 'Instructions',
+    EL: 'Οδηγίες',
   },
   'platforms.panoptes.projectLocations.label.ProjectLocation': {
     EN: 'Project location',

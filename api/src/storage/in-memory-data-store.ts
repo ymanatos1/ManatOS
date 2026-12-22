@@ -42,6 +42,7 @@ import { IN_MEMORY_JSON_ADAPTER_ID } from './adapters/in-memory-json/definition.
 import { runStorageOperation } from './execution-context.js';
 import {
   prepareActivePlatformMutation,
+  validatePlatformDataIntegrity,
   type PendingRecordPurpose,
 } from '../auth/platform-policy.js';
 import { logExpiredTransaction } from '../logging/transaction-failure-log.js';
@@ -297,8 +298,19 @@ export class InMemoryDataStore implements StorageAdapter {
           ? state.sysLicenses
           : objectKey === 'sys-users'
             ? state.sysUsers
-            : null;
+            : objectKey === 'sys-projects'
+              ? state.sysProjects
+              : null;
     return rows as unknown as ReadonlyMap<string, Readonly<Record<string, unknown>>> | null;
+  }
+
+  committedExtensionRecord(
+    collection: string,
+    id: string,
+  ): Readonly<Record<string, unknown>> | null {
+    return this.recoveryFailure
+      ? null
+      : (this.committedState.extensions[collection]?.get(id) ?? null);
   }
 
   /** Publish only after successful durable finalization. Keep committed Map identities
@@ -693,6 +705,7 @@ export class InMemoryDataStore implements StorageAdapter {
               const result = await operation();
               delete transaction.platformMutation;
               policy?.validate(this.state);
+              validatePlatformDataIntegrity(snapshot, this.state);
 
               if (!explicit) {
                 // The marker must exist BEFORE the JSON rename to detect a

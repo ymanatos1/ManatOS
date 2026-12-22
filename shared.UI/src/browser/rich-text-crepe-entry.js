@@ -10,3 +10,5 @@ import '@milkdown/crepe/theme/common/style.css';
 import '@milkdown/crepe/theme/frame.css';
 
 export { Crepe } from '@milkdown/crepe';
+export { editorViewCtx } from '@milkdown/kit/core';
+export { Selection } from '@milkdown/kit/prose/state';

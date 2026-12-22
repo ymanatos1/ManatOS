@@ -3,15 +3,23 @@ import {
   isPanoptesDelegatedIdentityEntity,
   PANOPTES_PLATFORM_ID,
   panoptesIdentityFieldRestriction,
+  panoptesCompanyHasProjects,
   panoptesIdentityFieldExplanations,
   SysBOPrincipalType,
   SysBOUserRole,
   type SysBOUser,
+  type SysBOEntity,
+  type SysBOPrincipal,
   type PermissionExplanation,
   type EntryPolicyRecord,
   type PermissionExplanationCode,
 } from '@manatos/shared/modern';
-import { collectionAdmission, deniedRule, type AuthorizationRule } from '../authorization-rule.js';
+import {
+  anyRecordRule,
+  collectionAdmission,
+  deniedRule,
+  type AuthorizationRule,
+} from '../authorization-rule.js';
 import { alternativeExplanations, scopedRule } from '../authorization-rule-internal.js';
 import { isRecordCreator } from '../../audit/audit-service.js';
 import type { AuthorizationSubject } from '../authorization-service.js';
@@ -21,8 +29,10 @@ import type {
   PlatformAuthorizationPolicy,
 } from '../platform-policy.js';
 import {
+  PANOPTES_PRINCIPAL_EXTENSION,
   resolvePanoptesOrganizationScope,
   type PanoptesOrganizationScope,
+  type PanoptesOrganizationStore,
 } from './panoptes-organization-scope.js';
 
 // The transaction guard and its report use the same protected authentication facts.
@@ -79,7 +89,7 @@ export function isOwnedUnassociatedPanoptesUser(
   );
 }
 
-type CommittedScopeStore = Pick<InMemoryDataStore, 'committedAuthorizationRows' | 'committedUser'>;
+type CommittedScopeStore = PanoptesOrganizationStore & Pick<InMemoryDataStore, 'committedUser'>;
 
 function organizationReason(
   code: PermissionExplanationCode,
@@ -124,8 +134,9 @@ function contextualMutationExplanations(
             fact.field?.condition?.kind !== 'delegatedUser' ||
             !fact.field.condition.matches,
         );
-  if (scope && entityKey === 'sys-principals' && action !== 'delete')
-    facts.push(delegatedParentScopeRule(() => scope).explanation);
+  if (entityKey === 'sys-principals' && action !== 'delete') {
+    if (scope) facts.push(delegatedParentScopeRule(() => scope).explanation);
+  }
   if (panoptesRequiresProposedMutation(subject)) facts.push({ code: 'proposedStateChecked' });
   if (
     scope &&
@@ -151,38 +162,126 @@ function delegatedCreateRule(
       fact.code === 'fieldAllowedValues' &&
       fact.field?.fieldKey === (user ? 'role' : 'principalType'),
   );
+  const hierarchy: PermissionExplanation = {
+    ...organizationReason(user ? 'panoptesUserCreate' : 'panoptesPrincipalCreate', scope),
+    ...(values?.allowedValues
+      ? { allowedValues: values.allowedValues, enumKey: values.enumKey }
+      : {}),
+  };
   return scopedRule(() => false, true, [
-    {
-      ...organizationReason(user ? 'panoptesUserCreate' : 'panoptesPrincipalCreate', scope),
-      ...(values?.allowedValues
-        ? { allowedValues: values.allowedValues, enumKey: values.enumKey }
-        : {}),
-    },
+    ...(!user && scope.companyRole === 'Contractor'
+      ? alternativeExplanations([hierarchy], [{ code: 'panoptesIndependentEndCustomerCreate' }])
+      : [hierarchy]),
     // The main Create reason already carries the same canonical allowed values.
     ...restrictions.filter((fact) => fact !== values),
+    ...(!user && scope.companyRole !== 'Contractor'
+      ? [{ code: 'panoptesIndependentEndCustomerCreateDenied' as const }]
+      : []),
   ]);
 }
 
-/** Ordinary Users retain independent creator Read; Superusers use delegated
- * organization Read only. Visible ancestors are not writable members. */
+/** Company, creator and organization read grants compose independently. */
 function principalReadRule(
   scope: PanoptesOrganizationScope | null,
   baseline: AuthorizationRule,
   creator?: AuthorizationRule,
 ): AuthorizationRule {
-  if (!scope && !creator) return collectionAdmission(organizationUnavailable(), baseline.allows());
   return scopedRule(
-    (record) => scope?.canReadPrincipal(record.id) === true || creator?.allows(record) === true,
+    (record) =>
+      scope?.canReadPrincipal(record.id) === true ||
+      (record as SysBOPrincipal).principalType === SysBOPrincipalType.Company ||
+      creator?.allows(record) === true,
     baseline.allows(),
-    scope
-      ? alternativeExplanations(
-          [organizationReason('panoptesPrincipalRead', scope)],
-          ...(creator && creator.scope !== 'none' ? [creator.explanations] : []),
-        )
-      : [
-          organizationReason('panoptesOrganizationUnavailable', null),
-          ...(creator && creator.scope !== 'none' ? creator.explanations : []),
-        ],
+    [
+      ...alternativeExplanations(
+        ...(scope ? [[organizationReason('panoptesPrincipalRead', scope)]] : []),
+        [{ code: 'panoptesCompanyRead' }],
+        ...(creator && creator.scope !== 'none' ? [creator.explanations] : []),
+      ),
+      ...(!scope ? [{ code: 'panoptesOrganizationUnavailable' as const }] : []),
+    ],
+  );
+}
+
+function isGuardSupplierOrganization(
+  scope: PanoptesOrganizationScope | null,
+): scope is PanoptesOrganizationScope {
+  return scope?.companyRole === 'GuardSupplier' || scope?.companyRole === 'GuardSupplierAffiliate';
+}
+
+/** Guard authority is based on the employer's Company and committed relationships. */
+export function panoptesGuardCompanyAccess(
+  store: PanoptesOrganizationStore,
+  scope: PanoptesOrganizationScope | null,
+  role: string,
+) {
+  const readable = new Set<string>();
+  const manageable = new Set<string>();
+  if (!scope || (scope.companyRole !== 'Contractor' && !isGuardSupplierOrganization(scope)))
+    return { readable, manageable };
+  const principals = store.committedAuthorizationRows('sys-principals');
+  if (!principals) return { readable, manageable };
+  const suppliers = new Set<string>();
+  if (scope.companyRole === 'Contractor') {
+    for (const project of store.committedAuthorizationRows('sys-projects')?.values() ?? []) {
+      const id = project.assignedToCompanyId;
+      if (project.contractorCompanyId !== scope.companyId || typeof id !== 'string') continue;
+      const companyRole = store.committedExtensionRecord?.(
+        PANOPTES_PRINCIPAL_EXTENSION,
+        id,
+      )?.companyRole;
+      if (companyRole === 'GuardSupplier' || companyRole === 'GuardSupplierAffiliate')
+        suppliers.add(id);
+    }
+  }
+  for (const [id, company] of principals) {
+    if (company.principalType !== SysBOPrincipalType.Company) continue;
+    if (scope.containsPrincipal(id)) {
+      readable.add(id);
+      if (id === scope.companyId || role === SysBOUserRole.Superuser) manageable.add(id);
+    }
+    if (suppliers.size) {
+      let ancestor: string | null = id;
+      const visited = new Set<string>();
+      while (ancestor && !visited.has(ancestor)) {
+        visited.add(ancestor);
+        const row = principals.get(ancestor);
+        if (row?.principalType !== SysBOPrincipalType.Company) break;
+        if (suppliers.has(ancestor)) {
+          readable.add(id);
+          break;
+        }
+        ancestor = typeof row.parentId === 'string' ? row.parentId : null;
+      }
+    }
+  }
+  return { readable, manageable };
+}
+
+function assignedProjectReadRule(
+  store: CommittedScopeStore,
+  scope: PanoptesOrganizationScope,
+  entityKey: string,
+  baseline: AuthorizationRule,
+  creator: AuthorizationRule,
+): AuthorizationRule {
+  const projects = store.committedAuthorizationRows('sys-projects');
+  return anyRecordRule(
+    scopedRule(
+      (record) => {
+        const projectId =
+          entityKey === 'sys-projects'
+            ? record.id
+            : (record as SysBOEntity & { projectId?: unknown }).projectId;
+        return (
+          typeof projectId === 'string' &&
+          projects?.get(projectId)?.assignedToCompanyId === scope.companyId
+        );
+      },
+      baseline.allows(),
+      [{ code: 'panoptesAssignedProjectRead' }],
+    ),
+    creator,
   );
 }
 
@@ -288,7 +387,84 @@ export function preparePanoptesScopedEligibility(
     if (scope === undefined) scope = resolveScope();
     return scope;
   };
+  let guardAccess: ReturnType<typeof panoptesGuardCompanyAccess> | undefined;
+  const guards = () =>
+    (guardAccess ??= panoptesGuardCompanyAccess(store, organization(), subject.role));
   const decide: PlatformAuthorizationDecision = ({ action, entityKey, baseline, creator }) => {
+    if (
+      entityKey === 'sys-guards' &&
+      subject.role !== SysBOUserRole.Admin &&
+      baseline.scope !== 'none'
+    ) {
+      const access = guards();
+      if (!access.manageable.size) return deniedRule('panoptesGuardAccessDenied');
+      if (action === 'read')
+        return scopedRule(
+          (record) =>
+            access.readable.has(
+              String(
+                (record as SysBOEntity & { employerCompanyId?: string }).employerCompanyId ?? '',
+              ),
+            ),
+          baseline.allows(),
+          [
+            { code: 'panoptesGuardCompanyHierarchy' },
+            ...(organization()?.companyRole === 'Contractor'
+              ? [{ code: 'panoptesGuardAssignedSupplierRead' as const }]
+              : []),
+          ],
+        );
+      return scopedRule(
+        (record) =>
+          access.manageable.has(
+            String(
+              (record as SysBOEntity & { employerCompanyId?: string }).employerCompanyId ?? '',
+            ),
+          ),
+        action === 'create' && baseline.allows(),
+        [
+          {
+            code:
+              subject.role === SysBOUserRole.Superuser
+                ? 'panoptesGuardCompanyHierarchy'
+                : 'panoptesGuardOwnCompany',
+          },
+        ],
+      );
+    }
+    if (
+      entityKey === 'sys-projects' ||
+      entityKey === 'sys-project-locations' ||
+      entityKey === 'sys-posts'
+    ) {
+      let rule = baseline;
+      if (subject.role !== SysBOUserRole.Admin && baseline.scope !== 'none') {
+        if (action === 'create') {
+          if (organization()?.companyRole !== 'Contractor')
+            return deniedRule('panoptesContractorCreateRequired');
+          rule = {
+            ...baseline,
+            explanations: [...baseline.explanations, { code: 'panoptesContractorCreateRequired' }],
+          };
+        } else if (action === 'update' || action === 'delete') {
+          rule = creator;
+        } else if (action === 'read') {
+          const currentScope = organization();
+          if (isGuardSupplierOrganization(currentScope))
+            rule = assignedProjectReadRule(store, currentScope, entityKey, baseline, creator);
+        }
+      }
+      if (
+        entityKey === 'sys-projects' &&
+        rule.scope !== 'none' &&
+        (action === 'create' || action === 'update')
+      )
+        return {
+          ...rule,
+          explanations: [...rule.explanations, { code: 'panoptesProjectCompanyReferences' }],
+        };
+      return rule;
+    }
     if (!isPanoptesDelegatedIdentityEntity(entityKey)) return undefined;
     if (subject.role === SysBOUserRole.User) {
       if (entityKey !== 'sys-principals' || action !== 'read') return undefined;
@@ -302,10 +478,18 @@ export function preparePanoptesScopedEligibility(
         : organizationUnavailable();
     if (entityKey === 'sys-users')
       return delegatedUserRule(subject, store, currentScope, action, baseline);
-    if (action === 'read') return principalReadRule(currentScope, baseline);
+    if (action === 'read') return principalReadRule(currentScope, baseline, creator);
     return delegatedPrincipalMutationRule(subject, store, currentScope, action, baseline);
   };
   decide.recordScopeRevision = () => recordScopeRevision(subject, store, organization());
+  decide.capabilities = () => ({
+    independentEndCustomerCreate:
+      subject.role === SysBOUserRole.Superuser && organization()?.companyRole === 'Contractor',
+  });
+  decide.referenceRestrictions = () => {
+    const values = [...guards().manageable].sort();
+    return values.length ? { 'sys-guards': { employerCompanyId: { field: 'id', values } } } : {};
+  };
   return decide;
 }
 
@@ -342,12 +526,23 @@ export function panoptesCreateDefaults(
   values: Readonly<Record<string, unknown>>,
   purpose: 'create' | 'draft' = 'create',
 ): Readonly<Record<string, unknown>> {
+  if (entityKey === 'sys-guards') {
+    const scope = panoptesReadScope(subject, store);
+    return scope ? { employerCompanyId: scope.companyId, ...values } : values;
+  }
   if (!isPanoptesDelegatedIdentityEntity(entityKey)) return values;
   const scope = panoptesDelegationScope(subject, store);
   if (!scope) return values;
   const user = entityKey === 'sys-users';
   return {
-    ...(user ? { role: SysBOUserRole.User } : { parentId: scope.companyId }),
+    ...(user
+      ? { role: SysBOUserRole.User }
+      : {
+          parentId:
+            values.companyRole === 'EndCustomer' && values.principalType === 'Company'
+              ? null
+              : scope.companyId,
+        }),
     // These are public draft facts, not writable payload or persistence defaults.
     ...(purpose === 'draft'
       ? {
@@ -385,26 +580,32 @@ function recordScopeRevision(
   if (subject.role !== SysBOUserRole.Superuser && subject.role !== SysBOUserRole.User)
     return undefined;
   const rows = store.committedAuthorizationRows('sys-principals');
-  const facts: unknown[] | null =
-    scope && rows
-      ? [
-          scope.personId,
-          scope.companyId,
-          scope.rootId,
-          [...rows.entries()]
-            .filter(([id]) => scope.canReadPrincipal(id))
-            .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-            .map(([id, row]) => [
-              id,
-              row.principalType,
-              row.parentId,
-              row.userId,
-              typeof row.userId === 'string' && scope.containsUser(row.userId)
-                ? (store.committedUser(row.userId)?.role ?? null)
-                : null,
-            ]),
-        ]
-      : null;
+  const facts: unknown[] | null = rows
+    ? [
+        scope?.personId ?? null,
+        scope?.companyId ?? null,
+        scope?.rootId ?? null,
+        scope?.companyRole ?? null,
+        [...rows.entries()]
+          .filter(
+            ([id, row]) =>
+              scope?.canReadPrincipal(id) ||
+              row.principalType === SysBOPrincipalType.Company ||
+              isRecordCreator(subject.userId, row as unknown as SysBOEntity),
+          )
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+          .map(([id, row]) => [
+            id,
+            row.principalType,
+            store.committedExtensionRecord?.(PANOPTES_PRINCIPAL_EXTENSION, id)?.companyRole ?? null,
+            row.parentId,
+            row.userId,
+            typeof row.userId === 'string' && scope?.containsUser(row.userId)
+              ? (store.committedUser(row.userId)?.role ?? null)
+              : null,
+          ]),
+      ]
+    : null;
   if (facts && scope && subject.role === SysBOUserRole.Superuser) {
     // A pending owned User can lose authority through a link outside the
     // visible hierarchy, without any change to the visible Principal rows.
@@ -414,6 +615,17 @@ function recordScopeRevision(
         pending.push(id);
     }
     if (pending.length) facts.push(pending.sort());
+  }
+  if (facts && isGuardSupplierOrganization(scope)) {
+    facts.push(
+      [...(store.committedAuthorizationRows('sys-projects')?.entries() ?? [])]
+        .filter(([, project]) => project.assignedToCompanyId === scope.companyId)
+        .map(([id]) => id)
+        .sort(),
+    );
+  }
+  if (facts && scope?.companyRole === 'Contractor') {
+    facts.push([...panoptesGuardCompanyAccess(store, scope, subject.role).readable].sort());
   }
   return createHash('sha256').update(JSON.stringify(facts)).digest('hex');
 }
@@ -431,8 +643,35 @@ export const panoptesPolicy: PlatformAuthorizationPolicy = {
       candidate,
     );
   },
-  fieldRestriction(subject, _store, entityKey, field, mode, record) {
-    return panoptesIdentityFieldRestriction(subject, entityKey, field, mode, record);
+  fieldRestriction(subject, store, entityKey, field, mode, record) {
+    if (entityKey === 'sys-guards' && field === 'employerCompanyId' && mode !== 'view') {
+      const values = [
+        ...panoptesGuardCompanyAccess(store, panoptesReadScope(subject, store), subject.role)
+          .manageable,
+      ].sort();
+      return { reference: { field: 'id', values } };
+    }
+    return panoptesIdentityFieldRestriction(
+      {
+        ...subject,
+        independentEndCustomerCreate:
+          field === 'companyRole' &&
+          panoptesDelegationScope(subject, store)?.companyRole === 'Contractor',
+      },
+      entityKey,
+      field,
+      mode,
+      {
+        ...record,
+        companyRoleLocked:
+          field === 'companyRole' &&
+          entityKey === 'sys-principals' &&
+          panoptesCompanyHasProjects(
+            record.id,
+            store.committedAuthorizationRows('sys-projects')?.values() ?? [],
+          ),
+      },
+    );
   },
   prepare: preparePanoptesScopedEligibility,
 };

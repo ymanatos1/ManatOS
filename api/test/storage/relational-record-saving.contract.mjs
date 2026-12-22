@@ -320,13 +320,78 @@ test('Panoptes ordinary forward relationships enforce the effective candidate ex
   }, 'panoptes');
 });
 
+test('P01 Project company roles and association locks apply through generic Saving', async () => {
+  await fixture(async ({ store, save, principals, services, user, person, authorization }) => {
+    const projects = services.get('sys-projects');
+    const company = (name, companyRole) =>
+      save(principals, create({ name, principalType: 'Company', enabled: true, companyRole }));
+    const contractor = await company('Contractor', 'Contractor');
+    const customer = await company('Customer', 'EndCustomer');
+    const supplier = await company('Supplier', 'GuardSupplier');
+    const project = await save(
+      projects,
+      create({
+        name: 'Project',
+        contractorCompanyId: contractor.id,
+        customerCompanyId: customer.id,
+        assignedToCompanyId: supplier.id,
+        instructions: 'Report to the site supervisor.',
+      }),
+    );
+    assert.equal(project.assignedToCompanyId, supplier.id);
+    assert.equal((await projects.get(project.id)).instructions, 'Report to the site supervisor.');
+    const locked = await principals.get(customer.id);
+    assert.equal(locked.companyRoleLocked, true);
+    await assert.rejects(save(principals, update(locked, { companyRole: 'Contractor' })));
+    await assert.rejects(save(principals, update(locked, { parentId: contractor.id })));
+    await assert.rejects(save(projects, update(project, { assignedToCompanyId: contractor.id })));
+    assert.equal((await projects.get(project.id)).assignedToCompanyId, supplier.id);
+    const superuser = await user('contractor-superuser', { role: SysBOUserRole.Superuser });
+    await person('ContractorSuperuser', { userId: superuser.id, parentId: contractor.id });
+    const actor = {
+      userId: superuser.id,
+      userName: superuser.name,
+      role: SysBOUserRole.Superuser,
+      source: 'user',
+    };
+    const auth = { ...actor, permissions: authorization.sessionPermissions(actor) };
+    apiContextRuntime.setUser(auth);
+    const independent = await principals.saveIndependentRecord(
+      create({
+        name: 'Independent Customer',
+        principalType: 'Company',
+        companyRole: 'EndCustomer',
+        enabled: true,
+        parentId: null,
+      }),
+      actor,
+      {
+        authorizeRead: (record) => authorization.assertCan('read', auth, 'sys-principals', record),
+        authorizeWrite: () => authorization.assertCan('create', auth, 'sys-principals'),
+        persist: (current, values) => principals.persistSavingBase(current, values, actor),
+        authorizeReference: (key, record) => authorization.assertCan('read', auth, key, record),
+      },
+    );
+    assert.equal(independent.companyRole, 'EndCustomer');
+    assert.equal(independent.parentId ?? null, null);
+    const stored = store.collectionForObjectKey('sys-principals').get(independent.id);
+    assert.equal(stored.createdById, actor.userId);
+    assert.equal(await authorization.can('read', auth, 'sys-principals', stored), true);
+  }, 'panoptes');
+});
+
 test('synthetic write policy on existing Panoptes one-to-many declaration enables generic child creation, modification and deletion', async () => {
   await fixture(async ({ store, save, principals, services }) => {
     const projects = services.get('sys-projects');
     const locations = services.get('sys-project-locations');
     const company = await save(
       principals,
-      create({ name: 'Contractor', principalType: 'Company', enabled: true }),
+      create({
+        name: 'Contractor',
+        principalType: 'Company',
+        enabled: true,
+        companyRole: 'Contractor',
+      }),
     );
     const project = await save(
       projects,

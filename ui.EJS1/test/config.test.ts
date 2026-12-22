@@ -15,6 +15,7 @@ describe('EJS1 host configuration', () => {
       }),
     ).toEqual({
       nodeEnv: 'development',
+      uiEnvironment: 'production',
       uiPort: 3003,
       apiBaseUrl: 'http://localhost:3000',
       authDelegationSecret: 'test-delegation-secret',
@@ -35,6 +36,7 @@ describe('EJS1 host configuration', () => {
       DOCUMENTATION_REPOSITORY_ROOT: '..',
     });
     expect(config.nodeEnv).toBe('development');
+    expect(config.uiEnvironment).toBe('development');
     expect(config.publicBaseUrl).toBe('http://localhost:3003');
     expect(config.allowAdminEmailVerification).toBe(false);
   });

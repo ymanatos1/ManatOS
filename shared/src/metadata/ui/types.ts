@@ -621,9 +621,6 @@ export interface SysBOUIRelatedCollectionMetadata {
    */
   rowHref?: string;
 
-  /** Informational rows may suppress the standard related-entry View action. */
-  rowViewVisible?: boolean;
-
   emptyText?: string;
 
   /**

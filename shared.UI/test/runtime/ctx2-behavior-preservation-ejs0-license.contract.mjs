@@ -15,6 +15,7 @@ import {
   isPermissionReportRows,
   permissionExplanationCodes,
   isPermissionExplanationNote,
+  isPermissionExplanations,
   resolveMetadataText,
 } from '@manatos/shared/modern';
 import {
@@ -296,7 +297,7 @@ test('Account and User share read-only Permissions metadata without a stored obj
         viewKey,
         root,
       );
-      assert.equal(collection.rowViewVisible, false);
+      assert.equal(Object.hasOwn(collection, 'rowViewVisible'), false);
       assert.equal(collection.entityKey, 'user-platform-permissions');
       assert.equal(uiEntryRelatedViews(collection, 'EL', root)[0].columns.length, 6);
       assert.equal(
@@ -605,8 +606,7 @@ test('P3 every canonical permission explanation has a complete English and Greek
     ].includes(code);
     const reason = {
       code,
-      ...(code.startsWith('panoptes') &&
-      ['Read', 'Create', 'Update', 'Delete'].some((suffix) => code.endsWith(suffix))
+      ...(/^panoptes(?:Principal|User)(?:Read|Create|Update|Delete)$/.test(code)
         ? { organizationName: 'PHOENIX' }
         : {}),
       ...(code === 'principalLicenseSummary'
@@ -625,6 +625,7 @@ test('P3 every canonical permission explanation has a complete English and Greek
         : {}),
     };
     const reasons = isPermissionExplanationNote(code) ? [{ code: 'full' }, reason] : [reason];
+    assert.ok(isPermissionExplanations(reasons), `Invalid canonical explanation fixture: ${code}`);
     for (const language of ['EN', 'EL']) {
       const key = `@CM.PermissionExplanation.${code}`;
       assert.notEqual(resolveMetadataText(key, language), key);
@@ -634,7 +635,7 @@ test('P3 every canonical permission explanation has a complete English and Greek
         { read: 'scoped', __fieldExplanations: { read: reasons } },
         language,
       );
-      assert.match(html, /title="[^"\n]+/);
+      assert.match(html, /title="[^"\n]+/, `${code} (${language})`);
       assert.doesNotMatch(html, /@CM\.|\{(?:organization|principal|license|values)\}/);
       assert.equal((html.match(/class="manatos-field-badge"/g) ?? []).length, 1);
     }
@@ -1101,7 +1102,6 @@ function alternativeCatalogue(sortable = true) {
     entityKey: 'sys-users',
     label: 'Catalogue',
     sortable,
-    rowViewVisible: false,
     nestedRows: nested,
     relatedListView: 'groups',
     relatedListViews: {
@@ -1454,7 +1454,7 @@ test('PERM-10 actual metadata selects ownership by default and preserves canonic
     assert.equal(runtime.page('sort', 'platformName'), ownership);
     const context = runtime.select('context');
     assert.notEqual(context.identity, ownership.identity);
-    assert.equal(context.rowViewVisible, false);
+    assert.ok(context.list.columns.every((column) => column.field !== '__relatedView'));
     assert.ok(
       uiNestedListProjection(context.nestedRows, context.list.rows[0], 'EN').rows.some(
         (row) => row.id === 'group:principalContacts',

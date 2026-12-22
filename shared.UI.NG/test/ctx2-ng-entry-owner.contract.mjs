@@ -73,7 +73,7 @@ test('R8 semantic Entry links opt into the existing page router only for page-ta
   );
   assert.match(
     field,
-    /\(click\)="entry\.followEntryLink\(\$event, target\.entityKey, target\.id\)"/,
+    /\(click\)="entry\.followEntryLink\(\$event, target\.entityKey, target\.id, field\.field\)"/,
   );
   const follow = context.slice(
     context.indexOf('  followEntryLink('),
@@ -84,7 +84,7 @@ test('R8 semantic Entry links opt into the existing page router only for page-ta
   assert.match(follow, /!this\.surfaces\?\.canReadEntity\(entityKey\)/);
   assert.match(
     follow,
-    /return;\s*\}\s*event\.preventDefault\(\);\s*this\.viewRelatedEntry\(entityKey, recordId\)/,
+    /return;\s*\}\s*event\.preventDefault\(\);\s*this\.viewRelatedEntry\(entityKey, recordId, \{\s*callerField:\s*field\s*\}\)/,
   );
   assert.match(collection, /this\.entry\.viewRelatedEntry\(/);
   assert.match(

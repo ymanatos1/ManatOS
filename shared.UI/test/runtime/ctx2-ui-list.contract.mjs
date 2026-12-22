@@ -1866,3 +1866,157 @@ test('walkthrough: generic List counts and Principal column order use canonical 
     root.dispose();
   }
 });
+
+test('WR-03 List recovery preserves query, selected IDs, filters and clean state without old rows', async () => {
+  const root = owner();
+  const calls = [];
+  const port = {
+    async request(request) {
+      calls.push(request);
+      const size = Number(request.query.pageSize ?? 10);
+      const p = Number(request.query.page ?? 1);
+      return page([row(A, 'Alice'), row(B, 'Bob')], p, 60, size);
+    },
+  };
+  let original, restored;
+  try {
+    original = new Ctx2UiListRuntime(root, 'sys-users', port, {
+      host: 'popup',
+      invocation: { purpose: 'select', behavior: { selection: 'multiple' } },
+    });
+    await tick();
+    original.setSearch('Alice');
+    await tick();
+    original.setPageSize(20);
+    await tick();
+    original.setPage(2);
+    await tick();
+    original.setFiltersVisible(true);
+    original.setFiltersDocked(true);
+    assert.equal(original.selectRow(B), true);
+    const captured = await original.surface.captureRecovery();
+    assert.equal(captured.status, 'captured');
+    assert.equal(captured.snapshot.hasChanges, false);
+    assert.equal(captured.snapshot.state.filters.search, 'Alice');
+    assert.deepEqual(captured.snapshot.state.selectedIds, [B]);
+    assert.equal(captured.snapshot.state.page, 2);
+    assert.ok(!JSON.stringify(captured.snapshot).includes('Bob'));
+    original.dispose();
+    restored = new Ctx2UiListRuntime(root, 'sys-users', port, {
+      host: 'popup',
+      invocation: { purpose: 'select', behavior: { selection: 'multiple' } },
+    });
+    await tick();
+    await assert.rejects(
+      restored.surface.restoreRecovery({
+        ...captured.snapshot,
+        invocation: { ...captured.snapshot.invocation, initialSelection: [A] },
+      }),
+      /invocation/i,
+    );
+    assert.equal((await restored.surface.captureRecovery('replay')).status, 'captured');
+    await restored.surface.restoreRecovery(captured.snapshot);
+    assert.equal(restored.level.state.list.page, 2);
+    assert.equal(restored.level.state.list.pageSize, 20);
+    assert.equal(restored.level.data.filters.search, 'Alice');
+    assert.deepEqual(restored.level.data.listModel.selectedIds, [B]);
+    assert.equal(calls.at(-1).query.rememberPageSize, undefined);
+    assert.deepEqual(await restored.surface.captureRecovery(), captured);
+  } finally {
+    close(root, original, restored);
+  }
+});
+
+test('WR-03 recovery blocks a selector with no semantic source for caller restrictions', async () => {
+  const root = owner();
+  let original;
+  try {
+    original = new Ctx2UiListRuntime(
+      root,
+      'sys-users',
+      {
+        async request() {
+          return page([row(A, 'Alice')], 1, 1, 10);
+        },
+      },
+      {
+        host: 'popup',
+        invocation: {
+          purpose: 'select',
+          behavior: { selection: 'single' },
+          rules: { query: { exclude: [A] } },
+        },
+      },
+    );
+    await tick();
+    assert.deepEqual(await original.surface.captureRecovery(), {
+      status: 'blocked',
+      reason: 'incomplete-state',
+    });
+    assert.equal(original.surface.isActive, true);
+  } finally {
+    close(root, original);
+  }
+});
+
+test('WR-03 a List captures newly requested paging before an interrupted query returns, and restores a closed filter panel', async () => {
+  const root = owner();
+  let unblock, original, restored;
+  const port = {
+    async request(request) {
+      const number = Number(request.query.page ?? 1);
+      if (number === 2)
+        await new Promise((resolve) => {
+          unblock = resolve;
+        });
+      return page([row(A, 'Alice')], number, 60, Number(request.query.pageSize ?? 10));
+    },
+  };
+  try {
+    original = new Ctx2UiListRuntime(root, 'sys-users', port);
+    await tick();
+    original.setFiltersDocked(true);
+    original.setFiltersVisible(false);
+    original.setPage(2);
+    assert.equal(original.level.state.list.loading, true);
+    const captured = await original.surface.captureRecovery();
+    assert.equal(captured.status, 'captured');
+    assert.equal(captured.snapshot.state.page, 2);
+    assert.deepEqual(await original.surface.captureRecovery('replay'), {
+      status: 'blocked',
+      reason: 'not-ready',
+    });
+    assert.equal(captured.snapshot.state.filtersVisible, false);
+    original.dispose();
+    unblock?.();
+    restored = new Ctx2UiListRuntime(root, 'sys-users', {
+      async request(request) {
+        return page(
+          [row(A, 'Alice')],
+          Number(request.query.page ?? 1),
+          60,
+          Number(request.query.pageSize ?? 10),
+        );
+      },
+    });
+    await tick();
+    assert.equal((await restored.surface.captureRecovery('replay')).status, 'captured');
+    const panelVisibility = [];
+    const unsubscribe = restored.subscribe((level) => {
+      panelVisibility.push(level.state.list.filtersVisible);
+    });
+    try {
+      await restored.surface.restoreRecovery(captured.snapshot);
+    } finally {
+      unsubscribe();
+    }
+    assert.ok(panelVisibility.length > 0);
+    assert.ok(panelVisibility.every((visible) => visible === false));
+    assert.equal(restored.level.state.list.page, 2);
+    assert.equal(restored.level.state.list.filtersVisible, false);
+    assert.equal(restored.level.state.list.filtersDocked, true);
+  } finally {
+    unblock?.();
+    close(root, original, restored);
+  }
+});

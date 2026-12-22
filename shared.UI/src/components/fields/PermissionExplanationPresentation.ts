@@ -65,7 +65,11 @@ export function permissionExplanationText(
         : text(
             condition.matches ? 'conditionPrincipalType' : 'conditionOtherPrincipalType',
           ).replace('{values}', () => enumValues('SysBOPrincipalType', condition.values));
-    return `${qualifier} — ${description}`;
+    const roleQualifier =
+      condition.kind === 'principalType' && condition.companyRole
+        ? ` / ${text(condition.companyRole.matches ? 'conditionPrincipalType' : 'conditionOtherCompanyRole').replace('{values}', () => enumValues('CompanyRole', condition.companyRole!.values))}`
+        : '';
+    return `${qualifier}${roleQualifier} — ${description}`;
   }
   const description = message.replace(
     /\{(organization|principal|license)\}/g,

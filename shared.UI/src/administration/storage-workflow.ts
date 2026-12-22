@@ -1,3 +1,6 @@
+import { equivalentCalculatedValue } from '@manatos/shared/modern';
+import { assertUiRecoveryInvocation } from '../runtime/surface/recovery.js';
+import type { UiRecoveryRecord, UiSurfaceRecoveryCapability } from '../runtime/surface/recovery.js';
 import {
   createUiStorageDraft,
   groupUiStorageCapabilities,
@@ -189,6 +192,138 @@ export class UiStorageWorkflowController {
       if ((this.draft.settings[key] ?? '') !== (this.initialDraft.settings[key] ?? '')) return true;
     }
     return false;
+  }
+
+  /** Only the existing wizard owner can project its private draft. Verification
+   * evidence and secret replacements are deliberately never replayed. */
+  recoveryCapability(tab: {
+    current(): string;
+    select(id: string): void;
+  }): UiSurfaceRecoveryCapability {
+    const invocation = (): UiRecoveryRecord => ({
+      kind: 'administration.storage',
+      configurationId: this.configuration?.id ?? null,
+      readOnly: this.readOnly,
+    });
+    const project = (draft: UiStorageDraft): UiRecoveryRecord => {
+      const adapter = this.snapshot.adapters.find((item) => item.id === draft.adapterId);
+      if (!adapter) throw new Error('Storage recovery adapter unavailable');
+      const fields = adapter.tabs.flatMap((step) => step.fields);
+      const settings = Object.entries(draft.settings);
+      if (
+        settings.some(
+          ([key, value]) =>
+            typeof value !== 'string' ||
+            !fields.some(
+              (field) => field.key === key && !field.secret && field.type !== 'password',
+            ),
+        ) ||
+        fields.some(
+          (field) =>
+            !field.secret && field.type !== 'password' && !Object.hasOwn(draft.settings, field.key),
+        )
+      )
+        throw new Error('Storage recovery settings unavailable');
+      return { adapterId: draft.adapterId, name: draft.name, settings: { ...draft.settings } };
+    };
+    const state = (): UiRecoveryRecord => ({
+      configurationId: this.configuration?.id ?? null,
+      readOnly: this.readOnly,
+      baseline: project(this.initialDraft),
+      draft: project(this.draft),
+      databaseMode: this.databaseMode,
+      capabilityCategory: this.activeCapabilityCategory,
+      tab: tab.current(),
+    });
+    return {
+      capture: () => {
+        if (!this.alive) return { status: 'blocked', reason: 'not-ready' };
+        if (this.busy) return { status: 'blocked', reason: 'operation-in-progress' };
+        try {
+          const captured = state();
+          return {
+            status: 'captured',
+            snapshot: {
+              invocation: invocation(),
+              state: captured,
+              hasChanges: !equivalentCalculatedValue(captured.baseline, captured.draft),
+            },
+          };
+        } catch {
+          return { status: 'blocked', reason: 'incomplete-state' };
+        }
+      },
+      apply: (expected, opening) => {
+        if (
+          !this.alive ||
+          this.busy ||
+          this.hasUnsavedChanges() ||
+          expected.configurationId !== (this.configuration?.id ?? null) ||
+          expected.readOnly !== this.readOnly ||
+          !equivalentCalculatedValue(expected.baseline, project(this.initialDraft))
+        )
+          throw new Error('Storage recovery requires a fresh compatible baseline');
+        assertUiRecoveryInvocation(invocation(), opening);
+        const draft = expected.draft as UiRecoveryRecord;
+        const settings = draft?.settings as UiRecoveryRecord;
+        const adapter = this.snapshot.adapters.find((item) => item.id === draft?.adapterId);
+        if (
+          !adapter ||
+          typeof draft.name !== 'string' ||
+          !settings ||
+          typeof settings !== 'object' ||
+          Array.isArray(settings) ||
+          settings instanceof Blob ||
+          (expected.databaseMode !== 'new' && expected.databaseMode !== 'existing') ||
+          typeof expected.capabilityCategory !== 'string' ||
+          typeof expected.tab !== 'string'
+        )
+          throw new Error('Invalid storage recovery state');
+        const fields = adapter.tabs
+          .flatMap((step) => step.fields)
+          .filter((field) => !field.secret && field.type !== 'password');
+        if (
+          Object.entries(settings).some(
+            ([key, value]) =>
+              typeof value !== 'string' || !fields.some((field) => field.key === key),
+          ) ||
+          fields.some((field) => !Object.hasOwn(settings, field.key)) ||
+          (this.readOnly &&
+            (!equivalentCalculatedValue(draft, project(this.draft)) ||
+              expected.databaseMode !== this.databaseMode))
+        )
+          throw new Error('Storage recovery draft unavailable');
+        if (this.draft.adapterId !== adapter.id) this.switchAdapter(adapter.id);
+        if (this.draft.adapterId !== adapter.id) throw new Error('Storage recovery adapter denied');
+        if (this.draft.name !== draft.name) this.rename(draft.name);
+        if (this.databaseMode !== expected.databaseMode)
+          this.selectDatabaseMode(expected.databaseMode);
+        for (const field of fields) {
+          const value = settings[field.key] as string;
+          if (this.value(field) !== value) this.edit(field, value);
+        }
+        if (expected.capabilityCategory !== this.activeCapabilityCategory)
+          this.selectCapabilityCategory(expected.capabilityCategory);
+        const step = this.stepById(expected.tab);
+        // A previously verified step may now require a fresh check. Do not
+        // fabricate verification or bypass the existing tab admission rule.
+        if (!step || !this.stepAccessible(step))
+          throw new Error('Storage recovery step requires current verification');
+        tab.select(expected.tab);
+      },
+      verify: (expected) => {
+        try {
+          return (
+            this.alive &&
+            !this.busy &&
+            ![...this.secrets.values()].some(Boolean) &&
+            equivalentCalculatedValue(state(), expected)
+          );
+        } catch {
+          return false;
+        }
+      },
+    };
   }
 
   /** A different adapter means new metadata and invalid previous verification. */

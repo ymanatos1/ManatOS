@@ -11,6 +11,7 @@ export interface DocumentationLocation {
 }
 
 export interface DocumentationBrowserHost {
+  readonly recovery: import('../page-recovery.js').UiPageRecoveryContent;
   getLocation(): DocumentationLocation;
   navigate(location: DocumentationLocation): void;
   destroy(): void;
@@ -379,6 +380,7 @@ export function mountDocumentationBrowser(
     );
   }
 
+  let loadedPath: string | null = null;
   let manifest: DocumentationNode[] = [];
   let allFiles: DocumentationNode[] = [];
   let destroyed = false;
@@ -470,13 +472,12 @@ export function mountDocumentationBrowser(
     }
   };
 
-  const navigate = (path: string, hash = '') => {
+  const navigate = (path: string, hash = '', restoreScroll?: number) => {
     if (!path) return;
 
     if (localNavigation) {
       navigationWindow.history.pushState({ doc: path, hash }, '');
-      void loadDocument(path, hash);
-      return;
+      return loadDocument(path, hash, restoreScroll);
     }
 
     const url = new URL(navigationWindow.location.href);
@@ -493,7 +494,7 @@ export function mountDocumentationBrowser(
       url,
     );
 
-    void loadDocument(path, hash);
+    return loadDocument(path, hash, restoreScroll);
   };
 
   const navigateAnchor = (hash: string) => {
@@ -680,8 +681,9 @@ export function mountDocumentationBrowser(
     }
   };
 
-  const loadDocument = async (path: string, hash = '') => {
+  const loadDocument = async (path: string, hash = '', restoreScroll?: number) => {
     const revision = ++loadRevision;
+    loadedPath = null;
 
     if (destroyed) return;
 
@@ -762,12 +764,17 @@ export function mountDocumentationBrowser(
       loading.hidden = true;
       viewer.scrollTop = 0;
 
-      if (hash && type === 'markdown') {
-        activeWindow().requestAnimationFrame(() =>
-          activeDocument().getElementById(hash)?.scrollIntoView(),
+      if (restoreScroll !== undefined) viewer.scrollTop = restoreScroll;
+      else if (hash && type === 'markdown') {
+        activeWindow().requestAnimationFrame(
+          () =>
+            !destroyed &&
+            revision === loadRevision &&
+            activeDocument().getElementById(hash)?.scrollIntoView(),
         );
       }
 
+      loadedPath = path;
       locationChanged?.({ path, anchor: hash });
     } catch (error) {
       if (destroyed || revision !== loadRevision) {
@@ -877,6 +884,45 @@ export function mountDocumentationBrowser(
     });
 
   return {
+    recovery: {
+      path: '/documentation',
+      read() {
+        if (destroyed || !loadedPath || loadedPath !== currentPath() || !fileByPath(loadedPath))
+          return { status: 'blocked', reason: 'not-ready' };
+        return {
+          state: {
+            path: loadedPath,
+            anchor: currentAnchor(),
+            filter: filter?.value ?? '',
+            width: explorer.style.width,
+            scroll: viewer.scrollTop,
+          },
+          hasChanges: false,
+        };
+      },
+      async restore({ path, anchor, filter: term, width, scroll }) {
+        if (
+          destroyed ||
+          typeof path !== 'string' ||
+          !fileByPath(path) ||
+          typeof anchor !== 'string' ||
+          typeof term !== 'string' ||
+          typeof width !== 'string' ||
+          (width && !/^\d+(?:\.\d+)?px$/.test(width)) ||
+          typeof scroll !== 'number' ||
+          scroll < 0
+        )
+          throw new Error('Documentation recovery target unavailable');
+        if (filter) filter.value = term;
+        explorer.style.width = width;
+        renderTree();
+        if (path !== currentPath() || anchor !== currentAnchor())
+          await navigate(path, anchor, scroll);
+        else markActive(path);
+        if (destroyed || loadedPath !== path) throw new Error('Documentation recovery interrupted');
+        viewer.scrollTop = scroll;
+      },
+    },
     getLocation(): DocumentationLocation {
       return {
         path: currentPath(),

@@ -1,3 +1,4 @@
+import { entryChangeReportForLevel } from '../common/change-report/change-report.js';
 import { uiModernEntryDefaultViewKey } from './EntryViews.js';
 import { UiEntryReferenceSelection } from './EntryReferenceSelection.js';
 /**
@@ -307,13 +308,25 @@ export class Ctx2UiEntryPageRuntime {
           options.initialSaveNotice,
         );
         businessHost.bind(business);
+        if (nativeRecords.surface.recoveryPolicy === 'recoverable') {
+          const owner = business;
+          nativeRecords.surface.registerRecoveryCapability({
+            capture: () => owner.captureRecovery(),
+            apply: (state, invocation) => owner.applyRecovery(state, invocation),
+            verify: (state, invocation) => owner.verifyRecovery(state, invocation),
+            report: (language) => entryChangeReportForLevel(owner.level, language, root),
+          });
+        }
         if (options.accountRecord) {
           const invalidate = () => business?.invalidateRecords();
           for (const event of ['change', 'batch', 'add', 'deleted'] as const)
             accountSubscriptions.push(root.context.subscribe('$user.fields', event, invalidate));
         }
         nativeRecords.surface.onRecordCommitted(
-          () => business?.invalidateRecords(),
+          (commit) => {
+            nativeRecords.invalidateRelatedEntryCalculations(commit);
+            business?.invalidateRecords();
+          },
           (deniedReads) => {
             // Explicit loss of persisted-record Read authority is not a failed
             // refresh. Retire the existing surface, including its children,

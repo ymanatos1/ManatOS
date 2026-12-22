@@ -1,4 +1,3 @@
-import { resolveMetadataText } from '@manatos/shared/modern';
 import { renderNativeComponent } from '../native-template.js';
 import type { MetadataLanguage } from '@manatos/shared/modern';
 import {
@@ -7,7 +6,6 @@ import {
   uiRichTooltipOwnsAttribute,
   decorateUiRelatedCell,
   type UiListColumn,
-  UI_ENTRY_RELATED_VIEW_ACTION_FIELD,
   type UiFieldBehavior,
   type UiFieldReferences,
 } from '@manatos/shared-ui';
@@ -25,12 +23,10 @@ export function renderListCell(
   selectorPrimary = false,
 ): string {
   const html =
-    field === UI_ENTRY_RELATED_VIEW_ACTION_FIELD
-      ? `<button type="button" class="manatos-list-btn" data-entry-related-view-row>${resolveMetadataText('@UIS.ListView', language)}</button>`
-      : selectorPrimary && behavior
-        ? behavior.formatSelectorHtml(value, language, row, references)
-        : (behavior?.formatHtml(value, language, row, references, behavior.isPrimaryField) ??
-          escapeFieldHtml(value ?? '—'));
+    selectorPrimary && behavior
+      ? behavior.formatSelectorHtml(value, language, row, references)
+      : (behavior?.formatHtml(value, language, row, references, behavior.isPrimaryField) ??
+        escapeFieldHtml(value ?? '—'));
   // Selector labels are explicitly formatted by their Field; never infer semantics from HTML.
   const valueHtml = selectorPrimary
     ? `<strong class="manatos-list-selector-name">${html}</strong>`

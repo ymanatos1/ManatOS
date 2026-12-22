@@ -83,13 +83,23 @@ function detectWiring(kind) {
           ? /new\s+Ctx2UiEntryPageRuntime\s*\(/.test(main) &&
             /mountCtx2EntryPageHost\s*\(/.test(main)
           : /new\s+Ctx2UiEntryPageRuntime\s*\(/.test(ngPage) &&
-            /\[nativeRuntime\]="nativeEntryRuntime\(\)"/.test(mainHtml),
+            /displayedEntryRuntime\s*=\s*computed\([\s\S]*?this\.nativeEntryRuntime\(\)[\s\S]*?runtime\?\.isActive[\s\S]*?root\.context\.getNode\(runtime\.levelPath\) === runtime\.surface\.level/.test(
+              main,
+            ) &&
+            /@if \(displayedEntryRuntime\(\); as entryRuntime\)\s*\{\s*@for \(ownedEntry of \[entryRuntime\]; track ownedEntry\)\s*\{\s*<manatos-entry-page-host[^>]*\[nativeRuntime\]="ownedEntry"/.test(
+              mainHtml,
+            ),
       list:
         kind === 'ejs'
           ? /mountCtx2ListPageHost\s*\(/.test(main) &&
             /new\s+Ctx2UiListRuntime\s*\(/.test(nativeList)
           : /new\s+Ctx2UiListRuntime\s*\(/.test(ngPage) &&
-            /\[nativeRuntime\]="nativeListRuntime\(\)"/.test(mainHtml),
+            /displayedListRuntime\s*=\s*computed\([\s\S]*?this\.nativeListRuntime\(\)[\s\S]*?runtime\?\.isActive[\s\S]*?root\.context\.getNode\(runtime\.levelPath\) === runtime\.surface\.level/.test(
+              main,
+            ) &&
+            /@if \(displayedListRuntime\(\); as listRuntime\)\s*\{\s*@for \(ownedList of \[listRuntime\]; track ownedList\)[\s\S]*?<manatos-list-page-host[^>]*\[nativeRuntime\]="ownedList"/.test(
+              mainHtml,
+            ),
       popup:
         kind === 'ejs'
           ? /new\s+EjsUiSurfaceManager\s*\(\s*state\.(?:nativeRoot|ctx2Root)\s*,/.test(main)

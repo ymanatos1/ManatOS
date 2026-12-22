@@ -4,6 +4,10 @@ import {
   type DocumentationBrowserHost,
   type DocumentationLocation,
   type UiPageIdentity,
+  type UiPageRoute,
+  type UiPageRecoveryContent,
+  type UiSurfaceRecoveryCapability,
+  uiOrdinaryPageRecovery,
 } from '@manatos/shared-ui';
 
 export interface PageHostOptions {
@@ -21,17 +25,20 @@ export function renderPageHost(options: PageHostOptions): string {
  * the Documentation instance attached to it.
  */
 export interface MountedPageHost {
+  readonly recovery: UiSurfaceRecoveryCapability;
   getDocumentationLocation(): DocumentationLocation | null;
   navigateDocumentation(location: DocumentationLocation): void;
   hasDocumentation(): boolean;
   present(page: UiPageIdentity, html: string, location?: DocumentationLocation | null): void;
   waitUntilStyled(page: UiPageIdentity): Promise<void>;
+  retire(): void;
   destroy(): void;
 }
 
 export function mountPageHost(
   scope: ParentNode = document,
   documentationLocationChanged?: (location: DocumentationLocation) => void,
+  ordinaryPage?: () => { route: UiPageRoute; content?: UiPageRecoveryContent | undefined } | null,
 ): MountedPageHost {
   const content = scope.querySelector<HTMLElement>('[data-manatos-page-host]');
   if (!content) throw new Error('EJS1 PageHost is not mounted.');
@@ -61,6 +68,13 @@ export function mountPageHost(
   mountDocumentation();
 
   return {
+    recovery: uiOrdinaryPageRecovery(() => {
+      const current = ordinaryPage?.();
+      if (!current || destroyed || !content.isConnected) return null;
+      const { page } = current.route;
+      if (lastPageKey !== null && lastPageKey !== page.folder + '/' + page.name) return null;
+      return { route: current.route, content: current.content ?? documentationHost?.recovery };
+    }),
     getDocumentationLocation: () =>
       documentationHost?.getLocation() ?? pendingDocumentationLocation,
     hasDocumentation: () => documentationHost !== null,
@@ -136,6 +150,14 @@ export function mountPageHost(
           else pendingDocumentationLocation = location;
         }
       }
+    },
+    retire(): void {
+      documentationHost?.destroy();
+      documentationHost = null;
+      pendingDocumentationLocation = null;
+      lastHtml = null;
+      lastPageKey = null;
+      content.replaceChildren();
     },
     destroy(): void {
       if (destroyed) return;

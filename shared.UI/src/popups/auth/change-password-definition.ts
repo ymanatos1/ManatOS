@@ -3,6 +3,7 @@ import type { UiPopupDefinition } from '../popup-definition.js';
 /** Authenticated password change uses the same one-level semantic popup as reset. */
 export const CHANGE_PASSWORD_POPUP: UiPopupDefinition = {
   id: 'auth.changePassword',
+  recovery: 'excluded',
   presentation: { variant: 'change' },
   showLanguageSelection: true,
   allowFontScale: true,

@@ -19,9 +19,9 @@
 
 /* Keep private popup owners mounted during session verification, but do not
  * expose their controls or give their hidden modals keyboard ownership. */
-body.session-verification-pending > .ejs-semantic-popup-backdrop,
-body.session-verification-pending > .ejs-picture-editor-backdrop,
-body.session-verification-pending > [data-manatos-transient-overlay] {
+body.session-verification-pending:not(.session-reconnecting) > .ejs-semantic-popup-backdrop,
+body.session-verification-pending:not(.session-reconnecting) > .ejs-picture-editor-backdrop,
+body.session-verification-pending:not(.session-reconnecting) > [data-manatos-transient-overlay] {
   display: none !important;
 }
 

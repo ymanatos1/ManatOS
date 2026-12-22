@@ -106,10 +106,22 @@ textarea {
 .ejs1-account-menu-host {
   position: relative;
 }
+.header .header-account-username {
+  position: absolute;
+  inset-inline: 0;
+  top: calc(100% + 0.15rem);
+  color: var(--manatos-header-text);
+  font-size: calc(0.75rem * var(--manatos-font-scale));
+  line-height: 1.2;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .ejs1-account-menu {
   position: absolute;
   right: 0;
-  top: calc(100% + 0.4rem);
+  top: calc(100% + 1.4rem);
   z-index: 2600;
   width: max-content;
   min-width: min(245px, calc(100vw - 2rem));

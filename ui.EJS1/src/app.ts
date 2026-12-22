@@ -138,8 +138,8 @@ function copyProxyResponseHeaders(upstream: Response, response: express.Response
   // API Set-Cookie headers into the trusted EJS1 browser origin.
 }
 
-function createInitialApplicationState(): Ctx2ApplicationState {
-  return new Ctx2ApplicationState('EJS', '1', createTransientUiStateRuntime());
+function createInitialApplicationState(runtimeMode: string): Ctx2ApplicationState {
+  return new Ctx2ApplicationState('EJS', '1', createTransientUiStateRuntime(), runtimeMode);
 }
 
 function appendClientRuntimeDiagnostic(event: unknown): void {
@@ -243,6 +243,7 @@ export function createUiApp(
         | 'publicBaseUrl'
         | 'allowAdminEmailVerification'
         | 'uiPort'
+        | 'uiEnvironment'
       >
     >,
 ): Express {
@@ -378,7 +379,8 @@ export function createUiApp(
     request: express.Request,
     response: express.Response,
   ): Promise<void> => {
-    const state = createInitialApplicationState();
+    const uiEnvironment = config.uiEnvironment ?? config.nodeEnv;
+    const state = createInitialApplicationState(uiEnvironment);
     // SSR state is request-scoped; none of its subscriptions/endurance/runtime
     // must survive the HTTP response or be shared with another visitor.
     try {
@@ -545,6 +547,7 @@ export function createUiApp(
 
       response.status(status).render('index', {
         shell,
+        uiEnvironment,
 
         preferences: renderPreferences({
           theme: DEFAULT_UI_THEME,

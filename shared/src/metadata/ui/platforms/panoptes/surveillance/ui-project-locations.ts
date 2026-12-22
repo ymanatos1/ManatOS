@@ -49,14 +49,21 @@ export const sysBOProjectLocationsUIMetadata: SysBOUIMetadata = {
       generalTab([
         { kind: 'field', field: 'name', span: 8 },
         { kind: 'field', field: 'enabled', span: 4 },
-        { kind: 'field', field: 'projectId' },
-        { kind: 'field', field: 'addressLine' },
-        { kind: 'field', field: 'city' },
-        { kind: 'field', field: 'postalCode' },
-        { kind: 'field', field: 'country' },
-        { kind: 'field', field: 'timeZone' },
+        { kind: 'field', field: 'projectId', span: 6 },
+        { kind: 'break' },
         { kind: 'field', field: 'description', span: 12 },
       ]),
+      tab('address', '@EN.manatos.contacts.addresses.label.Address', 20, {
+        icon: 'geo-alt',
+        layout: 'form',
+        content: [
+          { kind: 'field', field: 'addressLine', span: 12 },
+          { kind: 'field', field: 'city' },
+          { kind: 'field', field: 'postalCode' },
+          { kind: 'field', field: 'country' },
+          { kind: 'field', field: 'timeZone' },
+        ],
+      }),
       tab('posts', '@EN.platforms.panoptes.posts.pluralLabel.Posts', 100, {
         icon: 'list',
         layout: 'summary',

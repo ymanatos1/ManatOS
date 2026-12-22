@@ -35,9 +35,21 @@ export class PageHost implements OnDestroy {
   private pendingDocumentationLocation: DocumentationLocation | null = null;
 
   private loadRevision = 0;
+  private presented: UiPageIdentity | null = null;
+
+  recoveryPage(page: UiPageIdentity) {
+    if (
+      !this.presented ||
+      this.presented.folder !== page.folder ||
+      this.presented.name !== page.name
+    )
+      return null;
+    return { content: this.documentationHost?.recovery };
+  }
 
   ngOnDestroy(): void {
     this.loadRevision += 1;
+    this.presented = null;
     this.documentationHost?.destroy();
     this.documentationHost = null;
   }
@@ -74,6 +86,7 @@ export class PageHost implements OnDestroy {
     context: UiPageTemplateContext,
   ): Promise<void> {
     const revision = ++this.loadRevision;
+    this.presented = null;
 
     try {
       const html = await renderUiPage(this.source, page, context);
@@ -113,6 +126,7 @@ export class PageHost implements OnDestroy {
     ensureUiPageStylesheet(page);
 
     host.innerHTML = html;
+    this.presented = page;
 
     const documentation = host.querySelector<HTMLElement>('[data-documentation-browser]');
 

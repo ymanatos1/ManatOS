@@ -28,6 +28,7 @@ export const sysBOProjectsUIMetadata: SysBOUIMetadata = {
             { kind: 'field', field: 'name' },
             { kind: 'field', field: 'contractorCompanyId' },
             { kind: 'field', field: 'customerCompanyId' },
+            { kind: 'field', field: 'assignedToCompanyId' },
             { kind: 'field', field: 'enabled' },
           ]),
         ],
@@ -36,9 +37,15 @@ export const sysBOProjectsUIMetadata: SysBOUIMetadata = {
   },
   list: {
     common: {
-      visibleFields: ['name', 'contractorCompanyId', 'customerCompanyId', 'enabled'],
+      visibleFields: [
+        'name',
+        'contractorCompanyId',
+        'customerCompanyId',
+        'assignedToCompanyId',
+        'enabled',
+      ],
       filterFields: ['name'],
-      sortableFields: ['name', 'contractorCompanyId', 'customerCompanyId'],
+      sortableFields: ['name', 'contractorCompanyId', 'customerCompanyId', 'assignedToCompanyId'],
       addAction: standardAddAction(),
       rowActions: { quickView: standardQuickViewAction('sys-projects') },
     },
@@ -50,11 +57,14 @@ export const sysBOProjectsUIMetadata: SysBOUIMetadata = {
       generalTab([
         { kind: 'field', field: 'name', span: 8 },
         { kind: 'field', field: 'enabled', span: 4 },
+        { kind: 'field', field: 'description', span: 12 },
+        { kind: 'field', field: 'instructions', span: 12 },
         { kind: 'field', field: 'contractorCompanyId' },
         { kind: 'field', field: 'customerCompanyId' },
+        { kind: 'field', field: 'assignedToCompanyId', span: 6 },
+        { kind: 'break' },
         { kind: 'field', field: 'validFrom' },
         { kind: 'field', field: 'validUntil' },
-        { kind: 'field', field: 'description', span: 12 },
       ]),
       tab(
         'locations',

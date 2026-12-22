@@ -2,6 +2,8 @@ import {
   evaluateExpressionAsyncScoped as evaluateExpressionAsync,
   recordEvalEnvironment,
   projectCalculatedRecord,
+  createRelatedFieldResolver,
+  allSysBOMetadata,
   type EntityResolver,
   type SysBOEntity,
   type SysBOMetadata,
@@ -68,6 +70,17 @@ export async function materializePersistedCalculations<T extends SysBOEntity>(
             scope: fields,
             capabilities: ['pure', 'clock', 'ctx', 'entityResolver'],
             entityResolver,
+            relatedFieldResolver: createRelatedFieldResolver(
+              (provenance) => (provenance.owner === fields ? metadata.key : undefined),
+              (key) =>
+                key === metadata.key
+                  ? (metadata as unknown as SysBOMetadata<SysBOEntity>)
+                  : apiContextRuntime.hasSelectedRuntime()
+                    ? (apiContextRuntime.entityMetadata(key) as unknown as
+                        SysBOMetadata<SysBOEntity> | undefined)
+                    : (allSysBOMetadata[key as keyof typeof allSysBOMetadata] as
+                        SysBOMetadata<SysBOEntity> | undefined),
+            ),
           },
           caller,
           { environment: recordEvalEnvironment },

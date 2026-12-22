@@ -11,10 +11,8 @@
 <!-- Only the central surfaces host knows how to instantiate individual popups. -->
 <manatos-surfaces-host
   [nativeRoot]="state.nativeRoot"
-  [style.display]="workspaceVerificationPending() && !outageReSignInReady() ? 'none' : null"
-  [attr.inert]="workspaceVerificationPending() && !outageReSignInReady() ? '' : null"
-  [class.session-outage-reauthentication]="outageReSignInReady()"
-  [outageRecoveryLanguage]="outageReSignInReady() ? currentLanguage() : null"
+  [style.display]="workspaceVerificationPending() && !reconnecting() ? 'none' : null"
+  [attr.inert]="workspaceVerificationPending() ? '' : null"
   [busyRuntime]="busy"
   [debuggerAllowed]="debuggerAllowed()"
   [externalProvidersLoader]="loadExternalProviders"
@@ -66,6 +64,7 @@
 }
 
 <manatos-shell
+  [attr.inert]="reconnecting() ? '' : null"
   [language]="currentLanguage().id === 'el' ? 'EL' : 'EN'"
   [workspaceNavigationCollapsed]="workspaceNavigationCollapsed()"
   [workspaceNavigationAvailable]="workspaceNavigationAvailable()"
@@ -81,11 +80,11 @@
     "
     [apiStatus]="apiHeaderStatus()"
     [apiFailureCount]="bootstrap().consecutiveFailures"
-    [signedIn]="signedIn() || sessionStatus() === 'interrupted'"
+    [signedIn]="signedIn() || sessionStatus() === 'interrupted' || reconnecting()"
     [accountSessionStatus]="accountSessionStatus()"
     [accountName]="accountIdentity()?.name ?? multilingual().Account"
     [accountRole]="accountIdentity()?.role ?? ''"
-    [accountPhotoUrl]="signedIn() ? accountPhotoUrl() : null"
+    [accountPhotoUrl]="signedIn() || reconnecting() ? accountPhotoUrl() : null"
     [accountOpen]="openMenu() === 'account'"
     (loginRequested)="openSignIn()"
     (registerRequested)="openRegister()"
@@ -139,7 +138,7 @@
   />
 
   <manatos-workspace>
-    @if (systemOutage()) {
+    @if (systemOutage() && !outageCapturePending()) {
       <section class="system-unavailable" role="alert" aria-live="assertive">
         <div class="system-unavailable-body">
           <i class="bi bi-wifi-off system-unavailable-icon" aria-hidden="true"></i>
@@ -168,7 +167,7 @@
       </section>
     }
     <manatos-page
-      [style.display]="workspaceVerificationPending() ? 'none' : null"
+      [style.display]="workspaceVerificationPending() && !reconnecting() ? 'none' : null"
       [attr.inert]="workspaceVerificationPending() ? '' : null"
       [presentation]="pagePresentation()"
       [language]="workspacePresentationLanguage().id === 'el' ? 'EL' : 'EN'"
@@ -206,45 +205,51 @@
 
       <div page-content>
         <ng-template #entryPageTemplate let-route>
-          <manatos-entry-page-host
-            [parentLevelPath]="entryParentLevelPath()"
-            [inspectorAllowed]="debuggerAllowed()"
-            [nativeRoot]="state.nativeRoot"
-            [nativeRuntime]="nativeEntryRuntime()"
-            [nativeParent]="nativeEntryParent()"
-            [entityKey]="route.entityKey"
-            [recordId]="route.recordId"
-            [showEntryActions]="route.path !== '/account'"
-            (dismissed)="closeEntryPage($event === 'saved')"
-            (saved)="
-              openSavedEntryPage(route.entityKey, $event.record, $event.notice, $event.close)
-            "
-            [titleUIViewRequest]="entryUIViewRequest()"
-            (titleUIViewError)="setEntryUIViewError(route.path, $event)"
-            (captionChanged)="rememberEntryCaption(route, $event)"
-            (changeReportRequested)="openEntryChangeReport($event)"
-            [permissions]="state.entityCapabilitiesFor(route.entityKey)"
-            [language]="workspacePresentationLanguage().id === 'el' ? 'EL' : 'EN'"
-          />
-        </ng-template>
-        @if (displayedListEntityKey(); as entityKey) {
-          @for (ownedEntity of [entityKey]; track ownedEntity) {
-            <div [hidden]="!!entryPageRoute()">
-              <manatos-list-page-host
+          @if (displayedEntryRuntime(); as entryRuntime) {
+            @for (ownedEntry of [entryRuntime]; track ownedEntry) {
+              <manatos-entry-page-host
+                [parentLevelPath]="entryParentLevelPath()"
+                [inspectorAllowed]="debuggerAllowed()"
                 [nativeRoot]="state.nativeRoot"
-                [nativeRuntime]="nativeListRuntime()"
-                [entityKey]="ownedEntity"
-                [canCreate]="canCreateEntry(ownedEntity)"
-                (createRequested)="createEntryFromList(ownedEntity)"
-                [language]="displayedListLanguage()"
-              />
-            </div>
-            @if (entryPageRoute(); as route) {
-              <ng-container
-                [ngTemplateOutlet]="entryPageTemplate"
-                [ngTemplateOutletContext]="{ $implicit: route }"
+                [nativeRuntime]="ownedEntry"
+                [nativeParent]="nativeEntryParent()"
+                [entityKey]="route.entityKey"
+                [recordId]="route.recordId"
+                [showEntryActions]="route.path !== '/account'"
+                (dismissed)="closeEntryPage($event === 'saved')"
+                (saved)="
+                  openSavedEntryPage(route.entityKey, $event.record, $event.notice, $event.close)
+                "
+                [titleUIViewRequest]="entryUIViewRequest()"
+                (titleUIViewError)="setEntryUIViewError(route.path, $event)"
+                (captionChanged)="rememberEntryCaption(route, $event)"
+                (changeReportRequested)="openEntryChangeReport($event)"
+                [permissions]="state.entityCapabilitiesFor(route.entityKey)"
+                [language]="workspacePresentationLanguage().id === 'el' ? 'EL' : 'EN'"
               />
             }
+          }
+        </ng-template>
+        @if (displayedListEntityKey(); as entityKey) {
+          @if (displayedListRuntime(); as listRuntime) {
+            @for (ownedList of [listRuntime]; track ownedList) {
+              <div [hidden]="!!entryPageRoute()">
+                <manatos-list-page-host
+                  [nativeRoot]="state.nativeRoot"
+                  [nativeRuntime]="ownedList"
+                  [entityKey]="entityKey"
+                  [canCreate]="canCreateEntry(entityKey)"
+                  (createRequested)="createEntryFromList(entityKey)"
+                  [language]="displayedListLanguage()"
+                />
+              </div>
+            }
+          }
+          @if (entryPageRoute(); as route) {
+            <ng-container
+              [ngTemplateOutlet]="entryPageTemplate"
+              [ngTemplateOutletContext]="{ $implicit: route }"
+            />
           }
         } @else if (entryPageRoute(); as route) {
           <ng-container

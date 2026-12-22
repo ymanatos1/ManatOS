@@ -4,7 +4,10 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { uiEntryResolveLayout } from '@manatos/shared-ui';
 import { entryLayoutFixture } from '../../shared.UI/test/support/entry-form-fixtures.mjs';
-import { openLayoutBrowser } from '../../shared.UI/test/support/entry-form-chromium.mjs';
+import {
+  openLayoutBrowser,
+  skipHeadlessBrowserTests,
+} from '../../shared.UI/test/support/entry-form-chromium.mjs';
 
 /** Vitest transpiles raw Angular source without the Angular AOT input-signal transform.
  * JIT TestBed cannot reliably instantiate these input.required() layout renderers.
@@ -21,7 +24,9 @@ const load = async (browser: Awaited<ReturnType<typeof openLayoutBrowser>>, html
   );
 };
 
-describe('NG1 form layout — Angular template contract and browser geometry', () => {
+const describeBrowser = describe.skipIf(skipHeadlessBrowserTests);
+
+describeBrowser('NG1 form layout — Angular template contract and browser geometry', () => {
   it('retains first-class Field, group, break and spacer slots without extra grid boxes', async () => {
     expect(source('EntryLayout.html')).toContain(
       'ngComponentOutlet="renderer(item.kind); inputs: { item: item }"',

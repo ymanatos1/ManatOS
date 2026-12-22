@@ -1,8 +1,9 @@
 import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 const testDirectory = dirname(fileURLToPath(import.meta.url));
 const source = (path: string) => readFile(resolve(testDirectory, '..', '..', path), 'utf8');
@@ -56,7 +57,7 @@ describe('system connectivity watchdog', () => {
     expect(traffic).toContain('state.pollInFlight = false');
   });
 
-  it('counts transport rejection only, not an HTTP error response, as connectivity failure', async () => {
+  it('distinguishes transport responses from explicit API unavailability and requires API recovery', async () => {
     const bootstrap = await source('public/js/runtime/bootstrap-runtime.js');
     const traffic = await source('public/js/debugger/api-traffic.js');
 
@@ -74,5 +75,57 @@ describe('system connectivity watchdog', () => {
     const trafficErrorCheck = traffic.indexOf('if (!response.ok)', trafficSuccess);
     expect(trafficSuccess).toBeGreaterThan(-1);
     expect(trafficErrorCheck).toBeGreaterThan(trafficSuccess);
+    expect(bootstrap).toContain("reportFailure?.('api-health')");
+    expect(bootstrap).toContain("reportSuccess?.('api-health')");
+
+    // Exercise the real watchdog with a minimal browser host. The UI server
+    // remains reachable throughout the simulated API outage.
+    const watchdog = await source('public/js/shell/system-connectivity.js');
+    const capture = vi.fn(async () => true);
+    const assign = vi.fn();
+    let apiAlive = false;
+    const fetch = vi.fn(async () => ({ ok: true, json: async () => ({ alive: apiAlive }) }));
+    const connectivity = runInNewContext(`${watchdog}\nwindow.ManatOS.connectivity`, {
+      window: {
+        ManatOS: { workspaceRecovery: { markUnavailableAndDispose: capture } },
+        dispatchEvent: vi.fn(),
+      },
+      document: {
+        addEventListener: vi.fn(),
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        documentElement: { dataset: {} },
+      },
+      CustomEvent,
+      HTMLElement: class {},
+      HTMLButtonElement: class {},
+      fetch,
+      location: { assign },
+    }) as {
+      reportFailure(source: string): void;
+      reportSuccess(source: string): void;
+      readonly unavailable: boolean;
+      requestRetry(): Promise<boolean>;
+    };
+
+    connectivity.reportFailure('api-health');
+    connectivity.reportSuccess('api-health');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      connectivity.reportFailure('api-health');
+      connectivity.reportSuccess('ui-health');
+      connectivity.reportSuccess('api-traffic');
+    }
+    expect(connectivity.unavailable).toBe(false);
+    connectivity.reportFailure('api-health');
+    expect(connectivity.unavailable).toBe(true);
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(await connectivity.requestRetry()).toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(assign).not.toHaveBeenCalled();
+
+    apiAlive = true;
+    expect(await connectivity.requestRetry()).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(assign).toHaveBeenCalledWith('/?auth=signin');
   });
 });

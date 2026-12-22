@@ -92,7 +92,7 @@ export class ListRow {
       if (
         event instanceof MouseEvent &&
         target instanceof Element &&
-        target.closest('a[data-uis-entry-own-link], [data-entry-related-view-row]')
+        target.closest('a[data-uis-entry-own-link]')
       ) {
         event.preventDefault();
         this.embeddedRowOpen.emit(embedded);

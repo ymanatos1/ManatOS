@@ -14,6 +14,9 @@ import {
 } from '../expressions/resolver.js';
 import { Ctx2Node } from './ctx2.js';
 import { ExpressionEvaluationError } from '../expressions/diagnostics.js';
+import { createRelatedFieldResolver } from '../metadata/bo/related-entry-resolution.js';
+import type { SysBOMetadata } from '../metadata/bo/types.js';
+import type { SysBOEntity } from '../domain/entities.js';
 import type { MemberLookup } from '../values/structural-lookup.js';
 import type { EvaluatedSemanticOperand } from '../expressions/operand-preparation.js';
 import {
@@ -500,6 +503,53 @@ export function createCtx2ReadScopedEnvironment(
       : undefined;
   };
   return {
+    resolveRelatedField(value, origin, field, execution) {
+      const { scope } = validate(execution.root, execution.scope);
+      const catalogue = scope.getNode('$entities');
+      if (!catalogue) throw new ExpressionEvaluationError('Entity catalogue unavailable.');
+      requireReadAccess(catalogue, access);
+      const entityNode = (key: string) =>
+        catalogue.getChildren().find((node) => node.getChild('key')?.getValue() === key);
+      const resolver = createRelatedFieldResolver(
+        (member) => {
+          const owner = member.owner;
+          if (!(owner instanceof Ctx2Node) || typeof member.member !== 'string') return undefined;
+          requireReadAccess(owner, access);
+          const physicalField = owner.getChild(member.member);
+          if (!physicalField || physicalField.getKind() !== 'field') return undefined;
+          requireReadAccess(physicalField, access);
+          const parent = owner.getParent();
+          if (
+            parent?.getName() === 'collectionItemDraft' &&
+            (owner.getName() === 'current' || owner.getName() === 'original')
+          ) {
+            const key = parent.getChild('entityKey')?.getValue();
+            return typeof key === 'string' ? key : undefined;
+          }
+          const level = parent?.getParent();
+          const entityName =
+            parent?.getKind() === 'ui-data' && level?.getKind() === 'ui-level'
+              ? level.getNode('.control.invocation.entityName')?.getValue()
+              : owner.getName() === 'fields' && parent?.getName() === 'user'
+                ? parent.getChild('entityName')?.getValue()
+                : undefined;
+          const key =
+            typeof entityName === 'string'
+              ? catalogue.getChild(entityName)?.getChild('key')?.getValue()
+              : undefined;
+          return typeof key === 'string' ? key : undefined;
+        },
+        (key) => {
+          const node = entityNode(key);
+          if (!node) return undefined;
+          requireReadAccess(node, access);
+          const metadata = node.getChild('metadata');
+          if (!metadata) return undefined;
+          return { ...(metadata.snapshotValue() as SysBOMetadata<SysBOEntity>), key };
+        },
+      );
+      return resolver(value, origin, field, execution);
+    },
     validateEvaluation(root, scope) {
       const nodes = validate(root, scope);
       requireReadAccess(nodes.scope, access);

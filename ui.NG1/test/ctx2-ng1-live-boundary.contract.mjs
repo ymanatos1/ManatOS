@@ -29,7 +29,7 @@ test('original NG1 popup outlet receives exactly the native root and Page regist
   assert.match(app, /afterNextRender\(\s*\(\)\s*=>\s*\{\s*this\.syncNativePage\(\);/);
   assert.match(
     app,
-    /this\.nativePageReady = true;\s*this\.requestProtectedSignIn\(\);\s*if \(resetToken !== null\)/,
+    /this\.nativePageReady = true;[\s\S]*?this\.requestProtectedSignIn\(\);\s*if \(resetToken !== null\)/,
   );
   assert.match(
     app,
@@ -40,11 +40,19 @@ test('original NG1 popup outlet receives exactly the native root and Page regist
 test('NG1 template passes exact physical Page/List/Entry owners, never a legacy sibling', () => {
   assert.match(
     html,
-    /<manatos-list-page-host[\s\S]*?\[nativeRoot\]="state\.nativeRoot"[\s\S]*?\[nativeRuntime\]="nativeListRuntime\(\)"/,
+    /@if \(displayedListRuntime\(\); as listRuntime\)\s*\{\s*@for \(ownedList of \[listRuntime\]; track ownedList\)[\s\S]*?<manatos-list-page-host[\s\S]*?\[nativeRoot\]="state\.nativeRoot"[\s\S]*?\[nativeRuntime\]="ownedList"/,
   );
   assert.match(
     html,
-    /<manatos-entry-page-host[\s\S]*?\[nativeRuntime\]="nativeEntryRuntime\(\)"[\s\S]*?\[nativeParent\]="nativeEntryParent\(\)"/,
+    /@if \(displayedEntryRuntime\(\); as entryRuntime\)\s*\{\s*@for \(ownedEntry of \[entryRuntime\]; track ownedEntry\)[\s\S]*?<manatos-entry-page-host[\s\S]*?\[nativeRuntime\]="ownedEntry"[\s\S]*?\[nativeParent\]="nativeEntryParent\(\)"/,
+  );
+  assert.match(
+    app,
+    /displayedListRuntime = computed\([\s\S]*?runtime\?\.isActive[\s\S]*?uiInvocationEntityKey\(runtime\.level\.control\.invocation\.entityName\) === entityKey[\s\S]*?root\.context\.getNode\(runtime\.levelPath\) === runtime\.surface\.level/,
+  );
+  assert.match(
+    app,
+    /displayedEntryRuntime = computed\([\s\S]*?runtime\?\.isActive[\s\S]*?runtime\.level\.control\.invocation\.recordId === route\.recordId[\s\S]*?root\.context\.getNode\(runtime\.levelPath\) === runtime\.surface\.level/,
   );
   assert.match(entryHost, /this\.entry\.bindNative\(root, runtime/);
   assert.match(entry, /parent\.level\.getChild\('level'\) === runtime\.surface\.level/);
@@ -114,6 +122,8 @@ test('P12 NG1 consumes the canonical connectivity status and retains but blocks 
     /this\.setSessionStatus\('unverified'\);\s*this\.state\.setUserSession\('unverified'\)/,
   );
   assert.match(app, /this\.workspaceSuspended\(\) && this\.sessionStatus\(\) !== 'interrupted'/);
+  assert.match(app, /this\.busy\.updateReconnection\(/);
+  assert.match(html, /<manatos-shell\s+\[attr\.inert\]="reconnecting\(\) \? '' : null"/);
   assert.match(
     app,
     /workspacePresentationLanguage = linkedSignal[\s\S]*?this\.workspaceVerificationPending\(\) \? null : this\.currentLanguage\(\)/,
@@ -124,28 +134,28 @@ test('P12 NG1 consumes the canonical connectivity status and retains but blocks 
   );
   assert.equal(
     (html.match(/\[attr\.inert\]="workspaceVerificationPending\(\) \? '' : null"/g) ?? []).length,
-    1,
+    2,
   );
   assert.equal(
-    (html.match(/\[style\.display\]="workspaceVerificationPending\(\) \? 'none' : null"/g) ?? [])
-      .length,
-    1,
+    (
+      html.match(
+        /\[style\.display\]="workspaceVerificationPending\(\) && !reconnecting\(\) \? 'none' : null"/g,
+      ) ?? []
+    ).length,
+    2,
   );
 });
 
-test('P14 NG1 keeps the Page owner mounted and reveals only the same-owner recovery prompt', () => {
+test('WR-07 NG1 retires the captured Page owners before fresh Sign In', () => {
   assert.doesNotMatch(html, /} @else \{\s*<manatos-page\s/);
-  assert.match(html, /\[class.session-outage-reauthentication\]="outageReSignInReady\(\)"/);
-  assert.match(
-    html,
-    /\[outageRecoveryLanguage\]="outageReSignInReady\(\) \? currentLanguage\(\) : null"/,
-  );
+  assert.doesNotMatch(html, /outageReSignInReady/);
+  assert.match(app, /this\.workspaceRecovery\.captureOutage\(\)/);
   const outage = app.slice(
     app.indexOf('private enterSystemOutage('),
     app.indexOf('async retrySystemOutage('),
   );
   assert.doesNotMatch(outage, /setRuntimeUser\(null\)/);
-  assert.match(app, /outageRecovery: recoveringOutage/);
+  assert.match(app, /this\.workspaceRecovery\.finishOutage\(\)/);
   assert.match(app, /if \(transition === 'suspend-outage'\) \{\s*this\.enterSystemOutage\(\)/);
   assert.match(app, /await verifyUiReSignIn\(/);
 });
@@ -201,23 +211,22 @@ test('COM-04 NG1 automatic and manual outage recovery share the guarded host act
     app,
     /const pendingSignOut = this\.pendingSignOut;\s*if \(pendingSignOut\) await pendingSignOut;/,
   );
-  assert.match(
-    app,
-    /if \(!pendingSignOut \|\| this\.pendingLogout \|\| this\.sessionStatus\(\) !== 'anonymous'\)/,
-  );
+  assert.match(app, /if \(this\.pendingLogout \|\| this\.sessionStatus\(\) !== 'anonymous'\)/);
   assert.match(html, /OutageAccessSuspended/);
 });
 
-test('COM-05 NG1 verifies the retained session before requiring explicit ReSignIn', () => {
+test('WR-07 NG1 confirmed outage uses capture then ordinary Sign In; transient recovery still verifies retained session', () => {
   const recovery = app.slice(
     app.indexOf('async retrySystemOutage('),
     app.indexOf('private readonly unsubscribeState'),
   );
   assert.match(
     recovery,
-    /await recoverUiRetainedSession\(\s*\(\) => this\.verifyReSignIn\(undefined, isCurrent, 'unverified'\),[\s\S]*?this\.outageReSignInRequired,\s*\)/,
+    /await this\.workspaceRecovery\.captureOutage\(\)[\s\S]*?await this\.browserAuth\.signOut\(\)[\s\S]*?this\.workspaceRecovery\.finishOutage\(\)[\s\S]*?this\.openSignIn\(\)/,
   );
-  assert.match(app, /this\.outageReSignInRequired \|\|= this\.sessionStatus\(\) === 'interrupted'/);
+  assert.doesNotMatch(recovery, /verifyReSignIn\(/);
+  assert.doesNotMatch(app, /resumeLiveWorkspace|resumeSystemOutageWorkspace/);
+  assert.match(app, /sessionRetired: async \(\) => \{[\s\S]*?await this\.signOut\(true, true\)/);
   assert.match(
     app,
     /await recoverUiRetainedSession\(\s*\(\) => this\.verifyReSignIn\(session, isCurrent, 'restoring'\)/,
@@ -237,7 +246,7 @@ test('NG1 passive expiry and restore do not request ReSignIn; explicit actions d
   );
   assert.doesNotMatch(interrupt + restore, /(?:tryOpen|open)ReSignInPopup\(|awaitReSignIn\(/);
   assert.match(restore, /this\.sessionStatus\(\) === 'interrupted' \|\|/);
-  assert.match(app, /else if \(!verified\) this\.tryOpenReSignInPopup\(\)/);
+  assert.match(app, /if \(this\.reSignInWait === waiting\) this\.tryOpenReSignInPopup\(\)/);
   assert.match(
     app,
     /intent === 'passive-expiry' \? Promise\.resolve\(false\) : this\.awaitReSignIn\(\)/,
@@ -246,4 +255,15 @@ test('NG1 passive expiry and restore do not request ReSignIn; explicit actions d
     app,
     /protected navigateAccount\(\)[\s\S]*?this\.sessionStatus\(\) === 'interrupted'[\s\S]*?this\.tryOpenReSignInPopup\(\)/,
   );
+});
+
+test('WR-07 NG1 reconstructs the native Page navigation history, not a Popup substitute', () => {
+  const op = app.slice(
+    app.indexOf('private async openRecoveryPage('),
+    app.indexOf('private beginWorkspaceDiscovery('),
+  );
+  assert.match(op, /this\.commitUiHistory\(path, true\)/);
+  assert.match(op, /this\.workspaceRecovery\.recordPage\(path\)/);
+  assert.match(op, /this\.reconcileListEntryNavigation\(path\)/);
+  assert.match(op, /this\.syncNativePage\(undefined, true\)/);
 });

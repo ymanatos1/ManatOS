@@ -1,4 +1,5 @@
 import {
+  ChangeDetectorRef,
   Component,
   computed,
   ElementRef,
@@ -8,6 +9,7 @@ import {
   OnDestroy,
   ViewEncapsulation,
   effect,
+  forwardRef,
   inject,
   input,
   output,
@@ -63,7 +65,10 @@ class EntryViewRenderErrorHandler implements ErrorHandler {
 @Component({
   selector: 'manatos-entry-page-host',
   standalone: true,
-  providers: [EntryContext, { provide: ErrorHandler, useClass: EntryViewRenderErrorHandler }],
+  providers: [
+    forwardRef(() => EntryContext),
+    { provide: ErrorHandler, useClass: EntryViewRenderErrorHandler },
+  ],
   encapsulation: ViewEncapsulation.None,
   imports: [
     EntryTabs,
@@ -203,6 +208,7 @@ export class EntryPageHost implements OnDestroy {
   }
   protected readonly entry = inject(EntryContext);
   private readonly element = inject(ElementRef<HTMLElement>);
+  private readonly changeDetector = inject(ChangeDetectorRef);
   /** Form readiness includes its first physical Angular render, not optional collections. */
   protected readonly initialRenderReady = signal(false);
   protected presentedRecord() {
@@ -344,7 +350,7 @@ export class EntryPageHost implements OnDestroy {
         this.entry.reportUIViewRenderError(error);
       }
     });
-    effect(() => {
+    effect((onCleanup) => {
       const root = this.nativeRoot();
       const runtime = this.nativeRuntime();
       const parent = this.nativeParent();
@@ -359,6 +365,19 @@ export class EntryPageHost implements OnDestroy {
         parentLevelPath: this.parentLevelPath(),
         mode: this.entryMode(),
       });
+      const unbindRenderer = runtime.content?.bindRecoveryRenderer({
+        root: this.element.nativeElement,
+        ready: () =>
+          this.nativeRuntime() === runtime &&
+          runtime.isActive &&
+          this.initialRenderReady() &&
+          this.mountedViewReady(),
+        refresh: () => this.changeDetector.detectChanges(),
+        language: () => this.language(),
+        openRecoveryPicture: (field, files, collection) =>
+          this.entry.openPictureEditor(field, files, collection),
+      });
+      if (unbindRenderer) onCleanup(unbindRenderer);
       // Language changes reuse the same Entry. Reset physical readiness only for a new instance.
       const id = untracked(() => this.entry.level()?.control.instanceId ?? '');
       if (id !== this.readyInstance) {

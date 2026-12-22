@@ -75,7 +75,6 @@ function showDetail(
     entityKey: definition.entityKey,
     emptyText: '',
     paging: null,
-    rowViewVisible: false,
     viewLayout: 'table-list',
     sortField: definition.sortable === false ? null : state.sort.sortField,
     sortDirection: definition.sortable === false ? null : state.sort.sortDirection,
@@ -100,10 +99,7 @@ function showDetail(
     );
   } else if (expandable) updateExpandableList(mounted, child);
   else updateRelatedList(mounted, child);
-  state.detail.firstElementChild!.setAttribute(
-    'aria-colspan',
-    String(options.columns.length + (options.rowViewVisible === false ? 0 : 1)),
-  );
+  state.detail.firstElementChild!.setAttribute('aria-colspan', String(options.columns.length));
   if (parent.nextElementSibling !== state.detail) parent.after(state.detail);
   state.disposeSort?.();
   delete state.disposeSort;

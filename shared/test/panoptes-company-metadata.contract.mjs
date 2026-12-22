@@ -256,3 +256,40 @@ test('Contextual Panoptes Field rules are operation-local and preserve canonical
   assert.equal(entryPolicyValueMatches({ required: false, allowedValues: ['User'] }, null), true);
   assert.equal(entryPolicyValueMatches({ required: false, allowedValues: [] }, 'User'), false);
 });
+
+test('P01 Project roles and independent End Customer Field restrictions are declarative', () => {
+  const runtime = createRuntimeSemanticContext(MANATOS_COMPANY, platform('panoptes'));
+  const metadata = runtime.entities.sysProjects.metadata;
+  for (const [relationship, field, role] of [
+    ['contractor', 'contractorCompanyId', 'Contractor'],
+    ['customer', 'customerCompanyId', 'EndCustomer'],
+    ['assignedTo', 'assignedToCompanyId', 'GuardSupplier'],
+  ]) {
+    const selection = metadata.relationships[relationship].selection;
+    assert.equal(metadata.relationships[relationship].fields[0], field);
+    assert.equal(
+      selection.filterExpression,
+      `principalType === 'Company' && companyRole === '${role}'`,
+    );
+    assert.deepEqual(selection.createRelated.fixedValues.principalType, { value: 'Company' });
+    assert.deepEqual(selection.createRelated.fixedValues.companyRole, { value: role });
+  }
+  assert.equal(metadata.fieldDefinition.assignedToCompanyId.required, undefined);
+  for (const role of ['Admin', 'Superuser', 'User']) {
+    const subject = { role, userId: 'actor' };
+    const record = {
+      principalType: 'Company',
+      companyRole: 'EndCustomer',
+      companyRoleLocked: true,
+    };
+    assert.deepEqual(
+      panoptesIdentityFieldRestriction(subject, 'sys-principals', 'parentId', 'create', record),
+      { editable: false, required: false, readOnlyValue: null },
+    );
+    assert.equal(
+      panoptesIdentityFieldRestriction(subject, 'sys-principals', 'companyRole', 'edit', record)
+        .editable,
+      false,
+    );
+  }
+});

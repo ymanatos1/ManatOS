@@ -16,7 +16,6 @@ import { NgTemplateOutlet } from '@angular/common';
 import { ListContext } from './ListContext';
 import type { MetadataLanguage } from '@manatos/shared/modern';
 import {
-  uiEntryRelatedViewActionColumn,
   uiListColumnLayout,
   uiListNotice,
   UiDelayedActivityPresentation,
@@ -72,7 +71,6 @@ export class List implements OnDestroy {
   readonly embeddedLanguage = input<MetadataLanguage>('EN');
   readonly embeddedReferences = input<UiFieldReferences>({});
   readonly embeddedLayout = input<'panel-list' | 'table-list'>('table-list');
-  readonly embeddedViewAction = input(false);
   readonly embeddedLoading = input(false);
   /** The Entry's own loading presentation takes precedence over its child List. */
   readonly embeddedParentLoading = input(false);
@@ -99,11 +97,7 @@ export class List implements OnDestroy {
       ? (this.embeddedPaging()?.total ?? this.embeddedRows()?.length ?? 0) > 1
       : (this.context?.level()?.state.list.total ?? 0) > 1,
   );
-  protected readonly displayColumns = computed(() =>
-    this.embeddedViewAction()
-      ? [...this.embeddedColumns(), uiEntryRelatedViewActionColumn(this.embeddedLanguage())]
-      : this.embeddedColumns(),
-  );
+  protected readonly displayColumns = this.embeddedColumns;
   /** Derived from canonical List inputs; CSS distributes surplus width on resize. */
   protected readonly columnLayout = computed(() => {
     const embeddedRows = this.embeddedRows();

@@ -35,7 +35,11 @@ import {
   type UiLanguageDefinition,
   type UiRuntimeCatalogue,
 } from '@manatos/shared-ui';
-import { mountEntryFieldControls, disposeEntryFieldControls } from './fields/FieldComponents.js';
+import {
+  mountEntryFieldControls,
+  disposeEntryFieldControls,
+  retainEntryFieldInput,
+} from './fields/FieldComponents.js';
 import {
   renderEntryTabs,
   renderEntryPanels,
@@ -228,8 +232,17 @@ export interface EjsEntryHostOptions {
   languages?: () => readonly UiLanguageDefinition[];
   selectLanguage?: (language: string) => void;
   initialFontScalePercent?: () => number;
-  openReferenceViewer?: (entityKey: string, parentLevelPath: string, recordId: string) => void;
-  openValueObjectViewer?: (objectKey: string, row: Readonly<Record<string, unknown>>) => void;
+  openReferenceViewer?: (
+    entityKey: string,
+    parentLevelPath: string,
+    recordId: string,
+    source: Pick<UiEntityInvocationOpening, 'callerField' | 'callerCollection'>,
+  ) => void;
+  openValueObjectViewer?: (
+    objectKey: string,
+    row: Readonly<Record<string, unknown>>,
+    collectionKey: string,
+  ) => void;
   openReferenceCreator?: (
     entityKey: string,
     parentLevelPath: string,
@@ -1052,7 +1065,12 @@ function mountOwnedEntryPageHost(
     )
       return;
     closeQuickSelectors();
-    options.openReferenceViewer(related, runtime.levelPath, id);
+    const source =
+      event.target instanceof Element
+        ? event.target.closest<HTMLElement>('[data-entry-field], [data-entry-readonly-field]')
+        : null;
+    const callerField = source?.dataset.entryField ?? source?.dataset.entryReadonlyField;
+    options.openReferenceViewer(related, runtime.levelPath, id, { callerField });
   };
   const onReferenceBrowseCheck = (event: Event): void => {
     if (!(event instanceof CustomEvent)) return;
@@ -1344,9 +1362,11 @@ function mountOwnedEntryPageHost(
           const row = runtime.level.data.relatedCollections?.[intent.key]?.rows.find(
             (item) => item['id'] === intent.id,
           );
-          if (row) options.openValueObjectViewer?.(targetEntity, row);
+          if (row) options.openValueObjectViewer?.(targetEntity, row, intent.key);
         } else if (options.canReadEntity?.(targetEntity) !== false)
-          options.openReferenceViewer?.(targetEntity, runtime.levelPath, intent.id);
+          options.openReferenceViewer?.(targetEntity, runtime.levelPath, intent.id, {
+            callerCollection: intent.key,
+          });
         return;
       }
     }
@@ -1447,12 +1467,14 @@ function mountOwnedEntryPageHost(
       destroyHost(true);
     },
   };
+  let unbindRenderer: (() => void) | undefined;
   const destroyHost = (disposeRuntime: boolean): void => {
     if (destroyed) return;
     destroyed = true;
     // A native owner can disappear without its EJS caller invoking destroy.
     // Detach the exact-instance watch before teardown; never dispose an
     // already-deleting native node reentrantly.
+    unbindRenderer?.();
     stopNativeRetirement?.();
     stopNativeRetirement = null;
     discardEntryCredentialTransaction(element);
@@ -1516,6 +1538,19 @@ function mountOwnedEntryPageHost(
     paintInitialization();
     paint();
     if (!stillOwned()) throw new Error('Native Entry retired during interactive presentation');
+    unbindRenderer = runtime.content?.bindRecoveryRenderer({
+      root: element,
+      ready: () => stillOwned() && !physicalInvalid && !authorizationPresentationCleared,
+      refresh: () => paint(),
+      language: () => language,
+      retainInput: retainEntryFieldInput,
+      openRecoveryPicture: (field, files, collection) =>
+        pictures.handle(
+          new CustomEvent('picture-recovery', {
+            detail: { field, action: 'choose', files: [...files], collection },
+          }),
+        ),
+    });
   } catch (error) {
     destroyHost(false);
     throw error;

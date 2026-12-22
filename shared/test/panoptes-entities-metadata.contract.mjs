@@ -146,6 +146,42 @@ test('standard metadata-driven List, Entry, QuickView and inverse related collec
   }
 });
 
+test('Projects and Project locations use the requested form rows', () => {
+  const project = entities['sys-projects'];
+  assert.equal(project.metadata.fieldDefinition.instructions.type, 'string');
+  assert.equal(project.metadata.fieldDefinition.instructions.nullable, true);
+  const layout = (entity, tabId = 'general') =>
+    entity.uiMetadata.record.tabs
+      .find((tab) => tab.id === tabId)
+      .content.map((item) => (item.kind === 'field' ? [item.field, item.span ?? 6] : item.kind));
+  assert.deepEqual(layout(project), [
+    ['name', 8],
+    ['enabled', 4],
+    ['description', 12],
+    ['instructions', 12],
+    ['contractorCompanyId', 6],
+    ['customerCompanyId', 6],
+    ['assignedToCompanyId', 6],
+    'break',
+    ['validFrom', 6],
+    ['validUntil', 6],
+  ]);
+  assert.deepEqual(layout(entities['sys-project-locations']), [
+    ['name', 8],
+    ['enabled', 4],
+    ['projectId', 6],
+    'break',
+    ['description', 12],
+  ]);
+  assert.deepEqual(layout(entities['sys-project-locations'], 'address'), [
+    ['addressLine', 12],
+    ['city', 6],
+    ['postalCode', 6],
+    ['country', 6],
+    ['timeZone', 6],
+  ]);
+});
+
 test('bilingual Panoptes catalogues are independent and every declaration caption resolves', () => {
   for (const [namespace, data] of Object.entries({
     EN: PANOPTES_EN_TEXT,

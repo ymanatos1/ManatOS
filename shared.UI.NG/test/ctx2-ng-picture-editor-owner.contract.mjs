@@ -29,6 +29,7 @@ test('G3B3C native Picture Editor is a physical typed Entry child, not a second 
     picture = createNgNativePictureEditorSurface(f.root, f.entry.surface, 'logo', 2);
     assert.equal(picture.levelPath, f.entry.levelPath + '.level');
     assert.equal(picture.nodes.control.getChild('kind')?.getValue(), 'picture-editor');
+    assert.equal(picture.recoveryPolicy, 'recoverable');
     assert.equal(picture.nodes.control.getChild('host')?.getValue(), 'popup');
     assert.equal(picture.nodes.control.getChild('invocation')?.getKind(), 'ui-invocation');
     assert.equal(picture.nodes.layout.getChild('editor')?.getKind(), 'ui-layout-node');

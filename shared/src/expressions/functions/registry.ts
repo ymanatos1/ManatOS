@@ -770,21 +770,33 @@ export const expressionFunctions: ExpressionFunctionRegistry = Object.freeze({
     },
   }),
 
-  /**
-   * Follow a canonical persisted entity hierarchy through the EntityResolver.
-   *
-   * Unlike TraverseCtx(), this function never depends on a page/list snapshot.
-   * The evaluation owner supplies the starting value from its own execution
-   * scope; only the persistence-backed traversal itself requires the
-   * `entityResolver` capability. This makes the same declarative formula valid
-   * in browser-owned live calculations, API saves and background processes.
-   *
-   * Example:
-   * `TraverseEntity(parentId, 'sys-principals', 'parentId', 'id')`
-   * walks the persisted Principal parent chain and returns the terminal id.
-   * Empty starts return null. Missing rows return null. Cycles and excessive
-   * depth are explicit evaluation errors.
-   */
+  /** Read a single metadata-projected field using the EntityResolver. */
+  ReadEntityField: checked({
+    name: 'ReadEntityField',
+    capability: 'entityResolver',
+    signature: {
+      text: 'ReadEntityField(id, entityKey: string, field: string)',
+      minArguments: 3,
+      maxArguments: 3,
+      argumentTypes: ['scalar', 'string', 'string'],
+    },
+    evaluate: () => {
+      throw new ExpressionEvaluationError(
+        'ReadEntityField requires asynchronous entityResolver execution.',
+      );
+    },
+    async evaluateAsync([id, entityKey, field], context) {
+      const resolver = context.entityResolver;
+      if (!resolver)
+        throw new ExpressionEvaluationError('ReadEntityField requires an entity resolver.');
+      const record = await resolver.getById(entityKey as string, id);
+      if (!record) throw new ExpressionEvaluationError('Referenced entity entry is unavailable.');
+      return Object.hasOwn(record, field as string) ? (record[field as string] ?? null) : null;
+    },
+  }),
+  /** Follow a canonical persisted entity hierarchy through the EntityResolver.
+   * Empty starts and missing rows return null. Cycles and excessive depth are
+   * explicit evaluation errors. */
   TraverseEntity: checked({
     name: 'TraverseEntity',
     capability: 'entityResolver',

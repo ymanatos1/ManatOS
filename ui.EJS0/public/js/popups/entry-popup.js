@@ -92,7 +92,18 @@
       entityKey,
       mode,
       invocation: { ...resolvedInvocation },
-      ...(request ? { request: { ...request, fields: { ...(request.fields || {}) } } } : {}),
+      ...(request
+        ? {
+            request: {
+              ...request,
+              fields: Object.fromEntries(
+                Object.entries(request.fields || {}).filter(
+                  ([name]) => !['_csrf', '_entryToken'].includes(name),
+                ),
+              ),
+            },
+          }
+        : {}),
     });
     let resolveReady;
     const ready = new Promise((resolve) => {
@@ -681,7 +692,19 @@
       presentation: descriptor.invocation?.presentation || {},
       behavior: descriptor.invocation?.behavior || {},
       request: descriptor.request
-        ? { ...descriptor.request, fields: { ...(descriptor.request.fields || {}) } }
+        ? {
+            ...descriptor.request,
+            fields: {
+              ...(descriptor.request.fields || {}),
+              ...(String(descriptor.request.method).toUpperCase() === 'POST'
+                ? {
+                    _csrf:
+                      document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') ||
+                      '',
+                  }
+                : {}),
+            },
+          }
         : null,
     });
     if (!restored || (await restored.ready) !== true) {
@@ -719,9 +742,15 @@
     }
     if (descriptor.userChanges) {
       const form = popupEntry?.contentHost?.querySelector('form[data-v2-entry-form]');
-      window.ManatOS?.entrySurfaces
-        ?.recoveryAdapter?.(form)
-        ?.applyUserChanges?.(descriptor.userChanges);
+      const adapter = window.ManatOS?.entrySurfaces?.recoveryAdapter?.(form);
+      if (
+        (await adapter?.applyUserChanges?.(descriptor.userChanges)) !== true ||
+        (await adapter?.verifyUserChanges?.(descriptor.userChanges)) !== true
+      ) {
+        throw new Error(
+          `Could not restore changes in popup ${descriptor.title || descriptor.url}.`,
+        );
+      }
     }
     return true;
   };

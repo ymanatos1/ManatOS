@@ -2,10 +2,9 @@ import { Component, computed, inject, input } from '@angular/core';
 import { ListContext } from './ListContext';
 import { EntryContext } from '../entry/EntryContext';
 import { RichTooltip } from '../../common/RichTooltip';
-import { resolveMetadataText, type MetadataLanguage } from '@manatos/shared/modern';
+import type { MetadataLanguage } from '@manatos/shared/modern';
 import {
   createUiFieldBehavior,
-  UI_ENTRY_RELATED_VIEW_ACTION_FIELD,
   type UiFieldReferences,
   escapeFieldHtml,
   decorateUiRelatedCell,
@@ -21,7 +20,6 @@ import {
   templateUrl: './ListCell.html',
 })
 export class ListCell {
-  protected readonly relatedViewField = UI_ENTRY_RELATED_VIEW_ACTION_FIELD;
   readonly index = input.required<number>();
   readonly cellIndex = input.required<number>();
   readonly field = input.required<string>();
@@ -34,7 +32,7 @@ export class ListCell {
   readonly embeddedReferences = input<UiFieldReferences>({});
   private readonly embeddedBehavior = computed(() => {
     const entityKey = this.embeddedEntityKey();
-    return entityKey && this.field() !== UI_ENTRY_RELATED_VIEW_ACTION_FIELD
+    return entityKey
       ? createUiFieldBehavior(
           entityKey,
           this.field(),
@@ -65,9 +63,6 @@ export class ListCell {
     )
       return null;
     return `/bo/${encodeURIComponent(this.embeddedEntityKey())}/${encodeURIComponent(id)}`;
-  }
-  protected viewLabel(): string {
-    return resolveMetadataText('@CM.View', this.embeddedLanguage());
   }
   protected html(): string {
     const embedded = this.embeddedRow();

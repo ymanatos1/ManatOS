@@ -399,7 +399,7 @@ describe('Actual ManatOS Users metadata — record-local password fact, no CTX-w
       },
     } as unknown as ManatOSRuntimeRootContext);
 
-  it('keeps all 10 production calculations local and preserves target selection for every Field', () => {
+  it('keeps all 11 production calculation inputs local and preserves target selection for every Field', () => {
     const context = makeContext();
     let calculations = 0;
     for (const [entityKey, entity] of Object.entries(allManatOSObjectMetadata)) {
@@ -416,7 +416,7 @@ describe('Actual ManatOS Users metadata — record-local password fact, no CTX-w
         );
       }
     }
-    expect(calculations).toBe(10);
+    expect(calculations).toBe(11);
   });
 
   it('declares hasPassword generated/readOnly, and evaluates it as a local record input', async () => {

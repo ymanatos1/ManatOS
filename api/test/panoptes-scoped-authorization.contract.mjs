@@ -150,10 +150,15 @@ test('P3: actual Users and Principals reads are scoped identically in direct and
   ];
   for (const [id, expectedUsers, expectedPrincipals] of cases) {
     const actor = subject(id);
+    const visiblePrincipals = [...principals.values()]
+      .filter(
+        (record) => record.principalType === 'Company' || expectedPrincipals.includes(record.id),
+      )
+      .map((record) => record.id);
     await run('panoptes', async () => {
       for (const [key, records, expected] of [
         ['sys-users', users, expectedUsers],
-        ['sys-principals', principals, expectedPrincipals],
+        ['sys-principals', principals, visiblePrincipals],
       ]) {
         assert.equal(await authorization.can('read', actor, key), true);
         const before = scopeReads();
@@ -221,6 +226,10 @@ test('Production delegated writes respect committed scope even with forged cache
     panoptes: {
       'sys-users': { create: true },
       'sys-principals': { create: true },
+      'sys-projects': { create: false },
+      'sys-project-locations': { create: false },
+      'sys-posts': { create: false },
+      'sys-guards': { read: false, create: false },
     },
   });
   const forged = {
@@ -285,9 +294,16 @@ test('Production delegated writes respect committed scope even with forged cache
       const row = key === 'sys-users' ? users.get('ordinary') : principals.get('phoenix-group');
       assert.equal(await authorization.can('update', forged, key, row), false);
     }
-    assert.equal(
+    assert.deepEqual(
       authorization.refreshSessionPermissions(actor, permissions).platformEntityOverrides,
-      undefined,
+      {
+        panoptes: {
+          'sys-projects': { create: false },
+          'sys-project-locations': { create: false },
+          'sys-posts': { create: false },
+          'sys-guards': { read: false, create: false },
+        },
+      },
     );
     assert.equal(await authorization.can('update', forged, 'sys-users', users.get('s')), true);
   });
@@ -334,7 +350,7 @@ test('P3: active-platform isolation, Admin bypass, and existing ordinary User po
     );
     assert.equal(await authorization.can('delete', admin, 'sys-users', users.get('s')), true);
     assert.equal(await authorization.can('delete', admin, 'sys-users', users.get('admin')), false);
-    assert.equal(await authorization.can('read', authenticated, 'sys-guards'), true);
+    assert.equal(await authorization.can('read', authenticated, 'sys-guards'), false);
   });
   await run('panoptes', async () => {
     assert.equal(await authorization.can('read', authenticated, 'sys-users', other), true);
@@ -415,6 +431,10 @@ test('D2: record-scope revision changes with authority facts, not ordinary edits
     panoptes: {
       'sys-users': { create: true },
       'sys-principals': { create: true },
+      'sys-projects': { create: false },
+      'sys-project-locations': { create: false },
+      'sys-posts': { create: false },
+      'sys-guards': { read: false, create: false },
     },
   });
   assert.equal(revision(refresh()), revision(initial));
@@ -574,12 +594,13 @@ test('contextual reference previews enforce the same Field rules as Entry, witho
       ),
       false,
     );
-    // These are additional selection restrictions, never permission to read foreign records.
+    // Visible foreign Companies remain ineligible as delegated parents.
     assert.equal(await authorization.can('create', actor, 'sys-users'), true);
     assert.equal(
       await authorization.can('read', actor, 'sys-principals', principals.get('pentagon')),
-      false,
+      true,
     );
+    assert.equal(parent(actor, 'create', company, company, principals.get('pentagon')), false);
     assert.equal(
       parent(
         subject('admin', 'Admin'),
@@ -666,18 +687,18 @@ test('Account reports the same resolved operation scopes for every context, inde
     );
     assert.equal(
       await authorization.can('read', actor, 'sys-principals', principals.get('b')),
-      false,
+      true,
     );
     principals.set('a-superuser', { ...principals.get('a-superuser'), parentId: 'missing' });
     const changed = (await report()).find((row) => row.id === 'panoptes');
-    assert.equal(grants(changed, 'sys-principals').read, 'none');
+    assert.equal(grants(changed, 'sys-principals').read, 'scoped');
     assert.equal(grants(changed, 'sys-principals').update, 'none');
     assert.equal(grants(changed, 'sys-users').update, 'scoped'); // Account self-service remains.
     assert.equal(grants(changed, 'sys-users').create, 'none');
     assert.equal(await authorization.can('update', actor, 'sys-users', users.get('a-super')), true);
     assert.equal(
       await authorization.can('read', actor, 'sys-principals', principals.get('a')),
-      false,
+      true,
     );
   });
   await run('protocrm', async () => {
@@ -690,7 +711,7 @@ test('Account reports the same resolved operation scopes for every context, inde
   });
 });
 
-test('O02: ordinary User reads nearest company descendants and ancestors, without lateral or elevated User access', async () => {
+test('O02: ordinary User reads all Companies and scoped other Principals, without lateral or elevated User access', async () => {
   const { principals, users, store } = fixture();
   principals.set('nested', principal('nested', 'Company', 'a'));
   principals.set('nested-person', principal('nested-person', 'Person', 'nested', 'nested-user'));
@@ -702,6 +723,9 @@ test('O02: ordinary User reads nearest company descendants and ancestors, withou
       ['nested-user', ['pentagon', 'a', 'nested', 'nested-person']],
     ]) {
       const actor = subject(id, 'User');
+      const visiblePrincipals = [...principals.values()]
+        .filter((record) => record.principalType === 'Company' || visible.includes(record.id))
+        .map((record) => record.id);
       const permissions = authorization.sessionPermissions(actor);
       const authenticated = { ...actor, permissions };
       assert.equal(permissions.entityOperationScopes.panoptes['sys-principals'].read, 'scoped');
@@ -712,7 +736,7 @@ test('O02: ordinary User reads nearest company descendants and ancestors, withou
             ...principals.values(),
           ])
         ).map(({ id }) => id),
-        visible,
+        visiblePrincipals,
       );
       assert.deepEqual(
         (await authorization.filterListItems(authenticated, 'sys-users', [...users.values()])).map(
@@ -723,7 +747,7 @@ test('O02: ordinary User reads nearest company descendants and ancestors, withou
       for (const row of principals.values()) {
         assert.equal(
           await authorization.can('read', authenticated, 'sys-principals', row),
-          visible.includes(row.id),
+          visiblePrincipals.includes(row.id),
         );
         assert.equal(
           await authorization.can('update', authenticated, 'sys-principals', row),
@@ -1156,7 +1180,7 @@ test('Panoptes initial association authorizes only an owned unassociated ordinar
   });
 });
 
-test('Explicit platform record denials override creator visibility without losing initial association', async () => {
+test('Creator visibility preserves read without overriding delegated mutation boundaries or initial association', async () => {
   const { store, users, principals } = fixture();
   const authorization = new AuthorizationService(store);
   const actor = subject('s', 'Superuser', 'panoptes');
@@ -1181,7 +1205,7 @@ test('Explicit platform record denials override creator visibility without losin
     await expectRead('sys-users', pending, true);
     assert.equal(await authorization.can('update', authenticated, 'sys-users', pending), true);
     assert.equal(await authorization.can('delete', authenticated, 'sys-users', pending), true);
-    await expectRead('sys-principals', foreignPrincipal, false);
+    await expectRead('sys-principals', foreignPrincipal, true);
     assert.equal(
       await authorization.can('update', authenticated, 'sys-principals', foreignPrincipal),
       false,
@@ -1657,9 +1681,11 @@ test('P2 explanations identify the resolved Company and reuse the operation-loca
     creator: denyAll,
   });
   assert.equal(read.allows(principals.get('pentagon')), true);
-  assert.equal(read.allows(principals.get('b')), false);
+  assert.equal(read.allows(principals.get('b')), true);
+  assert.equal(read.allows(principals.get('b-ordinary')), false);
   assert.deepEqual(read.explanations, [
-    { code: 'panoptesPrincipalRead', organizationName: 'Pentagonaki' },
+    { code: 'panoptesPrincipalRead', organizationName: 'Pentagonaki', alternativePath: [0] },
+    { code: 'panoptesCompanyRead', alternativePath: [1] },
   ]);
   assert.equal(scopeReads() - before, 1);
 });
@@ -1740,7 +1766,7 @@ test('P2 explanation projections follow target identity, context, promotion and 
     );
     assert.equal(
       await authorization.can('read', actor, 'sys-principals', principals.get('b')),
-      false,
+      true,
     );
     const ordinary = subject('a-user', 'User');
     assert.equal(
@@ -2384,7 +2410,12 @@ test('PERM-05 contextual Field facts match actual record-dependent restrictions'
       condition.kind === 'delegatedUser'
         ? record.id !== actor.userId && record.role === 'User'
         : condition.values.includes(record.principalType);
-    return matched === condition.matches;
+    return (
+      matched === condition.matches &&
+      (condition.kind !== 'principalType' ||
+        !condition.companyRole ||
+        condition.companyRole.values.includes(record.companyRole) === condition.companyRole.matches)
+    );
   };
   for (const entityKey of ['sys-users', 'sys-principals']) {
     for (const mode of ['create', 'edit', 'view']) {
@@ -2707,26 +2738,28 @@ test('PERM-11 inherited explanations report the actual intersection, not a Full 
   assert.ok(guarded.explanations.every(({ code }) => code !== 'full'));
 });
 
-test('PERM-12 an admitted empty List retains None record authority and reports admission separately', async () => {
+test('PERM-12 an admitted List without organization retains Company and scoped creator visibility', async () => {
   const { principals, store } = fixture();
   principals.delete('a-superuser');
   const authorization = new AuthorizationService(store);
   const actor = subject('a-super');
   const permissions = authorization.sessionPermissions(actor);
   const key = 'sys-principals';
-  assert.equal(permissions.entityOperationScopes.panoptes[key].read, 'none');
+  assert.equal(permissions.entityOperationScopes.panoptes[key].read, 'scoped');
   const facts = permissions.entityOperationExplanations.panoptes[key].read;
   assert.ok(facts.some(({ code }) => code === 'panoptesOrganizationUnavailable'));
-  assert.ok(facts.some(({ code }) => code === 'listAdmissionOnly'));
+  assert.ok(facts.some(({ code }) => code === 'creator'));
+  assert.ok(facts.some(({ code }) => code === 'panoptesCompanyRead'));
   assert.ok(isPermissionExplanations(facts));
   await run('panoptes', async () => {
     assert.equal(await authorization.can('read', actor, key), true);
-    assert.equal(await authorization.can('read', actor, key, principals.get('a')), false);
+    assert.equal(await authorization.can('read', actor, key, principals.get('a')), true);
+    assert.equal(await authorization.can('read', actor, key, principals.get('a-ordinary')), false);
     const report = await authorization.userPlatformPermissions(actor, actor.userId);
     const row = report
       .find((item) => item.id === 'panoptes')
       .entities.find((entity) => entity.id === key);
-    assert.equal(row.read, 'none');
+    assert.equal(row.read, 'scoped');
     assert.deepEqual(row.__fieldExplanations.read, facts);
   });
 });
@@ -2765,4 +2798,119 @@ test('PERM-12 allowed-value explanations must match the canonical Field or relat
     isPermissionExplanations([{ ...inverse, enumKey: 'SysBOUserRole', allowedValues: ['User'] }]),
     false,
   );
+});
+
+test('P01 all Companies are readable independently of Project sharing without granting foreign mutation', async () => {
+  const { principals, store } = fixture();
+  const companyRoles = new Map([
+    ['phoenix', 'Contractor'],
+    ['pentagon', 'GuardSupplier'],
+    ['customer', 'EndCustomer'],
+    ['unrelated', 'EndCustomer'],
+    ['owned', 'EndCustomer'],
+  ]);
+  for (const id of ['customer', 'unrelated', 'owned'])
+    principals.set(id, {
+      ...principal(id, 'Company', null, null, null),
+      platformId: 'panoptes',
+      ...(id === 'owned' ? { createdById: 's' } : {}),
+    });
+  const projects = rows({
+    id: 'project',
+    contractorCompanyId: 'phoenix',
+    customerCompanyId: 'customer',
+    assignedToCompanyId: 'pentagon',
+  });
+  const committedRows = store.committedAuthorizationRows;
+  store.committedAuthorizationRows = (key) =>
+    key === 'sys-projects' ? projects : committedRows(key);
+  store.committedExtensionRecord = (collection, id) =>
+    collection === 'principals_panoptes' ? { companyRole: companyRoles.get(id) } : null;
+  const auth = new AuthorizationService(store);
+  await run('panoptes', async () => {
+    for (const actor of [subject('s'), subject('ordinary', 'User'), subject('p')]) {
+      assert.equal(
+        await auth.can('read', actor, 'sys-principals', principals.get('customer')),
+        true,
+      );
+      assert.equal(
+        await auth.can('read', actor, 'sys-principals', principals.get('unrelated')),
+        true,
+      );
+      assert.equal(
+        await auth.can('update', actor, 'sys-principals', principals.get('customer')),
+        false,
+      );
+      assert.equal(
+        await auth.can('delete', actor, 'sys-principals', principals.get('customer')),
+        false,
+      );
+    }
+    assert.equal(
+      await auth.can('read', subject('s'), 'sys-principals', principals.get('owned')),
+      true,
+    );
+    assert.equal(
+      await auth.can('read', subject('p'), 'sys-principals', principals.get('owned')),
+      true,
+    );
+    const contractorPermissions = auth.sessionPermissions(subject('s'));
+    const contractorCreate =
+      contractorPermissions.entityOperationExplanations.panoptes['sys-principals'].create;
+    const supplierCreate = auth.sessionPermissions(subject('p')).entityOperationExplanations
+      .panoptes['sys-principals'].create;
+    assert.ok(
+      contractorCreate.some((fact) => fact.code === 'panoptesIndependentEndCustomerCreate'),
+    );
+    assert.ok(
+      supplierCreate.some((fact) => fact.code === 'panoptesIndependentEndCustomerCreateDenied'),
+    );
+    for (const facts of [contractorCreate, supplierCreate]) {
+      assert.ok(isPermissionExplanations(facts));
+      assert.ok(
+        !facts.some(
+          (fact) =>
+            fact.field?.fieldKey === 'parentId' &&
+            fact.field?.condition?.companyRole?.matches === true,
+        ),
+      );
+    }
+    assert.equal(
+      contractorPermissions.platforms.panoptes.capabilities.independentEndCustomerCreate,
+      undefined,
+    );
+    assert.equal(
+      effectiveUserPermissions(contractorPermissions, 'panoptes').platforms.panoptes.capabilities
+        .independentEndCustomerCreate,
+      true,
+    );
+    assert.equal(
+      effectiveUserPermissions(contractorPermissions, 'protocrm').platforms.panoptes.capabilities
+        .independentEndCustomerCreate,
+      undefined,
+    );
+    assert.equal(
+      effectiveUserPermissions(auth.sessionPermissions(subject('p')), 'panoptes').platforms.panoptes
+        .capabilities.independentEndCustomerCreate,
+      false,
+    );
+    companyRoles.set('phoenix', 'GuardSupplier');
+    const refreshed = auth.refreshSessionPermissions(subject('s'), contractorPermissions);
+    assert.strictEqual(refreshed.platforms, contractorPermissions.platforms);
+    assert.equal(
+      effectiveUserPermissions(refreshed, 'panoptes').platforms.panoptes.capabilities
+        .independentEndCustomerCreate,
+      false,
+    );
+    companyRoles.set('phoenix', 'Contractor');
+    projects.clear();
+    assert.equal(
+      await auth.can('read', subject('p'), 'sys-principals', principals.get('customer')),
+      true,
+    );
+    assert.equal(
+      await auth.can('read', subject('s'), 'sys-principals', principals.get('owned')),
+      true,
+    );
+  });
 });

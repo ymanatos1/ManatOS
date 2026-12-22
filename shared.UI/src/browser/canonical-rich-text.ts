@@ -1,5 +1,9 @@
 /** Load the shared.UI-owned editor runtime and coordinate native Field lifecycle. */
+import type { UiRecoveryRecord } from '../runtime/surface/recovery.js';
 type RichTextApi = {
+  flush(root: Element): void;
+  capture(root: Element, includeFocus: boolean): UiRecoveryRecord;
+  restore(root: Element, state: UiRecoveryRecord, current: () => boolean): Promise<void>;
   mount(root: Element): boolean;
   sync(root: Element): boolean;
   dispose(root: Element): void;
@@ -15,6 +19,25 @@ const pending = new Set<Element>();
 function editorApi(root: Element): RichTextApi | undefined {
   const owner = root.ownerDocument.defaultView as RichTextWindow | null;
   return owner?.ManatOS?.richText;
+}
+
+/** Only mounted editor owners contribute. The plain Markdown fallback
+ * has no visual editor state and uses the ordinary textarea bridge. */
+export function richTextRecovery(root: Element) {
+  const api = editorApi(root);
+  if (!api && !unavailable) throw new Error('Rich text renderer is not ready');
+  return api;
+}
+
+export async function restoreRichText(
+  root: Element,
+  state: UiRecoveryRecord,
+  current: () => boolean,
+) {
+  if (pending.has(root)) await loading;
+  const api = richTextRecovery(root);
+  if (!api || !current()) throw new Error('Rich text renderer unavailable');
+  await api.restore(root, state, current);
 }
 
 function sourceFallback(root: Element): void {

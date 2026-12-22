@@ -18,7 +18,6 @@ async function mountedList(configure = true) {
   fixture.componentRef.setInput('embeddedRows', [row]);
   fixture.componentRef.setInput('embeddedColumns', columns);
   fixture.componentRef.setInput('embeddedEntityKey', 'sys-users');
-  fixture.componentRef.setInput('embeddedViewAction', true);
   fixture.componentRef.setInput('embeddedPaging', {
     page: 1,
     pageSize: 2,
@@ -166,7 +165,7 @@ describe('NG1 / EJS1 List parity: interaction freeze during loading', () => {
     fixture.componentInstance.embeddedRowOpen.subscribe(opens);
     const heading = root.querySelector<HTMLElement>('[data-list-sort-field="name"]')!;
     const next = root.querySelector<HTMLButtonElement>('[data-list-page-action="next"]')!;
-    const view = root.querySelector<HTMLButtonElement>('[data-entry-related-view-row]')!;
+    const view = root.querySelector<HTMLAnchorElement>('[data-uis-entry-own-link]')!;
     const select = root.querySelector<HTMLSelectElement>('select')!;
 
     fixture.componentRef.setInput('embeddedLoading', true);
@@ -196,15 +195,15 @@ describe('NG1 / EJS1 List parity: interaction freeze during loading', () => {
     fixture.destroy();
   });
 
-  it('does not discard visible records or active View controls during refresh', async () => {
+  it('does not discard visible records or owning-record links during refresh', async () => {
     const { fixture, root } = await mountedList();
     const rowNode = root.querySelector('manatos-list-row');
-    const viewNode = root.querySelector('[data-entry-related-view-row]');
+    const viewNode = root.querySelector('[data-uis-entry-own-link]');
     const selectNode = root.querySelector('[data-list-rows-per-page]');
     fixture.componentRef.setInput('embeddedLoading', true);
     fixture.detectChanges();
     expect(root.querySelector('manatos-list-row')).toBe(rowNode);
-    expect(root.querySelector('[data-entry-related-view-row]')).toBe(viewNode);
+    expect(root.querySelector('[data-uis-entry-own-link]')).toBe(viewNode);
     expect(root.querySelector('[data-list-rows-per-page]')).toBe(selectNode);
     fixture.componentRef.setInput('embeddedLoading', false);
     fixture.detectChanges();

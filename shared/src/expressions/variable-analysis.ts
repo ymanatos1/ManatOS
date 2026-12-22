@@ -2,6 +2,7 @@ import type {
   CompiledExpression,
   ExpressionCapability,
   ExpressionNode,
+  ExpressionRelatedEntryNode,
   ExpressionVariableNode,
 } from './types.js';
 
@@ -16,10 +17,15 @@ import type {
 export function expressionVariables(
   compiled: CompiledExpression,
   onFunction?: (name: string, capability: ExpressionCapability) => void,
+  onRelatedEntry?: (node: ExpressionRelatedEntryNode) => void,
 ): readonly ExpressionVariableNode[] {
   const result: ExpressionVariableNode[] = [];
   const visit = (node: ExpressionNode): void => {
     switch (node.kind) {
+      case 'related-entry':
+        onRelatedEntry?.(node);
+        visit(node.source);
+        break;
       case 'variable':
         result.push(node);
         for (const member of node.members) {

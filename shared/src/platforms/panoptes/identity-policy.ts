@@ -10,6 +10,30 @@ import type {
   EntryPolicySubject,
 } from '../../policies/entry-field-policy.js';
 
+export const panoptesProjectCompanyRoles = {
+  contractorCompanyId: 'Contractor',
+  customerCompanyId: 'EndCustomer',
+  assignedToCompanyId: 'GuardSupplier',
+} as const;
+
+export function isPanoptesEndCustomer(record: EntryPolicyRecord): boolean {
+  return (
+    record.principalType === SysBOPrincipalType.Company && record.companyRole === 'EndCustomer'
+  );
+}
+
+export function panoptesCompanyHasProjects(
+  id: unknown,
+  projects: Iterable<EntryPolicyRecord>,
+): boolean {
+  if (typeof id !== 'string' || !id) return false;
+  for (const project of projects) {
+    if (Object.keys(panoptesProjectCompanyRoles).some((field) => project[field] === id))
+      return true;
+  }
+  return false;
+}
+
 export const panoptesSpecialPermissionRoles: readonly string[] = Object.freeze([
   SysBOUserRole.Superuser,
   SysBOUserRole.User,
@@ -123,10 +147,27 @@ function buildIdentityFieldCases(
       },
       enumKey: 'SysBOPrincipalType',
     },
+    {
+      field: 'parentId',
+      restriction: { editable: false, required: false, readOnlyValue: null },
+      condition: {
+        kind: 'principalType',
+        values: [SysBOPrincipalType.Company],
+        matches: true,
+        companyRole: { values: ['EndCustomer'], matches: true },
+      },
+    },
     ...parentTypesByChild.map(({ types, parents }) => ({
       field: 'parentId',
       restriction: { required: true, reference: reference(entityKey, 'parentId', parents) },
-      condition: { kind: 'principalType' as const, values: types, matches: true },
+      condition: {
+        kind: 'principalType' as const,
+        values: types,
+        matches: true,
+        ...(types[0] === SysBOPrincipalType.Company
+          ? { companyRole: { values: ['EndCustomer'], matches: false } }
+          : {}),
+      },
       enumKey: 'SysBOPrincipalType',
     })),
     // Unknown source types have no eligible parent. Not a grant to those types.
@@ -187,7 +228,17 @@ function freezeIdentityFieldCases(
               condition: Object.freeze({
                 ...condition,
                 ...(condition.kind === 'principalType'
-                  ? { values: Object.freeze([...condition.values]) }
+                  ? {
+                      values: Object.freeze([...condition.values]),
+                      ...(condition.companyRole
+                        ? {
+                            companyRole: Object.freeze({
+                              ...condition.companyRole,
+                              values: Object.freeze([...condition.companyRole.values]),
+                            }),
+                          }
+                        : {}),
+                    }
                   : {}),
               }),
             }
@@ -226,17 +277,35 @@ function matches(
     condition.kind === 'delegatedUser'
       ? record.id !== subject.userId && record.role === SysBOUserRole.User
       : condition.values.some((value) => value === record.principalType);
-  return matched === condition.matches;
+  return (
+    matched === condition.matches &&
+    (condition.kind !== 'principalType' ||
+      !condition.companyRole ||
+      condition.companyRole.values.some((value) => value === record.companyRole) ===
+        condition.companyRole.matches)
+  );
 }
 
 /** Scenario-local Field restrictions shared by API and Entry presentation. */
 export function panoptesIdentityFieldRestriction(
-  subject: Pick<EntryPolicySubject, 'role' | 'userId'>,
+  subject: Pick<EntryPolicySubject, 'role' | 'userId' | 'independentEndCustomerCreate'>,
   entityKey: string,
   field: string,
   mode: EntryPolicyMode,
   record: EntryPolicyRecord,
 ): EntryFieldRestriction | undefined {
+  if (entityKey === 'sys-principals' && mode !== 'view') {
+    if (field === 'companyRole' && record.companyRoleLocked === true) return locked;
+    if (field === 'parentId' && isPanoptesEndCustomer(record))
+      return { editable: false, required: false, readOnlyValue: null };
+    if (
+      field === 'companyRole' &&
+      subject.role === SysBOUserRole.Superuser &&
+      !subject.independentEndCustomerCreate &&
+      (mode === 'create' || record.companyRole !== 'EndCustomer')
+    )
+      return { allowedValues: ['Contractor', 'GuardSupplier', 'GuardSupplierAffiliate'] };
+  }
   return identityFieldCases(subject, entityKey, mode).find(
     (rule) => rule.field === field && matches(rule.condition, subject, record),
   )?.restriction;
@@ -253,6 +322,8 @@ export function panoptesIdentityFieldExplanations(
   const cases = identityFieldCases(subject, entityKey, mode);
   const reportedRequiredness = new Set<string>();
   for (const { field, restriction, condition, enumKey } of cases) {
+    // Declarative lock-value transitions describe business field behavior.
+    if (restriction.readOnlyValue !== undefined) continue;
     const location = { entityKey, fieldKey: field, ...(condition ? { condition } : {}) };
     if (restriction.editable === false) result.push({ code: 'fieldLocked', field: location });
     if (restriction.required !== undefined) {

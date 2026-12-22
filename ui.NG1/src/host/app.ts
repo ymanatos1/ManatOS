@@ -57,6 +57,15 @@ export function createNg1HostApp(config: Ng1HostConfig): Express {
 
   app.disable('x-powered-by');
 
+  app.get('/_manatos/runtime-config.js', (_request, response) => {
+    response
+      .set('Cache-Control', 'no-store')
+      .type('application/javascript')
+      .send(
+        `globalThis.manatosUiEnvironment = ${JSON.stringify(config.uiEnvironment ?? config.nodeEnv)};`,
+      );
+  });
+
   const authRouter = createNg1AuthRouter(config, (oauthRouter) => {
     app.use('/auth/oauth', oauthRouter);
   });

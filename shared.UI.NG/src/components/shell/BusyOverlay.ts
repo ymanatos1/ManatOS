@@ -1,7 +1,6 @@
-import { multilingual } from '@manatos/shared-ui';
 import { Component, ElementRef, effect, input, signal, viewChild, computed } from '@angular/core';
 
-import { type UiBusySnapshot, UiBusyRuntime } from '@manatos/shared-ui';
+import { type UiBusySnapshot, UiBusyRuntime, resolveUiBusyCopy } from '@manatos/shared-ui';
 import { type MetadataLanguage } from '@manatos/shared/modern';
 
 /** Presents shared foreground-operation state without owning any requests. */
@@ -12,7 +11,9 @@ import { type MetadataLanguage } from '@manatos/shared/modern';
   styleUrl: './BusyOverlay.css',
 })
 export class BusyOverlay {
-  protected readonly multilingual = computed(() => multilingual(this.language(), []));
+  protected readonly copy = computed(() =>
+    resolveUiBusyCopy(this.state().presentation, this.language()),
+  );
 
   readonly language = input<MetadataLanguage>('EN');
   readonly runtime = input.required<UiBusyRuntime>();

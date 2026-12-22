@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ForbiddenAppError, createRuntimeUserPermissions } from '@manatos/shared/modern';
-import { assertPanoptesProposedMutation } from '../dist/auth/platforms/panoptes-mutation-policy.js';
+import {
+  assertPanoptesProposedMutation,
+  preparePanoptesMutationAccess,
+  validatePanoptesCompanyIntegrity,
+} from '../dist/auth/platforms/panoptes-mutation-policy.js';
 
 const rows = (...records) => new Map(records.map((record) => [record.id, record]));
 const user = (id, role = 'User') => ({
@@ -423,7 +427,7 @@ test('P5b: subsidiary defaults and the canonical derived root use committed ance
     committedUser: () => assert.fail('inactive policy read a User'),
     committedAuthorizationRows: () => assert.fail('inactive policy read a collection'),
   };
-  const assertInactive = () => {
+  const assertInactive = (hasGuardMutationAccess = false) => {
     assert.strictEqual(activePlatformCreateDefaults(inactiveStore, 'sys-principals', input), input);
     assert.equal(
       activePlatformDerivedExpression(inactiveStore, 'TraverseEntity', [
@@ -434,7 +438,9 @@ test('P5b: subsidiary defaults and the canonical derived root use committed ance
       ]),
       undefined,
     );
-    assert.equal(prepareActivePlatformMutation(before), undefined);
+    const mutation = prepareActivePlatformMutation(before);
+    if (hasGuardMutationAccess) assert.equal(typeof mutation?.validate, 'function');
+    else assert.equal(mutation, undefined);
   };
   for (const [platform, who] of [
     [null, actor],
@@ -444,7 +450,7 @@ test('P5b: subsidiary defaults and the canonical derived root use committed ance
     ['panoptes', { ...actor, role: 'Guest' }],
     ['panoptes', { ...actor, permissions: createRuntimeUserPermissions(actor.role) }],
   ]) {
-    await run(platform, who, assertInactive);
+    await run(platform, who, () => assertInactive(platform === 'panoptes' && who.role === 'User'));
   }
   assertInactive();
 });
@@ -861,4 +867,102 @@ test('Panoptes creator deletions preserve contextual integrity and protected ide
     (state) => change(state, 'sysPrincipals', 'unlinked', { createdById: 's' }),
     false,
   );
+});
+
+test('P01 permits only Contractor Superusers to create an owned independent End Customer', () => {
+  const before = fixture();
+  before.extensions = {
+    principals_panoptes: rows(
+      { id: 'phoenix', companyRole: 'Contractor' },
+      { id: 'pentagon', companyRole: 'GuardSupplier' },
+    ),
+  };
+  const after = structuredClone(before);
+  after.sysPrincipals.set('customer', {
+    ...principal('customer', 'Company', null, null),
+    createdById: 's',
+  });
+  after.extensions.principals_panoptes.set('customer', {
+    id: 'customer',
+    companyRole: 'EndCustomer',
+  });
+  const access = preparePanoptesMutationAccess(subject, before);
+  assert.equal(access.pending(after, 'sys-principals', 'customer', 'reference'), true);
+  assert.equal(access.pending(after, 'sys-principals', 'customer', 'confirmation'), true);
+  assert.doesNotThrow(() => access.validate(after));
+  assert.doesNotThrow(() => validatePanoptesCompanyIntegrity(before, after));
+  for (const change of [
+    { parentId: 'phoenix', rootId: 'phoenix' },
+    { parentId: 'pentagon', rootId: 'pentagon' },
+    { createdById: 'p' },
+    { userId: 'other' },
+    { rootId: 'phoenix' },
+  ]) {
+    const invalid = structuredClone(after);
+    invalid.sysPrincipals.set('customer', { ...invalid.sysPrincipals.get('customer'), ...change });
+    // A subordinate End Customer is excluded by the all-actor integrity rule.
+    if (change.parentId === 'phoenix')
+      assert.throws(() => validatePanoptesCompanyIntegrity(before, invalid));
+    else assert.throws(() => access.validate(invalid), ForbiddenAppError);
+  }
+  const wrongRole = structuredClone(after);
+  wrongRole.extensions.principals_panoptes.set('customer', {
+    id: 'customer',
+    companyRole: 'GuardSupplier',
+  });
+  assert.throws(() => access.validate(wrongRole), ForbiddenAppError);
+  const supplier = { ...subject, userId: 'p' };
+  const supplierDraft = structuredClone(after);
+  supplierDraft.sysPrincipals.get('customer').createdById = 'p';
+  assert.throws(
+    () => assertPanoptesProposedMutation(supplier, before, supplierDraft),
+    ForbiddenAppError,
+  );
+});
+
+test('P01 company integrity validates all three Project references and locks referenced roles', () => {
+  const before = fixture();
+  before.sysPrincipals.set('customer', principal('customer', 'Company', null, null));
+  before.extensions = {
+    principals_panoptes: rows(
+      { id: 'phoenix', companyRole: 'Contractor' },
+      { id: 'pentagon', companyRole: 'GuardSupplier' },
+      { id: 'customer', companyRole: 'EndCustomer' },
+    ),
+  };
+  before.sysProjects = rows();
+  const after = structuredClone(before);
+  after.sysProjects.set('project', {
+    id: 'project',
+    contractorCompanyId: 'phoenix',
+    customerCompanyId: 'customer',
+    assignedToCompanyId: 'pentagon',
+  });
+  assert.doesNotThrow(() => validatePanoptesCompanyIntegrity(before, after));
+  for (const [field, invalidId] of [
+    ['contractorCompanyId', 'customer'],
+    ['customerCompanyId', 'pentagon'],
+    ['assignedToCompanyId', 'phoenix'],
+  ]) {
+    const invalid = structuredClone(after);
+    invalid.sysProjects.get('project')[field] = invalidId;
+    assert.throws(
+      () => validatePanoptesCompanyIntegrity(before, invalid),
+      /incompatible Company role/,
+    );
+  }
+  for (const id of ['phoenix', 'pentagon', 'customer']) {
+    const invalid = structuredClone(after);
+    invalid.extensions.principals_panoptes.get(id).companyRole = 'GuardSupplierAffiliate';
+    assert.throws(() => validatePanoptesCompanyIntegrity(after, invalid), /Company role is locked/);
+  }
+  const invalidParent = structuredClone(after);
+  invalidParent.sysPrincipals.get('customer').parentId = 'phoenix';
+  assert.throws(
+    () => validatePanoptesCompanyIntegrity(after, invalidParent),
+    /empty Parent principal/,
+  );
+  const legacy = structuredClone(after);
+  legacy.sysProjects.get('project').customerCompanyId = 'phoenix';
+  assert.doesNotThrow(() => validatePanoptesCompanyIntegrity(legacy, structuredClone(legacy)));
 });

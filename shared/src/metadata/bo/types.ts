@@ -191,8 +191,8 @@ export type ManatOSRelationshipSelectionMetadata = Readonly<{
    * effective-entry override layer used by every hosted entry surface.
    */
   createRelated?: Readonly<{
-    defaults?: Readonly<Record<string, Readonly<{ sourceField: string }>>>;
-    fixedValues?: Readonly<Record<string, Readonly<{ sourceField: string }>>>;
+    defaults?: Readonly<Record<string, Readonly<{ sourceField: string } | { value: unknown }>>>;
+    fixedValues?: Readonly<Record<string, Readonly<{ sourceField: string } | { value: unknown }>>>;
     uiOverrides?: Readonly<
       Record<
         string,

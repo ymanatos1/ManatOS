@@ -6,7 +6,10 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { verificationTimeouts } from '../../shared/test/support/verification-timeouts.mjs';
-import { openLayoutBrowser } from '../../shared.UI/test/support/entry-form-chromium.mjs';
+import {
+  openLayoutBrowser,
+  skipHeadlessBrowserTests,
+} from '../../shared.UI/test/support/entry-form-chromium.mjs';
 
 const root = resolve(import.meta.dirname, '../dist/entry-layout-aot/browser');
 
@@ -33,6 +36,28 @@ async function mountCompiledEntryLayout(browser) {
     `document.open();document.write(${JSON.stringify(html)});document.close();true`,
   );
 }
+
+test(
+  'WR-03 NG1 AOT: physical Entry and decoded Picture editor recovery',
+  { timeout: verificationTimeouts.integration, skip: skipHeadlessBrowserTests },
+  async () => {
+    const browser = await openLayoutBrowser();
+    try {
+      await mountCompiledEntryLayout(browser);
+      await poll(browser, 'Boolean(window.__manatosEntryLayoutF3)', 'recovery fixture');
+      assert.deepEqual(await browser.evaluate('window.__manatosEntryLayoutF3.recovery()'), [
+        'Edited',
+        '1.2.3',
+        '002',
+        true,
+        true,
+        true,
+      ]);
+    } finally {
+      await browser.close();
+    }
+  },
+);
 
 const query = (id) => `document.querySelector('[data-entry-layout-id="${id}"]')`;
 const poll = async (browser, expression, description) => {
@@ -63,7 +88,7 @@ const poll = async (browser, expression, description) => {
 
 test(
   'NG1 AOT: live layout reflow preserves actual Angular Fields, focus and draft',
-  { timeout: verificationTimeouts.integration },
+  { timeout: verificationTimeouts.integration, skip: skipHeadlessBrowserTests },
   async () => {
     let browser;
     try {

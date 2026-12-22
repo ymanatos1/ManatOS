@@ -28,7 +28,9 @@ export function effectiveUserPermissions(
   platformId: string | null,
 ): ManatOSUserPermissionsContext {
   const extensions = defaults.platformEntityOverrides;
-  if (!extensions && !defaults.platformRecordScopeRevisions) return defaults;
+  const capabilityExtensions = defaults.platformCapabilityOverrides;
+  if (!extensions && !capabilityExtensions && !defaults.platformRecordScopeRevisions)
+    return defaults;
   const base = Object.freeze({
     userRole: defaults.userRole,
     platforms: defaults.platforms,
@@ -41,6 +43,9 @@ export function effectiveUserPermissions(
     ...(defaults.ownerCollectionPermissions
       ? { ownerCollectionPermissions: defaults.ownerCollectionPermissions }
       : {}),
+    ...(defaults.platformReferenceRestrictions
+      ? { platformReferenceRestrictions: defaults.platformReferenceRestrictions }
+      : {}),
   });
   const active =
     platformId !== null && defaults.platforms[platformId]?.capabilities.platformAccess === true
@@ -48,11 +53,12 @@ export function effectiveUserPermissions(
       : null;
   if (!active) return base;
   const overrides = extensions?.[active];
-  if (!overrides) return base;
+  const capabilityOverrides = capabilityExtensions?.[active];
+  if (!overrides && !capabilityOverrides) return base;
   const platformScope = base.platforms[active]!;
   const common = { ...base.platforms.common.entities };
   const selected = { ...platformScope.entities };
-  for (const [key, override] of Object.entries(overrides)) {
+  for (const [key, override] of Object.entries(overrides ?? {})) {
     const owner = objectSubsystemOwner(key);
     if (!owner || (owner.kind === 'platform' && owner.platformId !== active)) continue;
     const entities = owner.kind === 'manatos' ? common : selected;
@@ -63,12 +69,20 @@ export function effectiveUserPermissions(
     }
     entities[key] = Object.freeze(grants);
   }
+  const capabilities = { ...platformScope.capabilities };
+  for (const [key, allowed] of Object.entries(capabilityOverrides ?? {})) {
+    if (key !== 'platformAccess' && typeof allowed === 'boolean') capabilities[key] = allowed;
+  }
   return Object.freeze({
     ...base,
     platforms: Object.freeze({
       ...base.platforms,
       common: Object.freeze({ ...base.platforms.common, entities: Object.freeze(common) }),
-      [active]: Object.freeze({ ...platformScope, entities: Object.freeze(selected) }),
+      [active]: Object.freeze({
+        ...platformScope,
+        capabilities: Object.freeze(capabilities),
+        entities: Object.freeze(selected),
+      }),
     }),
   });
 }

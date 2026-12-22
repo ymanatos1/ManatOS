@@ -1,4 +1,5 @@
 import { resolveMetadataText } from '@manatos/shared/modern';
+import { uiEntryReferenceCanClear } from '@manatos/shared-ui';
 import { EntryFieldRendererBase } from '../EntryFieldRendererBase';
 import { FieldControlShell } from '../FieldControlShell';
 import { NativeFieldInteraction } from '../NativeFieldInteraction';
@@ -113,7 +114,7 @@ export class ReferenceField extends EntryFieldRendererBase {
   }
 
   protected clear(): void {
-    if (!this.canSelect() || !this.hasValue() || this.selecting()) return;
+    if (!this.canClear() || this.selecting()) return;
     void this.entry.performFieldTool(this.field().field, 'clear');
     this.close(true);
   }
@@ -126,9 +127,8 @@ export class ReferenceField extends EntryFieldRendererBase {
     return !this.field().readOnly && !!this.field().relatedEntityKey;
   }
 
-  protected hasValue(): boolean {
-    const value = this.field().value;
-    return typeof value === 'string' && value.length > 0;
+  protected canClear(): boolean {
+    return uiEntryReferenceCanClear(this.field(), this.entry.runtimeCatalogue());
   }
 
   private checkBrowsable(field: string, entityKey: string): void {
@@ -191,7 +191,7 @@ export class ReferenceField extends EntryFieldRendererBase {
     const value = this.field().value;
     const entityKey = this.field().relatedEntityKey;
     if (typeof value === 'string' && value && entityKey && this.field().canViewRelated === true) {
-      this.entry.viewRelatedEntry(entityKey, value);
+      this.entry.viewRelatedEntry(entityKey, value, { callerField: this.field().field });
     }
   }
 

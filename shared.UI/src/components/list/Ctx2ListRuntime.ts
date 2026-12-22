@@ -16,6 +16,7 @@ import { Ctx2UiEmbeddedRuntime } from '../../runtime/surface/ctx2-embedded-runti
 import { createUiSemanticLayoutNode } from '../../runtime/layout/node.js';
 import {
   createUiEntityInvocation,
+  uiEntityRecoveryPolicy,
   uiNativeInvocationCaller,
   type UiEntityInvocationOpening,
   createUiSurfaceResult,
@@ -337,7 +338,7 @@ export class Ctx2UiListRuntime {
       ...opening,
       entityName: root.entityMetadata(entityKey)!.name,
       purpose,
-      caller: uiNativeInvocationCaller(options.parent),
+      caller: uiNativeInvocationCaller(options.parent, opening.callerField),
       presentation: { showControls: true, ...opening.presentation, layout: 'list', view },
       behavior: { ...opening.behavior, selection },
     });
@@ -393,6 +394,7 @@ export class Ctx2UiListRuntime {
         content?.dispose();
         embedded?.dispose();
       },
+      uiEntityRecoveryPolicy(invocation),
     );
     this.surface = surface;
     try {
@@ -425,6 +427,12 @@ export class Ctx2UiListRuntime {
       this.#host = new NativeListContentHost(root, surface, this.embedded, entityKey);
       this.content = new UiListContentRuntime(this.#host, resourcePort, root);
       content = this.content;
+      if (surface.recoveryPolicy === 'recoverable' && resourcePort)
+        surface.registerRecoveryCapability({
+          capture: (purpose) => this.content.captureRecovery(purpose),
+          apply: (state, invocation) => this.content.applyRecovery(state, invocation),
+          verify: (state, invocation) => this.content.verifyRecovery(state, invocation),
+        });
       if (resourcePort) surface.onRecordCommitted(() => this.content.invalidateRecords());
       // Reuse the one legacy/native List effect policy table; no drift.
       this.#effectDispatcher = createUiListEffectDispatcher(
@@ -593,6 +601,7 @@ export class Ctx2UiListRuntime {
   }
   dispose(): void {
     if (this.#disposed) return;
+    this.surface.assertCloseAllowed();
     this.#disposed = true;
     this.surface.dispose();
   }

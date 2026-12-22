@@ -705,7 +705,7 @@ export const CM_TEXT = {
   SavePreferences: { EN: 'Save preferences', EL: 'Αποθήκευση προτιμήσεων' },
   ManatOsHome: { EN: 'ManatOS home', EL: 'Αρχική ManatOS' },
   ManatOsVersion: { EN: 'ManatOS version', EL: 'Έκδοση ManatOS' },
-  AngularUi: { EN: 'NG UI', EL: 'Περιβάλλον NG' },
+  AngularUi: { EN: 'NG UI', EL: 'NG UI' },
   WorkspaceNavigation: { EN: 'Workspace navigation', EL: 'Πλοήγηση χώρου εργασίας' },
   PersonalActions: { EN: 'Personal actions', EL: 'Προσωπικές ενέργειες' },
   Workspace: { EN: 'Workspace', EL: 'Χώρος εργασίας' },
@@ -716,6 +716,33 @@ export const CM_TEXT = {
   },
   Retry: { EN: 'Retry', EL: 'Επανάληψη' },
   Ok: { EN: 'OK', EL: 'Εντάξει' },
+  RecoverWorkspace: { EN: 'Recover workspace', EL: 'Ανάκτηση χώρου εργασίας' },
+  WorkspaceRestored: { EN: 'Workspace restored', EL: 'Ο χώρος εργασίας ανακτήθηκε' },
+  RecoveryForget: { EN: 'Forget it', EL: 'Διαγραφή' },
+  RecoveryNextImage: { EN: 'Next workspace', EL: 'Επόμενος χώρος εργασίας' },
+  CapturingWorkspace: { EN: 'Preserving your workspace…', EL: 'Διατήρηση του χώρου εργασίας σας…' },
+  RecoveringWorkspace: { EN: 'Recovering your workspace…', EL: 'Ανάκτηση του χώρου εργασίας…' },
+  Reconnecting: { EN: 'Reconnecting…', EL: 'Επανασύνδεση…' },
+  ReconnectingDetail: {
+    EN: 'Checking the connection and your session.',
+    EL: 'Έλεγχος της σύνδεσης και της συνεδρίας σας.',
+  },
+  ReconnectingAttempt: {
+    EN: 'Checking the connection. Attempt {attempt}/3.',
+    EL: 'Έλεγχος σύνδεσης. Προσπάθεια {attempt}/3.',
+  },
+  RecoveryFailed: {
+    EN: 'Recovery could not complete. The saved workspace remains available.',
+    EL: 'Η ανάκτηση δεν ολοκληρώθηκε. Ο αποθηκευμένος χώρος εργασίας παραμένει διαθέσιμος.',
+  },
+  RecoveryEntry: { EN: 'Entry', EL: 'Εγγραφή' },
+  RecoveryPopup: { EN: 'Popup', EL: 'Αναδυόμενο παράθυρο' },
+  RecoveryChanged: { EN: 'Changed', EL: 'Με αλλαγές' },
+  RecoveryUnchanged: { EN: 'Unchanged', EL: 'Χωρίς αλλαγές' },
+  RecoverySurfaceCount: {
+    EN: '{surfaces} surfaces, {changed} changed',
+    EL: '{surfaces} επιφάνειες, {changed} με αλλαγές',
+  },
   Notice: { EN: 'Notice', EL: 'Ειδοποίηση' },
   OperationDetails: { EN: 'Show operation details', EL: 'Προβολή λεπτομερειών ενέργειας' },
   MessageLoadError: {
@@ -1098,9 +1125,53 @@ export const CM_TEXT = {
     EN: 'Identity links require separate Admin or delegated authority.',
     EL: 'Οι συνδέσεις ταυτότητας απαιτούν χωριστή διαχειριστική ή εκχωρημένη εξουσιοδότηση.',
   },
+  'PermissionExplanation.panoptesCompanyRead': {
+    EN: 'Read all Company principals.',
+    EL: 'Ανάγνωση όλων των εταιρειών.',
+  },
+  'PermissionExplanation.panoptesIndependentEndCustomerCreate': {
+    EN: 'Create independent End Customer companies.',
+    EL: 'Δημιουργία ανεξάρτητων εταιρειών τελικών πελατών.',
+  },
+  'PermissionExplanation.panoptesIndependentEndCustomerCreateDenied': {
+    EN: 'Independent End Customer company creation is not permitted.',
+    EL: 'Δεν επιτρέπεται η δημιουργία ανεξάρτητων εταιρειών τελικών πελατών.',
+  },
+  'PermissionExplanation.panoptesContractorCreateRequired': {
+    EN: 'Creation requires membership of a Contractor company.',
+    EL: 'Η δημιουργία προϋποθέτει συμμετοχή σε εταιρεία αναδόχου.',
+  },
+  'PermissionExplanation.panoptesAssignedProjectRead': {
+    EN: 'Read records of Projects assigned to your company.',
+    EL: 'Ανάγνωση εγγραφών έργων που έχουν ανατεθεί στην εταιρεία σας.',
+  },
+  'PermissionExplanation.panoptesGuardAccessDenied': {
+    EN: 'Guards access requires membership of a Contractor, Guard Supplier or Guard Supplier Affiliate company.',
+    EL: 'Η πρόσβαση σε φύλακες προϋποθέτει συμμετοχή σε εταιρεία αναδόχου, προμηθευτή φυλάκων ή συνεργαζόμενου προμηθευτή φυλάκων.',
+  },
+  'PermissionExplanation.panoptesGuardOwnCompany': {
+    EN: 'Guards employed by your company.',
+    EL: 'Φύλακες που απασχολούνται από την εταιρεία σας.',
+  },
+  'PermissionExplanation.panoptesGuardCompanyHierarchy': {
+    EN: 'Guards employed by your company or any subordinate company.',
+    EL: 'Φύλακες που απασχολούνται από την εταιρεία σας ή οποιαδήποτε υφιστάμενη εταιρεία της.',
+  },
+  'PermissionExplanation.panoptesGuardAssignedSupplierRead': {
+    EN: 'Also read Guards of suppliers assigned your company’s Projects and their subordinate companies.',
+    EL: 'Επίσης ανάγνωση φυλάκων των προμηθευτών στους οποίους έχουν ανατεθεί έργα της εταιρείας σας και των υφιστάμενων εταιρειών τους.',
+  },
+  'PermissionExplanation.panoptesProjectCompanyReferences': {
+    EN: 'Project company roles: Contractor, End Customer, Assigned to Guard Supplier.',
+    EL: 'Ρόλοι εταιρειών έργου: Ανάδοχος, Τελικός πελάτης, Ανάθεση σε προμηθευτή φυλάκων.',
+  },
   'PermissionExplanation.panoptesParentScope': {
-    EN: 'Parent must be in the authorized hierarchy.',
-    EL: 'Ο γονέας πρέπει να ανήκει στην επιτρεπόμενη ιεραρχία.',
+    EN: 'Any non-empty Parent principal must be in the authorized hierarchy.',
+    EL: 'Κάθε μη κενός γονέας πρέπει να ανήκει στην επιτρεπόμενη ιεραρχία.',
+  },
+  'PermissionExplanation.conditionOtherCompanyRole': {
+    EN: 'Company roles other than {values}',
+    EL: 'Εταιρικοί ρόλοι εκτός από {values}',
   },
   'PermissionExplanation.conditionDelegatedUser': {
     EN: 'Other ordinary Users',
@@ -1174,6 +1245,20 @@ export const CM_TEXT = {
   OutageWorkspaceRetained: {
     EN: 'Access is suspended. Open work is retained in this window while the session is recovered.',
     EL: 'Η πρόσβαση έχει ανασταλεί. Η ανοιχτή εργασία διατηρείται σε αυτό το παράθυρο μέχρι την ανάκτηση της συνεδρίας.',
+  },
+  OutageReturnToWorkspace: { EN: 'Return to workspace', EL: 'Επιστροφή στον χώρο εργασίας' },
+  OutageReturnAnyway: { EN: 'Return anyway', EL: 'Επιστροφή ούτως ή άλλως' },
+  OutageRetainedImageWarning: {
+    EN: 'The older recovery image could not be removed. Returning to the live workspace will retain that image until you can explicitly forget it.',
+    EL: 'Δεν ήταν δυνατή η διαγραφή του παλαιότερου αντιγράφου ανάκτησης. Αν επιστρέψετε στον ενεργό χώρο εργασίας, το αντίγραφο θα διατηρηθεί μέχρι να μπορέσετε να το διαγράψετε ρητά.',
+  },
+  OutageCaptureBlocked: {
+    EN: 'The workspace could not be preserved in browser storage. Retry, or return to the live workspace when connected.',
+    EL: 'Δεν ήταν δυνατή η αποθήκευση του χώρου εργασίας στον περιηγητή. Δοκιμάστε ξανά ή επιστρέψτε στον ενεργό χώρο εργασίας όταν αποκατασταθεί η σύνδεση.',
+  },
+  OutageReturnBlocked: {
+    EN: 'Returning to the live workspace could not be completed. Your workspace remains suspended.',
+    EL: 'Η επιστροφή στον ενεργό χώρο εργασίας δεν ολοκληρώθηκε. Ο χώρος εργασίας παραμένει σε αναστολή.',
   },
   OutageReauthenticate: {
     EN: 'Connected. Sign in again with the original account to recover your workspace.',

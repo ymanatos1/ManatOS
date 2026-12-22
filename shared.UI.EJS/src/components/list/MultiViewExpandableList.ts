@@ -76,7 +76,6 @@ function paintCurrent(mount: Mount): void {
     runtime,
     emptyText: view.emptyText,
     paging: view.paging,
-    rowViewVisible: view.rowViewVisible,
     viewLayout: view.view.layout,
     loading: view.selector.disabled,
     sortField: view.state.sortField,
@@ -99,7 +98,7 @@ function paintCurrent(mount: Mount): void {
       )
         return;
       if (intent.kind === 'open') {
-        if (current.rowViewVisible) mount.options.onOpen?.(intent.id);
+        mount.options.onOpen?.(intent.id);
         return;
       }
       const next =

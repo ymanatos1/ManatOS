@@ -9,6 +9,7 @@ import type { UiPopupDefinition } from '../popup-definition.js';
  */
 export const SIGN_IN_POPUP = {
   id: 'auth.signin',
+  recovery: 'excluded',
   initialTab: 'signin',
   navigation: [{ from: 'signin', to: 'passwordReminder', actionId: 'showPasswordReminder' }],
   showLanguageSelection: true,
@@ -248,6 +249,7 @@ export function signInPopupDefinition(invocation: {
  */
 export const REGISTER_POPUP = {
   id: 'auth.register',
+  recovery: 'excluded',
   presentation: { variant: 'register' },
   initialTab: 'methods',
   navigation: [{ from: 'methods', to: 'email', actionId: 'showEmail' }],

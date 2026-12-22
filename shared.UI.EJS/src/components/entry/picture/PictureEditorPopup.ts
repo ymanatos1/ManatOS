@@ -6,6 +6,9 @@ import {
   createUiSurfaceResult,
   createUiSurfaceInvocation,
   createUiSemanticLayoutNode,
+  pictureEditorRecoveryCapability,
+  assertPictureRecoveryTransform,
+  type PictureRecoveryTransform,
   type PictureEditorPolicy,
   type PreparedPicture,
   type UiLanguageDefinition,
@@ -85,6 +88,7 @@ export function createPictureEditorSurface(
     },
     nativeParent,
     onNativeRetired,
+    'recoverable',
   );
   if (surface.levelPath !== `${parentLevelPath}.level`) {
     surface.dispose();
@@ -108,6 +112,7 @@ export class PictureEditorPopup {
   private edited = false;
   private image: HTMLImageElement | null = null;
   private frame = 0;
+  private loadTask: ReturnType<typeof setTimeout> | null = null;
   private generation = 0;
   private disposed = false;
   private imageScale = 1;
@@ -229,9 +234,46 @@ export class PictureEditorPopup {
       this.refreshDebuggerControls();
       this.refresh();
       dialog.focus();
+      this.surface.registerRecoveryCapability(
+        pictureEditorRecoveryCapability({
+          field: this.field,
+          collection: this.collection,
+          files: this.files,
+          policy: this.policy,
+          live: () => this.isLive,
+          busy: () => this.busy || this.gesture !== null,
+          index: () => this.index,
+          prepared: () => this.prepared,
+          transform: () => this.recoveryTransform(),
+          apply: async (index, prepared, transform) => {
+            if (!this.isLive || this.busy) throw new Error('Picture editor unavailable');
+            this.cancelInitialLoad();
+            if (!this.loaded || index !== this.index) {
+              this.index = index;
+              this.surface?.set('state.currentIndex', index);
+              await this.loadCurrent();
+            }
+            assertPictureRecoveryTransform(transform, this.policy, this.recoveryTransform());
+            this.imageScale = transform.scale;
+            this.offset = { ...transform.origin };
+            this.crop = transform.crop ? { ...transform.crop } : null;
+            this.mode = transform.tool;
+            this.cropMode = transform.cropMode;
+            this.edited = transform.edited;
+            this.prepared.splice(
+              0,
+              this.prepared.length,
+              ...prepared.map((value) => value && { ...value }),
+            );
+            this.paint();
+            this.refresh();
+          },
+        }),
+      );
       this.frame = requestAnimationFrame(() => {
         this.frame = 0;
-        setTimeout(() => {
+        this.loadTask = setTimeout(() => {
+          this.loadTask = null;
           if (this.dialog) void this.loadCurrent();
         }, 0);
       });
@@ -308,7 +350,10 @@ export class PictureEditorPopup {
       button.classList.toggle('active', tool === this.mode || mode === this.cropMode);
     }
     const zoom = dialog.querySelector<HTMLInputElement>('[data-picture-zoom]');
-    if (zoom) zoom.disabled = !this.loaded || this.busy;
+    if (zoom) {
+      zoom.disabled = !this.loaded || this.busy;
+      if (this.loaded) zoom.value = String(this.imageScale / this.minScale);
+    }
     const apply = dialog.querySelector<HTMLButtonElement>('[data-picture-apply]');
     if (apply) apply.disabled = !this.loaded || this.busy;
     const cancel = dialog.querySelector<HTMLButtonElement>('[data-picture-cancel]');
@@ -339,6 +384,30 @@ export class PictureEditorPopup {
           batch.append(button);
         });
     }
+  }
+  private cancelInitialLoad(): void {
+    if (this.frame) cancelAnimationFrame(this.frame);
+    if (this.loadTask !== null) clearTimeout(this.loadTask);
+    this.frame = 0;
+    this.loadTask = null;
+  }
+  private recoveryTransform(): PictureRecoveryTransform {
+    const canvas = this.canvas(),
+      image = this.image;
+    if (!this.isLive || !this.loaded || !canvas || !image || this.gesture)
+      throw new Error('Picture editor not ready');
+    return {
+      canvasWidth: canvas.width,
+      canvasHeight: canvas.height,
+      imageWidth: image.naturalWidth,
+      imageHeight: image.naturalHeight,
+      scale: this.imageScale,
+      origin: { ...this.offset },
+      crop: this.crop ? { ...this.crop } : null,
+      tool: this.mode,
+      cropMode: this.cropMode,
+      edited: this.edited,
+    };
   }
   private async loadCurrent(): Promise<void> {
     const generation = ++this.generation;
@@ -698,7 +767,7 @@ export class PictureEditorPopup {
     if (this.disposed) return;
     this.disposed = true;
     ++this.generation;
-    if (this.frame) cancelAnimationFrame(this.frame);
+    this.cancelInitialLoad();
     document.removeEventListener('keydown', this.onKeydown, true);
     this.backdrop?.removeEventListener('click', this.onBackdrop);
     this.dialog?.removeEventListener('click', this.onClick);

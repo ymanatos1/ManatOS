@@ -1,3 +1,6 @@
+import { multilingual } from '../multilingual/ui-language.js';
+import type { MetadataLanguage } from '@manatos/shared/modern';
+
 /** Delay before presenting a foreground operation as busy. */
 export const UI_BUSY_SHOW_DELAY_MS = 180;
 
@@ -7,12 +10,23 @@ export interface UiBusyPresentation {
   readonly icon?: string;
   readonly actionLabel?: string;
   readonly onAction?: () => void;
+  readonly parameters?: Readonly<Record<string, string | number>>;
 }
 
 export interface UiBusySnapshot {
   readonly visible: boolean;
   readonly activeCount: number;
   readonly presentation: UiBusyPresentation;
+}
+
+export function resolveUiBusyCopy(presentation: UiBusyPresentation, language: MetadataLanguage) {
+  const labels = multilingual(language, []);
+  const parameters = presentation.parameters ?? {};
+  return {
+    title: labels.format(presentation.title ?? '@CM.PleaseWait', parameters),
+    message: labels.format(presentation.message ?? '@CM.CompletingOperation', parameters),
+    actionLabel: labels.format(presentation.actionLabel ?? '@CM.Cancel', parameters),
+  };
 }
 
 /**
@@ -27,14 +41,39 @@ export class UiBusyRuntime {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private sequence = 0;
   private visible = false;
+  private reconnectAttempt: number | null = null;
+
+  get reconnecting(): boolean {
+    return this.reconnectAttempt !== null;
+  }
+
+  /** Keep a verified owner blocked until its session is resolved or the outage flow takes over. */
+  updateReconnection(eligible: boolean, connectionBlocked: boolean, failures: number): boolean {
+    const next = eligible && (connectionBlocked || this.reconnecting) ? failures : null;
+    if (next === this.reconnectAttempt) return this.reconnecting;
+    this.reconnectAttempt = next;
+    if (next === null && this.operations.size > 0) {
+      if (this.timer !== null) clearTimeout(this.timer);
+      this.timer = null;
+      this.visible = true;
+    }
+    this.notify();
+    return this.reconnecting;
+  }
 
   constructor(private readonly delayMs = UI_BUSY_SHOW_DELAY_MS) {}
 
   snapshot(): UiBusySnapshot {
     return {
-      visible: this.visible,
-      activeCount: this.operations.size,
-      presentation: this.operations.values().next().value ?? {},
+      visible: this.visible || this.reconnecting,
+      activeCount: this.operations.size + Number(this.reconnecting),
+      presentation: this.reconnecting
+        ? {
+            title: '@CM.Reconnecting',
+            message: this.reconnectAttempt ? '@CM.ReconnectingAttempt' : '@CM.ReconnectingDetail',
+            parameters: { attempt: this.reconnectAttempt ?? 0 },
+          }
+        : (this.operations.values().next().value ?? {}),
     };
   }
 

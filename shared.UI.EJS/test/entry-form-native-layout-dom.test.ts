@@ -6,7 +6,10 @@ import { Window } from 'happy-dom';
 import { uiEntryResolveLayout, type UiEntryLayoutItem } from '@manatos/shared-ui';
 import { renderEntryLayout } from '../src/components/entry/fields/FormField.js';
 import { nativeEntryBrowserHtml } from '../../shared.UI/test/support/entry-form-fixtures.mjs';
-import { openLayoutBrowser } from '../../shared.UI/test/support/entry-form-chromium.mjs';
+import {
+  openLayoutBrowser,
+  skipHeadlessBrowserTests,
+} from '../../shared.UI/test/support/entry-form-chromium.mjs';
 
 const templates = [
   'EntryFields',
@@ -17,6 +20,8 @@ const templates = [
   'EntryLayoutField',
   'FormField',
 ];
+
+const browserIt = it.skipIf(skipHeadlessBrowserTests);
 
 function registerTemplates(): void {
   for (const name of templates) {
@@ -51,7 +56,7 @@ describe('EJS1 native form layout — registered template composition', () => {
   // Use only Happy DOM's document; keep Node's native fetch/WebSocket for Chromium CDP.
   beforeAll(() => vi.stubGlobal('document', new Window().document));
   afterAll(() => vi.unstubAllGlobals());
-  it('renders nested Field, break and spacer templates with metadata spans', async () => {
+  browserIt('renders nested Field, break and spacer templates with metadata spans', async () => {
     registerTemplates();
     const items = [
       { kind: 'field', field: 'name', layoutId: 'name', span: 6, representation: 'default' },
@@ -164,7 +169,7 @@ describe('EJS1 native form layout — registered template composition', () => {
     document.body.replaceChildren();
   });
 
-  it('projects dynamic metadata spans through the real EJS Field templates', async () => {
+  browserIt('projects dynamic metadata spans through the real EJS Field templates', async () => {
     registerTemplates();
     const entity = { fieldDefinition: { name: {}, email: {} } };
     const content = [

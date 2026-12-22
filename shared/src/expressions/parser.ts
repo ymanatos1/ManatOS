@@ -351,12 +351,18 @@ class Parser {
       break;
     }
 
-    return {
+    const source = {
       kind: 'variable',
       path,
       members,
       absolute: members[0] === '$',
-    };
+    } as const;
+    const steps: { field: string; optional: boolean }[] = [];
+    while (this.current().text === '->' || this.current().text === '?->') {
+      const optional = this.advance().text === '?->';
+      steps.push({ field: this.expect('identifier').text, optional });
+    }
+    return steps.length ? { kind: 'related-entry', source, steps } : source;
   }
 
   private parseFunctionCall(functionName: string, position: number): ExpressionNode {
@@ -413,6 +419,11 @@ class Parser {
 export function expressionCapabilities(ast: ExpressionNode): readonly ExpressionCapability[] {
   const capabilities = new Set<ExpressionCapability>();
   const visit = (node: ExpressionNode): void => {
+    if (node.kind === 'related-entry') {
+      capabilities.add('entityResolver');
+      visit(node.source);
+      return;
+    }
     if (node.kind === 'variable') {
       const visitPathMember = (member: ExpressionPathMember): void => {
         if (typeof member !== 'object') return;

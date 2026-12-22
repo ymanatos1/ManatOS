@@ -16,6 +16,7 @@ import {
   observeCtx2PopupExpressionErrors,
   createUiBrowserSurfaceResourcePort,
   observeUiPopupTrigger,
+  uiRelatedEntryPopupPurpose,
   type Ctx2UiRoot,
   type Ctx2UiSurfaceRuntime,
   type UiEntityInvocationOpening,
@@ -113,6 +114,7 @@ export class NgUiSurfaceManager implements UiSurfaceManager {
     ['semantic.readonlyObject', ReadonlyObjectPopup],
     ['message.error', ErrorPopup],
     ['semantic.changeReport', ChangeReportPopup],
+    ['semantic.workspaceRecovery', ChangeReportPopup],
     ['semantic.unsavedChanges', UnsavedChangesPopup],
   ]);
   private readonly entries: SurfaceEntry[] = [];
@@ -803,8 +805,20 @@ export class NgUiSurfaceManager implements UiSurfaceManager {
     }
   }
 
-  openEntryViewer(entityKey: string, parentLevelPath: string, recordId: string) {
-    return this.openEntry(entityKey, parentLevelPath, 'view', recordId);
+  openEntryViewer(
+    entityKey: string,
+    parentLevelPath: string,
+    recordId: string,
+    source: Pick<UiEntityInvocationOpening, 'callerField' | 'callerCollection'> = {},
+  ) {
+    return this.openEntry(
+      entityKey,
+      parentLevelPath,
+      uiRelatedEntryPopupPurpose(source),
+      recordId,
+      undefined,
+      source,
+    );
   }
 
   openEntryCreator(
@@ -854,15 +868,28 @@ export class NgUiSurfaceManager implements UiSurfaceManager {
     if (firstError !== undefined) throw firstError;
   }
 
+  recoveryEntry(parent: Ctx2UiSurfaceRuntime) {
+    return (
+      this.entryCreators.find((entry) => entry.nativeRuntime?.surface === parent)?.nativeRuntime ??
+      null
+    );
+  }
+
+  get recoveryPresentationRetired(): boolean {
+    return !this.entries.length && !this.entryCreators.length && !this.listSelectors.length;
+  }
+
+  retireRecoveryPresentation(): void {
+    for (const entry of [...this.entryCreators].reverse()) entry.dispose();
+    for (const entry of [...this.listSelectors].reverse()) entry.dispose();
+    for (const entry of [...this.entries].reverse()) this.closeEntry(entry, 'host');
+  }
+
   /** Dispose children before parents, in reverse opening order. */
   detach(): void {
     this.popupTrigger?.dispose();
     this.popupTrigger = null;
-    for (const creator of [...this.entryCreators].reverse()) creator.dispose();
-    for (const selector of [...this.listSelectors].reverse()) selector.dispose();
-    for (const entry of [...this.entries].reverse()) {
-      this.closeEntry(entry, 'host');
-    }
+    this.retireRecoveryPresentation();
     this.outlet = null;
     this.events = null;
     this.presentation = null;

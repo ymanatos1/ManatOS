@@ -3,6 +3,7 @@ import type { UiPopupDefinition, UiPopupFormattedText } from '../popup-definitio
 /** Password-reset entry from an emailed link: token stays in Flow state, not UI CTX. */
 export const RESET_PASSWORD_POPUP: UiPopupDefinition = {
   id: 'auth.resetPassword',
+  recovery: 'excluded',
   presentation: { variant: 'reset' },
   showLanguageSelection: true,
   allowFontScale: true,

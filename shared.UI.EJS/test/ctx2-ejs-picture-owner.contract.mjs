@@ -31,6 +31,7 @@ test('native editor is one typed physical child, with data/private resources kep
     assert.equal(child.levelPath, `${parent.levelPath}.level`);
     assert.strictEqual(child.level.getParent(), parent.level);
     assert.equal(child.nodes.control.getChild('kind').getValue(), 'picture-editor');
+    assert.equal(child.recoveryPolicy, 'recoverable');
     assert.equal(child.nodes.data.getChild('field').getValue(), 'picture');
     assert.equal(child.nodes.data.getChild('totalFiles').getValue(), 2);
     assert.equal(child.nodes.state.getChild('busy').getValue(), false);

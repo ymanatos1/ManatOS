@@ -1,7 +1,17 @@
-import { Component, OnDestroy, OnInit, computed, input, signal } from '@angular/core';
+import {
+  Component,
+  ElementRef,
+  inject,
+  OnDestroy,
+  OnInit,
+  computed,
+  input,
+  signal,
+} from '@angular/core';
 import { resolveMetadataText } from '@manatos/shared/modern';
 
 import {
+  uiConfigurationPageRecovery,
   configurationGroupLabel,
   configurationSettingLabel,
   configurationSettingDescription,
@@ -20,8 +30,8 @@ type ConfigurationFeedback = {
 
 /**
  * Configuration presents API-projected settings as independent Apply operations.
- * Unsaved drafts (including replacement secrets) stay in component memory and
- * are discarded on navigation; they are not added to CTX or persistent state.
+ * Only nonsecret changes can contribute to outage recovery.
+ * Replacement secrets stay private and block destructive capture.
  */
 @Component({
   selector: 'manatos-configuration-page-host',
@@ -45,6 +55,17 @@ export class ConfigurationPageHost implements OnInit, OnDestroy {
   protected readonly feedback = signal<ReadonlyMap<string, ConfigurationFeedback>>(new Map());
 
   private readonly drafts = signal<ReadonlyMap<string, string>>(new Map());
+
+  private readonly element = inject(ElementRef<HTMLElement>);
+  readonly recovery = uiConfigurationPageRecovery({
+    ready: () => !this.disposed && !this.loading() && !this.error(),
+    element: () => this.element.nativeElement,
+    busy: () => this.saving().size > 0,
+    readOnly: this.readOnly,
+    items: this.items,
+    drafts: this.drafts,
+    replace: (drafts) => this.drafts.set(drafts),
+  });
 
   hasUnsavedChanges(): boolean {
     return !this.readOnly() && hasDirtyConfigurationDrafts(this.items(), this.drafts());

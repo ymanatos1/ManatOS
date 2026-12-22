@@ -68,9 +68,13 @@
 
   const nextRecoveryOrder = () => ++recoverySequence;
 
+  const recoverableModalControl = (control) =>
+    !control.closest('[data-sensitive="true"], [data-transient="true"]') &&
+    !(control instanceof HTMLInputElement && ['file', 'password', 'hidden'].includes(control.type));
+
   const serializeModalControls = (modal) =>
     [...modal.querySelectorAll('input[name], textarea[name], select[name]')]
-      .filter((control) => !(control instanceof HTMLInputElement && control.type === 'file'))
+      .filter(recoverableModalControl)
       .map((control) => ({
         name: control.name,
         value: control.value,
@@ -86,7 +90,7 @@
       const index = occurrence.get(saved.name) || 0;
       occurrence.set(saved.name, index + 1);
       const candidates = [...modal.querySelectorAll('[name]')].filter(
-        (control) => control.name === saved.name,
+        (control) => control.name === saved.name && recoverableModalControl(control),
       );
       const control = candidates[index];
       if (!control) continue;
@@ -859,6 +863,7 @@
       })
       .map((modal) => ({
         type: 'modal',
+        path: surfaceByModal.get(modal)?.path || null,
         order: recoveryOrderByModal.get(modal) || 0,
         popupId: modal.id,
         invocation: invocationByModal.get(modal) || resolveInvocation(modal, null),

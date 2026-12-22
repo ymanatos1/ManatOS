@@ -5,13 +5,7 @@
   data-list-layout="ListCell"
   [attr.data-list-cell-index]="cellIndex()"
 >
-  @if (embeddedRow() !== null && field() === relatedViewField) {
-  <span data-list-cell-value [manatosRichTooltip]="richTooltip()">
-    <button type="button" class="manatos-list-btn" data-entry-related-view-row>
-      {{ viewLabel() }}
-    </button>
-  </span>
-  } @else { @if (owningRecordHref(); as href) {
+  @if (owningRecordHref(); as href) {
   <span data-list-cell-value [manatosRichTooltip]="richTooltip()">
     <a
       class="manatos-field-entry-name"
@@ -22,5 +16,5 @@
   </span>
   } @else {
   <span data-list-cell-value [manatosRichTooltip]="richTooltip()" [innerHTML]="html()"></span>
-  } }
+  }
 </div>

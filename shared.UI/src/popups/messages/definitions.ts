@@ -16,6 +16,7 @@ export function createMessagePopupDefinition(
 ): UiPopupDefinition {
   return {
     id: kind,
+    recovery: 'excluded',
     presentation: { content: 'message', variant: kind === 'message.error' ? 'error' : 'message' },
     showLanguageSelection: true,
     allowFontScale: true,

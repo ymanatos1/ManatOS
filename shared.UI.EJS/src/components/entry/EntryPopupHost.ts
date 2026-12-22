@@ -42,6 +42,10 @@ export class EntryPopupHost {
   private stopPlacement: (() => void) | null = null;
 
   /** Exact native physical child, not a path-based approximation. */
+  get recoveryEntryRuntime(): Ctx2UiEntryPageRuntime | null {
+    return this.nativeRuntime?.isActive ? this.nativeRuntime : null;
+  }
+
   get nativeSurface(): Ctx2UiSurfaceRuntime | null {
     return this.nativeRuntime?.surface ?? null;
   }
@@ -83,6 +87,7 @@ export class EntryPopupHost {
       entityKey: string,
       parentLevelPath: string,
       recordId: string,
+      source: Pick<UiEntityInvocationOpening, 'callerField' | 'callerCollection'>,
     ) => void,
     private readonly permissions: Readonly<Record<string, boolean>> = {},
     private readonly entityCapabilitiesFor: (
@@ -94,6 +99,7 @@ export class EntryPopupHost {
     private readonly openValueObjectViewer?: (
       objectKey: string,
       row: Readonly<Record<string, unknown>>,
+      collectionKey: string,
     ) => void,
     private readonly nativeParent?: Ctx2UiSurfaceRuntime,
     /** Manager captures old descendants now and defers cleanup until after deletion. */

@@ -1,6 +1,9 @@
 import { localizeKnownStorageStatus } from '@manatos/shared/modern';
 import {
   storageDeleteConfirmation,
+  type UiPageRecoveryContent,
+  uiStoragePageRecovery,
+  uiStorageSelectable,
   UiBrowserAdministrationClient,
   type UiStorageAdapter,
   type UiStorageConfiguration,
@@ -20,7 +23,12 @@ export function mountStoragePageHost(
   language: () => 'EN' | 'EL',
   readOnly: boolean,
   surfaces: EjsUiSurfaceManager,
-): { destroy(): void; refreshLanguage(): void } {
+): {
+  readonly recovery: UiPageRecoveryContent;
+  openRecoveryStorage(id: string | null, readOnly: boolean): void;
+  destroy(): void;
+  refreshLanguage(): void;
+} {
   const root = scope.querySelector<HTMLElement>('[data-administration-storage]');
   const body = root?.querySelector<HTMLElement>('[data-administration-storage-content]');
   if (!root || !body) throw new Error('Storage page host not found.');
@@ -45,14 +53,7 @@ export function mountStoragePageHost(
   const statusText = (value: string): string => e(localizeKnownStorageStatus(value, language()));
   const adapter = (id: string): UiStorageAdapter | undefined =>
     snapshot?.adapters.find((item) => item.id === id);
-  const canSelect = (item: UiStorageConfiguration): boolean =>
-    Boolean(
-      snapshot &&
-      adapter(item.adapterId)?.runtimeAvailable &&
-      (item.status === 'ready' ||
-        item.id === snapshot.runningConfigurationId ||
-        item.id === snapshot.selectedConfigurationId),
-    );
+  const canSelect = (item: UiStorageConfiguration): boolean => uiStorageSelectable(snapshot, item);
   const logo = (item: UiStorageAdapter | undefined): string => {
     const url = item?.logoUrl;
     return url?.startsWith('/images/storage-adapters/') ? url : '/images/storage-adapters/json.svg';
@@ -333,6 +334,24 @@ export function mountStoragePageHost(
   root.addEventListener('dragend', onDragEnd);
   void reload();
   return {
+    openRecoveryStorage(id: string | null, expectedReadOnly: boolean): void {
+      if (!snapshot || disposed || loading || busy || readOnly !== expectedReadOnly)
+        throw new Error('Storage recovery Page unavailable');
+      const config = id === null ? null : snapshot.configurations.find((item) => item.id === id);
+      if (id !== null && !config) throw new Error('Storage configuration unavailable');
+      open(config ?? null);
+    },
+    recovery: uiStoragePageRecovery({
+      ready: () => !disposed && !loading,
+      busy: () => busy || !!draggingConfigurationId,
+      readOnly: () => readOnly,
+      snapshot: () => snapshot,
+      draft: () => ({ selected, debugEnabled, debugDirectory }),
+      replace(draft) {
+        ({ selected, debugEnabled, debugDirectory } = draft);
+        render();
+      },
+    }),
     refreshLanguage: render,
     destroy(): void {
       disposed = true;

@@ -393,18 +393,19 @@ for (const role of roles) {
           );
         }
         await run('panoptes', async () => {
+          const canAccessGuards = role === SysBOUserRole.Admin && allowed.includes('panoptes');
           for (const action of ['read', 'create', 'update', 'delete']) {
             assert.equal(
               await authorization.can(action, subject, 'sys-guards', { id: 'guard' }),
-              allowed.includes('panoptes'),
+              canAccessGuards,
             );
             assert.equal(await authorization.can(action, subject, 'sys-applications'), false);
           }
           assert.deepEqual(await authorization.capabilities(subject, 'sys-guards', { id: 'g' }), {
-            read: allowed.includes('panoptes'),
-            create: allowed.includes('panoptes'),
-            update: allowed.includes('panoptes'),
-            delete: allowed.includes('panoptes'),
+            read: canAccessGuards,
+            create: canAccessGuards,
+            update: canAccessGuards,
+            delete: canAccessGuards,
           });
           assert.equal(
             await authorization.can('update', subject, 'sys-configurations'),
@@ -556,11 +557,14 @@ test('permission rows describe the saved target, not the inspecting operator', a
           );
         if (row.id === 'panoptes') {
           await run(row.id, async () => {
-            assert.equal(row.inspection, await authorization.can('read', subject, 'sys-guards'));
+            assert.equal(
+              row.inspection,
+              await authorization.can('read', subject, 'sys-guard-shift-exceptions'),
+            );
             for (const action of ['create', 'update', 'delete']) {
               assert.equal(
                 row.modification,
-                await authorization.can(action, subject, 'sys-guards'),
+                await authorization.can(action, subject, 'sys-guard-shift-exceptions'),
               );
             }
           });
@@ -659,7 +663,7 @@ test('self permissions rows report resolved operation scopes', async () => {
   const { id, entityName, __fieldExplanations, ...grants } = rows[1].entities.find(
     (entity) => entity.id === 'sys-guards',
   );
-  assert.deepEqual(grants, { read: 'full', create: 'none', update: 'full', delete: 'full' });
+  assert.deepEqual(grants, { read: 'none', create: 'none', update: 'none', delete: 'none' });
   assert.equal(__fieldExplanations.create[0].code, 'collectionGrantDenied');
   assert.equal(id, 'sys-guards');
   assert.ok(entityName);
@@ -789,7 +793,19 @@ test('P1: only an authorized active Panoptes User or Superuser selects the exten
           resolvePlatformAuthorizationPolicy(subject, platform, allowed),
           expected,
         );
-        assert.equal(authorization.sessionPermissions(subject).platformEntityOverrides, undefined);
+        assert.deepEqual(
+          authorization.sessionPermissions(subject).platformEntityOverrides,
+          ['User', 'Superuser'].includes(role)
+            ? {
+                panoptes: {
+                  'sys-projects': { create: false },
+                  'sys-project-locations': { create: false },
+                  'sys-posts': { create: false },
+                  'sys-guards': { read: false, create: false },
+                },
+              }
+            : undefined,
+        );
       }
     }
   }
@@ -999,7 +1015,14 @@ test('C1: each authenticated request refreshes extension deltas from committed f
       removed.platformRecordScopeRevisions.panoptes,
       original.platformRecordScopeRevisions.panoptes,
     );
-    assert.equal(removed.platformEntityOverrides, undefined);
+    assert.deepEqual(removed.platformEntityOverrides, {
+      panoptes: {
+        'sys-projects': { create: false },
+        'sys-project-locations': { create: false },
+        'sys-posts': { create: false },
+        'sys-guards': { read: false, create: false },
+      },
+    });
     assert.strictEqual(accessTokenStore.validate(token).permissions, original);
     principals.set(person.id, person);
     const restored = await request('panoptes', true, true);

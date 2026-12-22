@@ -1,6 +1,5 @@
 import { resolveMetadataText, type MetadataLanguage } from '@manatos/shared/modern';
 import {
-  uiEntryRelatedViewActionColumn,
   uiListColumnLayout,
   UiDelayedActivityPresentation,
   type UiListColumn,
@@ -28,7 +27,6 @@ export interface RelatedListPresentation {
     readonly total: number;
     readonly totalPages: number;
   } | null;
-  readonly rowViewVisible?: boolean;
   readonly viewLayout: 'panel-list' | 'table-list';
   readonly loading: boolean;
   readonly sortField?: string | null;
@@ -76,10 +74,7 @@ export function renderRelatedList(
   options: RelatedListPresentation,
   ownerDocument: Document = document,
 ): HTMLElement {
-  const displayColumns =
-    options.rowViewVisible === false
-      ? options.columns
-      : [...options.columns, uiEntryRelatedViewActionColumn(options.language)];
+  const displayColumns = options.columns;
   const holder = ownerDocument.createElement('div');
   holder.innerHTML = renderNativeComponent(
     'List',
@@ -137,10 +132,7 @@ export function isRelatedListCompatible(root: HTMLElement, paginated = true): bo
 export function updateRelatedList(root: HTMLElement, options: RelatedListPresentation): void {
   if (!isRelatedListCompatible(root, options.paging !== null))
     throw new Error('Incompatible embedded List root.');
-  const columns =
-    options.rowViewVisible === false
-      ? options.columns
-      : [...options.columns, uiEntryRelatedViewActionColumn(options.language)];
+  const columns = options.columns;
   updateRelatedColumnsRow(
     root,
     columns,
@@ -219,11 +211,9 @@ export function bindEmbeddedListIntents(
       const row = source.closest<HTMLElement>('[data-entry-related-id]');
       if (!row || !root.contains(row)) return false;
       // A Reference or mailto link belongs to its Cell; it must never open the
-      // containing Entry. Only explicit owning-record links and View actions do.
-      const view = source.closest<HTMLButtonElement>('[data-entry-related-view-row]');
+      // containing Entry. Only explicit owning-record links do.
       const ownLink = source.closest<HTMLAnchorElement>('a[data-uis-entry-own-link]');
-      if (!view && !ownLink) return false;
-      if (view?.disabled) return true;
+      if (!ownLink) return false;
       const id = row.dataset['entryRelatedId'];
       if (!id) return false;
       event.preventDefault();

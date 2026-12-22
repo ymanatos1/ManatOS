@@ -37,7 +37,7 @@ export const sysBOGuardsMetadata: SysBOMetadata<SysBOGuard> = {
       label: '@EN.platforms.panoptes.guards.label.Principal',
       type: 'reference',
       order: 20,
-      required: true,
+      nullable: true,
     },
     employerCompanyId: {
       key: 'employerCompanyId',

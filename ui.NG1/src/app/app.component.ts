@@ -1,3 +1,10 @@
+import {
+  UiBrowserWorkspaceRecovery,
+  openBrowserWorkspaceSurface,
+  prepareWorkspaceRecoveryContext,
+  awaitWorkspaceRecoveryReady,
+  type UiWorkspaceReplayOwner,
+} from '@manatos/shared-ui';
 import { uiInvocationEntityKey } from '@manatos/shared-ui';
 import { resolveMetadataText } from '@manatos/shared/modern';
 import { NgTemplateOutlet } from '@angular/common';
@@ -63,6 +70,7 @@ import {
   UI_NOT_FOUND_PAGE_PRESENTATION,
   createUiPageContext,
   resolveUiPageRoute,
+  uiOrdinaryPageRecovery,
   resolveUiAccountEntryRoute,
   isUiListPageRoute,
   isUiEntryPageRoute,
@@ -226,6 +234,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.entryUIViewRequest.set(null);
   }
   private readonly configurationHost = viewChild(ConfigurationPageHost);
+  private readonly storageHost = viewChild(StoragePageHost);
   /** Per-application surface registry and presenter; concrete popup classes stay private. */
   private readonly surfaces = inject(NgUiSurfaceManager);
   private readonly transientMenus = inject(UiTransientMenuCoordinator);
@@ -261,6 +270,10 @@ export class AppComponent implements OnInit, OnDestroy {
   /** One shared wait per interruption; each resource retains its own request identity. */
   private awaitReSignIn(): Promise<boolean> {
     if (this.systemOutage()) return Promise.resolve(false);
+    if (this.workspaceRecoveryGate())
+      return this.workspaceRecovery
+        .interruptReplay()
+        .then((ok) => (ok ? this.awaitReSignIn() : false));
     if (this.sessionStatus() !== 'interrupted' || this.pendingLogout) return Promise.resolve(false);
     if (!this.reSignInWait) {
       let finish!: (verified: boolean) => void;
@@ -282,7 +295,8 @@ export class AppComponent implements OnInit, OnDestroy {
     waiting?.finish(verified);
   }
   private pendingLogout = false;
-  private outageReSignInRequired = false;
+  private readonly workspaceRecoveryGate = signal(false);
+  private pendingRecoveryDiscovery: boolean | null = null;
   private pendingFreshSignIn = false;
   private sessionCheckInFlight = false;
   private recoveryTimer: ReturnType<typeof setInterval> | null = null;
@@ -332,6 +346,16 @@ export class AppComponent implements OnInit, OnDestroy {
         this.transientMenus.dismiss();
       }
     });
+    effect(() => {
+      const bootstrap = this.bootstrap();
+      this.reconnecting.set(
+        this.busy.updateReconnection(
+          this.workspaceVerificationPending() && !this.systemOutage() && !this.pendingLogout,
+          uiBootstrapConnectionBlocked(bootstrap),
+          bootstrap.consecutiveFailures,
+        ),
+      );
+    });
     // Browser title follows the same effective route as the visible Page.
     effect(() => this.applyPageTitle());
   }
@@ -340,6 +364,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** Keep the outage gate until verified host recovery completes. */
   protected readonly systemOutage = signal(false);
+  protected readonly outageCapturePending = signal(false);
   protected readonly systemRetrying = signal(false);
   protected readonly systemRetryStatus = signal('');
 
@@ -364,7 +389,12 @@ export class AppComponent implements OnInit, OnDestroy {
   private readonly uiState = createBrowserUiStateRuntime();
 
   /** Atomic NG1 activation: exactly one physical CTX2 application authority. */
-  protected readonly state = new Ctx2ApplicationState('Angular', '1', this.uiState);
+  protected readonly state = new Ctx2ApplicationState(
+    'Angular',
+    '1',
+    this.uiState,
+    globalThis.manatosUiEnvironment ?? 'production',
+  );
   /** Single read-only presentation facade; follows whichever owner NG1 instantiates. */
   protected readonly debuggerContext = resolveNgDebuggerContext(this.state);
   private readonly unsubscribeEntryTitle = this.state.context.subscribe(
@@ -375,11 +405,155 @@ export class AppComponent implements OnInit, OnDestroy {
   );
 
   private readonly nativePages = new NgNativePageOwner(this.state.nativeRoot, {
+    ordinaryRecovery: uiOrdinaryPageRecovery(() => {
+      const route = this.pageRoute();
+      if (!route || (!this.signedIn() && !this.workspaceSuspended())) return null;
+      if (route.kind === 'administration')
+        return {
+          route,
+          content: this.configurationHost()?.recovery ?? this.storageHost()?.recovery,
+        };
+      const current = this.pageHost()?.recoveryPage(route.page);
+      return current ? { route, ...current } : null;
+    }),
     register: (surface) => this.surfaces.registerNativeSurface(this.state.nativeRoot, surface),
     closeChildren: (surface) => this.surfaces.closeNativeChildren(this.state.nativeRoot, surface),
     canCreate: (entityKey) => this.canCreateEntry(entityKey),
     onCreateRequested: (entityKey) => this.createEntryFromList(entityKey),
   });
+  private readonly workspaceRecovery = new UiBrowserWorkspaceRecovery(this.state, {
+    host: 'ng1',
+    gate: (blocked) => {
+      this.workspaceRecoveryGate.set(blocked);
+      if (blocked) {
+        ++this.protectedNavigationRevision;
+        this.closeMenus();
+        this.transientMenus.dismiss();
+      }
+    },
+    suspendSession: () => {
+      ++this.authGeneration;
+      this.stopRecovery();
+      this.setSessionStatus('unverified');
+      this.state.setUserSession('unverified');
+      this.settleReSignIn(false);
+      this.authNotice.set(null);
+    },
+    sessionRetired: async () => {
+      this.runtimeRevision.update((value) => value + 1);
+      await this.signOut(true, true);
+    },
+    surfaces: this.surfaces,
+    prepareProposal: () => {
+      this.pagePath.set('/account');
+      this.commitUiHistory('/account', true);
+      this.syncNativePage(undefined, true);
+      this.applyPageTitle();
+      this.applicationRef.tick();
+    },
+    commitPageHistory: (path, replace) => this.commitUiHistory(path, replace),
+    promoted: (restored) => {
+      if (restored) this.pendingProtectedPage = null;
+    },
+    retirePresentation: () => this.retireRecoveryPresentation(),
+    presentationRetired: () =>
+      !this.nativePages.activeSurface && this.surfaces.recoveryPresentationRetired,
+    prepareContext: (platform, language, signal) =>
+      prepareWorkspaceRecoveryContext(this.state, this.browserAuth, platform, language, signal),
+    open: (opening, parent, signal) =>
+      openBrowserWorkspaceSurface(
+        this.state,
+        {
+          page: (path, owner, cancel) => this.openRecoveryPage(path, owner, cancel),
+          entry: (native) =>
+            this.nativePages.entryRuntime?.surface === native
+              ? this.nativePages.entryRuntime
+              : this.surfaces.recoveryEntry(native),
+          list: (entity, path, selected, invocation) => {
+            const handle = this.surfaces.openListSelector(
+              entity,
+              path,
+              (ids) => selected(ids, () => handle.isOpen()),
+              invocation,
+            );
+            return handle;
+          },
+          entryPopup: (...args) => this.surfaces.openEntry(...args),
+          readonlyObject: (objectKey, record, collectionKey) => {
+            this.surfaces.open('semantic.readonlyObject', {
+              params: { objectKey, record, collectionKey },
+              allowXClosure: true,
+              allowBackdropClosure: true,
+            });
+          },
+          storage: (id, readOnly) => {
+            const owner = this.storageHost();
+            if (!owner) throw new Error('Storage Page unavailable');
+            owner.openRecoveryStorage(id, readOnly);
+            this.applicationRef.tick();
+          },
+          picture: async (owner, field, files, collection) => {
+            if (!owner.content) throw new Error('Picture owner unavailable');
+            await owner.content.openRecoveryPicture(field, files, collection);
+            this.applicationRef.tick();
+          },
+        },
+        opening,
+        parent,
+        signal,
+      ),
+  });
+
+  private async retireRecoveryPresentation(): Promise<void> {
+    this.surfaces.retireRecoveryPresentation();
+    this.nativePages.retire();
+    this.nativePageRevision.update((value) => value + 1);
+    this.retainedListEntity.set(null);
+    this.pagePath.set('/');
+    await Promise.resolve();
+    this.applicationRef.tick();
+  }
+
+  private async openRecoveryPage(
+    path: string,
+    _parent: UiWorkspaceReplayOwner | null,
+    signal: AbortSignal,
+  ): Promise<UiWorkspaceReplayOwner> {
+    signal.throwIfAborted();
+    this.reconcileListEntryNavigation(path);
+    // During reconstruction, replace only; commit the verified Page history on acknowledgement.
+    this.commitUiHistory(path, true);
+    this.pagePath.set(path);
+    if (this.pageRoute()?.path !== path) throw new Error('Recovery Page not authorized');
+    this.syncNativePage(undefined, true);
+    this.applyPageTitle();
+    this.applicationRef.tick();
+    const native = this.nativePages.activeSurface;
+    if (!native?.isActive) throw new Error('Recovery Page unavailable');
+    await awaitWorkspaceRecoveryReady(() => native.captureRecovery('replay'), signal);
+    this.workspaceRecovery.recordPage(path);
+    return { native };
+  }
+
+  private beginWorkspaceDiscovery(fresh: boolean): void {
+    if (!this.signedIn() || this.systemOutage()) return;
+    if (!this.nativePageReady) {
+      this.pendingRecoveryDiscovery = fresh;
+      return;
+    }
+    this.pendingRecoveryDiscovery = null;
+    // Keep an ordinary existing deep link for the no-package result.
+    const path = this.pagePath();
+    void this.workspaceRecovery.discover(() => {
+      if (this.pendingProtectedPage) {
+        const destination = this.pendingProtectedPage;
+        this.pendingProtectedPage = null;
+        this.navigateUiPage(destination);
+      } else if (fresh) this.navigateOrdinaryAfterSignIn();
+      else this.navigateUiPage(path, true);
+    });
+  }
+
   private nativePageReady = false;
   private readonly nativePageRevision = signal(0);
   protected readonly nativeListRuntime = computed<Ctx2UiListRuntime | null>(() => {
@@ -395,7 +569,8 @@ export class AppComponent implements OnInit, OnDestroy {
     return this.nativePages.entryParent;
   });
   /** Reconcile only outside CTX2 notifications, against the exact live Page. */
-  private syncNativePage(initialSaveNotice?: string): void {
+  private syncNativePage(initialSaveNotice?: string, recovery = false): void {
+    if (!recovery && (this.workspaceRecoveryGate() || this.systemOutage())) return;
     if (!this.surfaces.isNativeOwner(this.state.nativeRoot)) return;
     const route = this.pageRoute();
     let native: NgNativePageRoute = { kind: 'ordinary' };
@@ -416,6 +591,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
   private nativeSyncQueued = false;
   private queueNativePageSync(): void {
+    if (this.workspaceRecoveryGate() || this.systemOutage()) return;
     if (this.nativeSyncQueued) return;
     this.nativeSyncQueued = true;
     queueMicrotask(() => {
@@ -507,16 +683,11 @@ export class AppComponent implements OnInit, OnDestroy {
     );
   });
 
+  protected readonly reconnecting = signal(false);
+
   protected readonly workspaceVerificationPending = computed(
     () =>
       this.systemOutage() || (this.workspaceSuspended() && this.sessionStatus() !== 'interrupted'),
-  );
-
-  protected readonly outageReSignInReady = computed(
-    () =>
-      this.systemOutage() &&
-      this.sessionStatus() === 'interrupted' &&
-      !uiBootstrapConnectionBlocked(this.bootstrap()),
   );
 
   protected readonly signedIn = computed(() => {
@@ -559,6 +730,7 @@ export class AppComponent implements OnInit, OnDestroy {
       async (session) => {
         if (generation !== this.authGeneration || this.pendingLogout || this.systemOutage()) return;
         await this.acceptAuthenticatedUser(session.user, generation, session.authMethod);
+        this.beginWorkspaceDiscovery(true);
       },
       (error: unknown) => {
         if (generation !== this.authGeneration || this.pendingLogout || this.systemOutage()) return;
@@ -588,6 +760,7 @@ export class AppComponent implements OnInit, OnDestroy {
       if (generation !== this.authGeneration) return;
       this.photoVersion.update((version) => version + 1);
       await this.acceptAuthenticatedUser(user, generation, 'password');
+      this.beginWorkspaceDiscovery(true);
     })();
     this.pendingSignIn = operation;
     try {
@@ -606,12 +779,19 @@ export class AppComponent implements OnInit, OnDestroy {
     ++this.authGeneration;
     this.setSessionStatus('interrupted');
     apiTrafficHistory.clear();
+    if (this.workspaceRecoveryGate()) {
+      void this.workspaceRecovery.interruptReplay().then((ok) => {
+        if (!ok || this.systemOutage()) return;
+        this.syncNativePage();
+      });
+    }
     this.authNotice.set(null);
     this.stopRecovery();
   }
 
   /** A presentation error must not leave a protected operation waiting indefinitely. */
   private tryOpenReSignInPopup(): void {
+    if (this.workspaceRecoveryGate()) return;
     try {
       this.openReSignInPopup();
       if (!this.reSignInPopup?.isOpen()) this.settleReSignIn(false);
@@ -627,16 +807,14 @@ export class AppComponent implements OnInit, OnDestroy {
       this.sessionStatus() !== 'interrupted' ||
       this.pendingLogout ||
       uiBootstrapConnectionBlocked(this.bootstrapRuntime.snapshot()) ||
-      (this.systemOutage() && !this.outageReSignInReady())
+      this.systemOutage()
     )
       return;
     if (this.reSignInPopup?.isOpen()) return;
     const user = this.currentIdentity();
     if (!user) return;
     const sessionGeneration = this.state.nativeRoot.sessionGeneration;
-    const recoveringOutage = this.systemOutage();
     this.reSignInPopup = openReSignInPopup(this.surfaces, this.flowApi, {
-      outageRecovery: recoveringOutage,
       onVerified: () =>
         this.settleReSignIn(this.state.nativeRoot.sessionGeneration === sessionGeneration),
       onClosed: () => {
@@ -644,8 +822,8 @@ export class AppComponent implements OnInit, OnDestroy {
         if (!this.signedIn() && this.restoringHistoryMove)
           this.restoringHistoryMove.resume = () => {};
         this.settleReSignIn(false);
-        if (recoveringOutage)
-          queueMicrotask(() => this.resumeRecoveredOutageEntry(sessionGeneration));
+        if (this.workspaceRecovery.needsDiscovery && this.signedIn())
+          queueMicrotask(() => this.beginWorkspaceDiscovery(false));
       },
       username: user.name,
       method: this.state.authenticationMethod,
@@ -662,18 +840,6 @@ export class AppComponent implements OnInit, OnDestroy {
         });
       },
     });
-  }
-
-  private resumeRecoveredOutageEntry(sessionGeneration: number): void {
-    if (!this.signedIn() || this.systemOutage()) return;
-    const page = this.nativeEntryRuntime();
-    const route = this.entryPageRoute();
-    const restored =
-      page?.isActive && this.state.nativeRoot.sessionGeneration === sessionGeneration
-        ? entryRestoredCreate(page.level, true)
-        : null;
-    if (restored && route?.recordId === 'new')
-      this.openSavedEntryPage(route.entityKey, restored.record, restored.notice);
   }
 
   /** Server-confirmed same user, method and permissions are the ONLY release condition. */
@@ -707,11 +873,6 @@ export class AppComponent implements OnInit, OnDestroy {
       commit: (authorization) => {
         this.state.applyPlatformAuthorization(authorization);
         this.setSessionStatus('authenticated');
-        if (this.systemOutage()) {
-          this.outageReSignInRequired = false;
-          this.setSystemOutage(false);
-          this.systemRetryStatus.set('');
-        }
         this.photoVersion.update((value) => value + 1);
         this.queueNativePageSync();
         this.authNotice.set(null);
@@ -800,7 +961,12 @@ export class AppComponent implements OnInit, OnDestroy {
     } finally {
       this.sessionCheckInFlight = false;
     }
-    if (freshAuthenticated && generation === this.authGeneration) this.navigateAfterSignIn();
+    if (
+      generation === this.authGeneration &&
+      this.signedIn() &&
+      this.workspaceRecovery.needsDiscovery
+    )
+      this.beginWorkspaceDiscovery(freshAuthenticated);
     this.settleProtectedPageRequest();
   }
 
@@ -886,6 +1052,7 @@ export class AppComponent implements OnInit, OnDestroy {
       this.startRecovery();
       throw new Error('Connectivity must be verified before accepting the session.');
     }
+    if (!this.currentIdentity()) this.workspaceRecovery.holdForSignIn();
     this.state.applyPlatformAuthorization(authorization);
     this.setSessionStatus('authenticated');
     this.queueNativePageSync();
@@ -905,7 +1072,8 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   /** Sign Out is a host operation, never a Header or popup operation. */
-  protected async signOut(approved = false): Promise<void> {
+  protected async signOut(approved = false, duringOutage = false): Promise<void> {
+    if (this.workspaceRecoveryGate() && !duringOutage) return;
     this.closeMenus();
     if (this.pendingSignOut) return this.pendingSignOut;
     if (this.sessionStatus() === 'signing-out') return;
@@ -1106,6 +1274,21 @@ export class AppComponent implements OnInit, OnDestroy {
       ? this.retainedListEntity()
       : null;
   });
+  /** Route intent can advance before the deferred native Page reconciliation.
+   * Bind an Angular host only to the matching live physical owner. */
+  protected readonly displayedListRuntime = computed(() => {
+    const entityKey = this.displayedListEntityKey();
+    const runtime = this.nativeListRuntime();
+    const root = this.state.nativeRoot;
+    return entityKey &&
+      root.isReady &&
+      runtime?.isActive &&
+      runtime.level.control.host === 'page' &&
+      uiInvocationEntityKey(runtime.level.control.invocation.entityName) === entityKey &&
+      root.context.getNode(runtime.levelPath) === runtime.surface.level
+      ? runtime
+      : null;
+  });
   // The retained List is not visible while its Entry child is displayed.
   // Only localization is deferred; its runtime, grants and data remain live.
   protected readonly displayedListLanguage = linkedSignal<'EN' | 'EL' | null, 'EN' | 'EL'>({
@@ -1138,6 +1321,20 @@ export class AppComponent implements OnInit, OnDestroy {
   protected readonly entryPageRoute = computed(() => {
     const route = this.pageRoute();
     return isUiEntryPageRoute(route) ? route : null;
+  });
+  protected readonly displayedEntryRuntime = computed(() => {
+    const route = this.entryPageRoute();
+    const runtime = this.nativeEntryRuntime();
+    const root = this.state.nativeRoot;
+    return route &&
+      root.isReady &&
+      runtime?.isActive &&
+      runtime.level.control.host === 'page' &&
+      uiInvocationEntityKey(runtime.level.control.invocation.entityName) === route.entityKey &&
+      runtime.level.control.invocation.recordId === route.recordId &&
+      root.context.getNode(runtime.levelPath) === runtime.surface.level
+      ? runtime
+      : null;
   });
   protected readonly pageContext = computed(() => {
     const route = this.pageRoute();
@@ -1217,6 +1414,7 @@ export class AppComponent implements OnInit, OnDestroy {
   private readonly visibleNavigation = computed(() => {
     this.navigationRevision();
     this.languageRevision();
+    if (this.reconnecting()) return this.state.navigation;
     return this.systemOutage() ||
       this.sessionStatus() === 'restoring' ||
       this.sessionStatus() === 'unverified'
@@ -1271,7 +1469,9 @@ export class AppComponent implements OnInit, OnDestroy {
   });
 
   protected readonly workspaceNavigationAvailable = computed(
-    () => (this.signedIn() || this.sessionStatus() === 'interrupted') && !this.systemOutage(),
+    () =>
+      (this.signedIn() || this.sessionStatus() === 'interrupted' || this.reconnecting()) &&
+      !this.systemOutage(),
   );
 
   protected readonly workspaceNavigationCollapsed = computed(() => {
@@ -1360,22 +1560,17 @@ export class AppComponent implements OnInit, OnDestroy {
     this.startRecovery();
   }
 
-  /** Keep the live Page/Popup owners and drafts suspended, not signed out. */
+  /** Gate input while the existing workspace is captured and signed out. */
   private enterSystemOutage(): void {
-    this.outageReSignInRequired ||= this.sessionStatus() === 'interrupted';
+    this.outageCapturePending.set(true);
     this.setSystemOutage(true);
-    ++this.authGeneration;
-    this.stopRecovery();
-    this.closeMenus();
-    this.setSessionStatus('unverified');
-    this.state.setUserSession('unverified');
-    this.settleReSignIn(false);
-    this.reSignInPopup?.close('host');
-    this.reSignInPopup = null;
     this.pendingProtectedPage = null;
     if (this.restoringHistoryMove) this.restoringHistoryMove.resume = () => {};
-    this.authNotice.set(null);
     this.systemRetryStatus.set('');
+    void this.workspaceRecovery.captureOutage().then((ok) => {
+      if (!ok) this.systemRetryStatus.set(this.workspaceRecovery.captureFailureMessage);
+      this.outageCapturePending.set(false);
+    });
     this.applyPageTitle();
   }
 
@@ -1387,6 +1582,11 @@ export class AppComponent implements OnInit, OnDestroy {
     let generation: number | undefined;
 
     try {
+      if (!(await this.workspaceRecovery.captureOutage())) {
+        this.systemRetryStatus.set(this.workspaceRecovery.captureFailureMessage);
+        return;
+      }
+
       if (!verified && !(await this.bootstrapRuntime.retry())) {
         this.systemRetryStatus.set('ManatOS is still unavailable.');
         return;
@@ -1409,47 +1609,21 @@ export class AppComponent implements OnInit, OnDestroy {
         uiBootstrapConnectionBlocked(this.bootstrapRuntime.snapshot())
       )
         throw new Error('Outage recovery was superseded.');
-      if (this.currentIdentity() && !this.pendingLogout) {
-        if (this.sessionCheckInFlight) return;
-        const sessionGeneration = this.state.nativeRoot.sessionGeneration;
-        const isCurrent = () =>
-          generation === this.authGeneration &&
-          this.systemOutage() &&
-          !this.pendingLogout &&
-          !uiBootstrapConnectionBlocked(this.bootstrapRuntime.snapshot());
-        const recovered = await recoverUiRetainedSession(
-          () => this.verifyReSignIn(undefined, isCurrent, 'unverified'),
-          isCurrent,
-          () => {
-            this.outageReSignInRequired = true;
-            this.setSessionStatus('interrupted');
-            apiTrafficHistory.clear();
-            this.state.setUserSession('expired');
-            this.systemRetryStatus.set(
-              'Connected. Sign in again with the original account to recover your workspace.',
-            );
-          },
-          this.outageReSignInRequired,
-        );
-        if (recovered) this.resumeRecoveredOutageEntry(sessionGeneration);
-        else if (!verified) this.tryOpenReSignInPopup();
-        return;
-      }
       this.systemRetryStatus.set('Connected. Closing the previous session…');
-      if (!pendingSignOut || this.pendingLogout || this.sessionStatus() !== 'anonymous')
+      if (this.pendingLogout || this.sessionStatus() !== 'anonymous')
         await this.browserAuth.signOut();
       if (
         generation !== this.authGeneration ||
         uiBootstrapConnectionBlocked(this.bootstrapRuntime.snapshot())
       )
         throw new Error('Outage recovery was superseded.');
-      this.state.setRuntimeUser(null);
       this.pendingLogout = false;
-      this.outageReSignInRequired = false;
       this.setSessionStatus('anonymous');
       this.authNotice.set(null);
       this.setSystemOutage(false);
+      this.workspaceRecovery.finishOutage();
       this.navigateUiPage('/');
+      this.syncNativePage();
       this.openSignIn();
     } catch {
       if (this.systemOutage() && (generation === undefined || generation === this.authGeneration))
@@ -1519,7 +1693,7 @@ export class AppComponent implements OnInit, OnDestroy {
         uiMutationDispatchGeneration(
           this.bootstrapRuntime.snapshot(),
           this.sessionStatus(),
-          this.systemOutage(),
+          this.systemOutage() || this.workspaceRecoveryGate(),
           this.pendingLogout,
           this.authGeneration,
           this.state.hasVerifiedSession,
@@ -1568,10 +1742,12 @@ export class AppComponent implements OnInit, OnDestroy {
         // needs BOTH the actual Page registration and the attached popup outlet.
         if (
           !this.surfaces.isNativeOwner(this.state.nativeRoot) ||
-          this.nativePages.activeSurface?.isActive !== true
+          (!this.workspaceRecoveryGate() && this.nativePages.activeSurface?.isActive !== true)
         )
           throw new Error('Native NG1 startup has no registered physical Page');
         this.nativePageReady = true;
+        if (this.pendingRecoveryDiscovery !== null)
+          this.beginWorkspaceDiscovery(this.pendingRecoveryDiscovery);
         this.requestProtectedSignIn();
         if (resetToken !== null)
           void this.flows
@@ -1731,6 +1907,10 @@ export class AppComponent implements OnInit, OnDestroy {
 
   @HostListener('window:popstate')
   protected handlePopState(): void {
+    if (this.workspaceRecoveryGate()) {
+      window.history.replaceState(window.history.state, '', this.pagePath());
+      return;
+    }
     const targetIndex = window.history.state?.__manatosUiIndex;
     const destination = window.location.pathname + window.location.search + window.location.hash;
     const restoring = this.restoringHistoryMove;
@@ -1835,6 +2015,10 @@ export class AppComponent implements OnInit, OnDestroy {
 
   /** A fresh ordinary Sign In defaults to Account, not a restored workspace. */
   private navigateAfterSignIn(): void {
+    this.beginWorkspaceDiscovery(true);
+  }
+
+  private navigateOrdinaryAfterSignIn(): void {
     if (
       this.signedIn() &&
       !this.systemOutage() &&
@@ -1890,6 +2074,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   protected selectPlatform(platformId: string | null, approved = false): void {
+    if (this.workspaceRecoveryGate()) return;
     this.closeMenus();
     if (this.state.platformSelectionLocked) return;
     if (
@@ -1921,6 +2106,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   protected selectNavigation(item: UiNavigationItem): void {
+    if (this.workspaceRecoveryGate()) return;
     if (this.systemOutage()) return;
     this.closeMenus();
 
@@ -2224,6 +2410,7 @@ export class AppComponent implements OnInit, OnDestroy {
       sessionGeneration: number;
     },
   ): void {
+    if (this.workspaceRecoveryGate()) return;
     if (this.workspaceVerificationPending()) return;
     const traversal = this.restoringHistoryMove ?? this.acceptingHistoryMove;
     if (traversal) {
@@ -2408,6 +2595,7 @@ export class AppComponent implements OnInit, OnDestroy {
       .run('auth.signin')
       .then(() => {
         // The Flow closes its popup before the List Host creates a root #level.
+        if (this.workspaceRecoveryGate()) return;
         if (this.signedIn() && this.pendingProtectedPage) {
           const destination = this.pendingProtectedPage;
           this.pendingProtectedPage = null;
@@ -2425,6 +2613,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   private settleProtectedPageRequest(): void {
+    if (this.workspaceRecoveryGate()) return;
     if (this.protectedSignInInFlight) return;
     if (this.pendingProtectedPage) {
       if (this.signedIn()) {

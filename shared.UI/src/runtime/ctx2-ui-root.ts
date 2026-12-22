@@ -25,6 +25,7 @@ import {
   type ManatOSRuntimeUserContext,
   type ManatOSUserPermissionsContext,
   type OwnerCollectionPermissionMap,
+  type EntryReferenceRestrictionMap,
   type UiAuthenticationMethod,
   type MetadataLanguage,
   type SysPlatform,
@@ -39,6 +40,7 @@ import { createUiNavigationState } from '../navigation/ui-navigation.js';
 import { isUiSessionExpiration } from '../authorization/ui-authorization.js';
 import type { UiRecordCommit } from './surface/content-contract.js';
 import type { EntryPolicySubject } from '../policies/platform-entry-policy.js';
+import type { Ctx2UiSurfaceRuntime } from './surface/ctx2-surface-runtime.js';
 
 /** The API is the authority for entity access; catalogue presence never grants it. */
 type EntityGrants = Readonly<Record<string, Readonly<Record<string, boolean>>>>;
@@ -158,6 +160,30 @@ function validEntityOperationMap(
   );
 }
 
+function validPlatformReferenceRestrictions(value: unknown): boolean {
+  const record = (item: unknown): item is Record<string, unknown> =>
+    item !== null && typeof item === 'object' && !Array.isArray(item);
+  return (
+    record(value) &&
+    Object.values(value).every(
+      (platform) =>
+        record(platform) &&
+        Object.values(platform).every(
+          (entity) =>
+            record(entity) &&
+            Object.values(entity).every(
+              (restriction) =>
+                record(restriction) &&
+                Object.keys(restriction).length === 2 &&
+                typeof restriction.field === 'string' &&
+                Array.isArray(restriction.values) &&
+                restriction.values.every((id) => typeof id === 'string'),
+            ),
+        ),
+    )
+  );
+}
+
 /** Presentation facts are not authority changes. Only the access-path identity,
  * structural capability and admitted scope participate in resource invalidation. */
 function ownerCollectionScopeFacts(paths: OwnerCollectionPermissionMap | undefined) {
@@ -234,6 +260,21 @@ function prepareUser(user: ManatOSRuntimeUserContext | null): ManatOSRuntimeUser
         ))) ||
     (snapshot.permissions.platformEntityOverrides !== undefined &&
       !validPlatformEntityOverrides(snapshot.permissions.platformEntityOverrides)) ||
+    (snapshot.permissions.platformReferenceRestrictions !== undefined &&
+      !validPlatformReferenceRestrictions(snapshot.permissions.platformReferenceRestrictions)) ||
+    (snapshot.permissions.platformCapabilityOverrides !== undefined &&
+      (!snapshot.permissions.platformCapabilityOverrides ||
+        typeof snapshot.permissions.platformCapabilityOverrides !== 'object' ||
+        Array.isArray(snapshot.permissions.platformCapabilityOverrides) ||
+        Object.values(snapshot.permissions.platformCapabilityOverrides).some(
+          (scope) =>
+            !scope ||
+            typeof scope !== 'object' ||
+            Array.isArray(scope) ||
+            Object.entries(scope).some(
+              ([key, value]) => key === 'platformAccess' || typeof value !== 'boolean',
+            ),
+        ))) ||
     (snapshot.permissions.platformRecordScopeRevisions !== undefined &&
       (!snapshot.permissions.platformRecordScopeRevisions ||
         typeof snapshot.permissions.platformRecordScopeRevisions !== 'object' ||
@@ -399,7 +440,16 @@ export class Ctx2UiRoot {
   #sessionExpiresAt: number | null = null;
   // Original session input retained only when an authoritative policy delta exists.
   #permissionDefaults: ManatOSUserPermissionsContext | null = null;
-  readonly #sessionSurfaces = new Set<{ path: string; notify: () => void }>();
+  #workspaceRecovery: {
+    readonly owner: object;
+    readonly userGeneration: number;
+    phase: 'capturing' | 'retiring' | 'replaying' | 'acknowledging' | 'replay-retiring';
+  } | null = null;
+  readonly #sessionSurfaces = new Set<{
+    path: string;
+    notify: () => void;
+    owner?: Ctx2UiSurfaceRuntime;
+  }>();
   readonly #recordChangeListeners = new Map<
     object,
     {
@@ -484,9 +534,9 @@ export class Ctx2UiRoot {
     refreshPolicy = false,
   ): boolean {
     this.#assertReady();
-    if (generation !== this.#userGeneration) return false;
+    if (this.workspaceAuthorizationFrozen || generation !== this.#userGeneration) return false;
     const prepared = prepareUser(user)!;
-    if (generation !== this.#userGeneration) return false;
+    if (this.workspaceAuthorizationFrozen || generation !== this.#userGeneration) return false;
     const fields = required(this.context.getNode('$user.fields'), '$user.fields');
     const permissions = required(this.context.getNode('$user.permissions'), '$user.permissions');
     const current = permissions.snapshotValue() as ManatOSUserPermissionsContext;
@@ -527,10 +577,19 @@ export class Ctx2UiRoot {
       ownerCollectionScopeFacts(original.ownerCollectionPermissions?.[scopeKey]),
       ownerCollectionScopeFacts(prepared.permissions.ownerCollectionPermissions?.[scopeKey]),
     );
+    const platformCapabilitiesChanged = !equivalentCalculatedValue(
+      original.platformCapabilityOverrides?.[scopeKey],
+      prepared.permissions.platformCapabilityOverrides?.[scopeKey],
+    );
     // Preserve the existing grant-change epoch. A revision-only change for
     // an inactive platform must not invalidate current-platform reads.
     const grantsChanged =
       collectionScopesChanged ||
+      platformCapabilitiesChanged ||
+      !equivalentCalculatedValue(
+        original.platformReferenceRestrictions?.[scopeKey],
+        prepared.permissions.platformReferenceRestrictions?.[scopeKey],
+      ) ||
       !equivalentCalculatedValue(
         original.platformEntityOverrides,
         prepared.permissions.platformEntityOverrides,
@@ -544,6 +603,7 @@ export class Ctx2UiRoot {
       if (fieldsChanged) projectUserFields(fields, prepared.fields);
       this.#permissionDefaults =
         prepared.permissions.platformEntityOverrides ||
+        prepared.permissions.platformCapabilityOverrides ||
         prepared.permissions.platformRecordScopeRevisions
           ? prepared.permissions
           : null;
@@ -557,6 +617,7 @@ export class Ctx2UiRoot {
         this.#retireRevokedLists(previousGrants);
         if (
           collectionScopesChanged ||
+          platformCapabilitiesChanged ||
           !equivalentCalculatedValue(previousGrants, this.#effectiveEntityGrants()) ||
           !equivalentCalculatedValue(
             original.entityOperationScopes?.[scopeKey],
@@ -674,6 +735,7 @@ export class Ctx2UiRoot {
   /** Only the existing host-session projection may update these physical CTX2 nodes. */
   setUserSession(status: UiSessionProjectionStatus, expiresAt: number | null): boolean {
     this.#assertReady();
+    if (this.workspaceOutageFrozen && status === 'active') return false;
     const nextExpiry = formatSessionExpiration(expiresAt);
     const session = this.context.getNode('$user.session');
     if (!session) return false;
@@ -697,13 +759,192 @@ export class Ctx2UiRoot {
     return true;
   }
 
-  registerSessionSurface(path: string, notify: () => void): () => void {
+  registerSessionSurface(
+    path: string,
+    notify: () => void,
+    owner?: Ctx2UiSurfaceRuntime,
+  ): () => void {
     this.#assertOpen();
-    const entry = { path, notify };
+    const entry = { path, notify, owner };
     this.#sessionSurfaces.add(entry);
     return () => {
       this.#sessionSurfaces.delete(entry);
     };
+  }
+
+  /** Confirmed API outage only. Preserve the actual native owners while
+   * invalidating pending authorization/account responses and new mounts.
+   * The application suspends the existing session and host interaction gate. */
+  get workspaceOutageFrozen(): boolean {
+    return (
+      this.#workspaceRecovery?.phase === 'capturing' ||
+      this.#workspaceRecovery?.phase === 'retiring'
+    );
+  }
+
+  get workspaceOutageCapturing(): boolean {
+    return this.#workspaceRecovery?.phase === 'capturing';
+  }
+
+  freezeWorkspaceForOutage(owner: object): void {
+    this.#assertTransitionAvailable();
+    if (this.#workspaceRecovery?.owner === owner && this.workspaceOutageCapturing) return;
+    if (this.#workspaceRecovery !== null || !this.preferenceOwnerId)
+      throw new Error('No authenticated workspace available for outage capture');
+    this.#workspaceRecovery = {
+      owner,
+      userGeneration: this.#userSessionGeneration,
+      phase: 'capturing',
+    };
+    this.#authorizationGeneration++;
+    this.#userGeneration++;
+  }
+
+  /** Traverse the physical CTX chain, resolving each exact existing owner in
+   * the session retirement registry. No second stack and no path-only match. */
+  workspaceRecoverySurfaces(cycle: object): readonly Ctx2UiSurfaceRuntime[] {
+    this.#assertReady();
+    if (
+      this.#workspaceRecovery?.owner !== cycle ||
+      (!this.workspaceOutageCapturing && !this.workspaceReplayProtected)
+    )
+      throw new Error('Workspace recovery requires an owned cycle');
+    const registered = new Map<Ctx2Node, Ctx2UiSurfaceRuntime>();
+    for (const { owner } of this.#sessionSurfaces) {
+      if (!owner?.isActive) continue;
+      const level = owner.level;
+      if (registered.has(level)) throw new Error('Duplicate physical workspace recovery owner');
+      registered.set(level, owner);
+    }
+    const owners: Ctx2UiSurfaceRuntime[] = [];
+    for (let level = this.context.getNode('ctx.ui.level'); level; level = level.getChild('level')) {
+      const owner = registered.get(level);
+      if (!owner) throw new Error('Physical workspace Surface has no unique live recovery owner');
+      owners.push(owner);
+    }
+    if (owners.length !== registered.size) throw new Error('Detached workspace recovery owner');
+    return owners.reverse();
+  }
+
+  /** Only the coordinator calls this before collecting and closing the frozen owners.
+   * Ordinary session retirement now has explicit permission to discard the
+   * suspended workspace. New mounts and non-null authorization stay blocked. */
+  beginWorkspaceOutageRetirement(cycle: object): void {
+    this.#assertReady();
+    if (this.#workspaceRecovery?.owner !== cycle || !this.workspaceOutageCapturing)
+      throw new Error('Workspace outage is not frozen for this cycle');
+    this.#workspaceRecovery.phase = 'retiring';
+  }
+
+  /** Finish an interrupted native session retirement using its existing
+   * retirement mechanism; never resume a partially retired owner. */
+  finishWorkspaceOutageNativeRetirement(cycle: object): void {
+    this.#assertReady();
+    if (
+      this.#workspaceRecovery?.owner !== cycle ||
+      this.#workspaceRecovery.phase !== 'retiring' ||
+      this.preferenceOwnerId !== null
+    )
+      throw new Error('Workspace outage identity has not retired');
+    if (this.context.getNode('ctx.ui.level')) this.#retireSessionSurface();
+    if (this.context.getNode('ctx.ui.level'))
+      throw new Error('Workspace outage Surface retirement is incomplete');
+  }
+
+  releaseWorkspaceOutageFreeze(cycle: object): void {
+    this.finishWorkspaceOutageNativeRetirement(cycle);
+    this.#workspaceRecovery = null;
+  }
+
+  /** Lookup the exact newly mounted recovery owner in the existing retirement
+   * registry. No second registration, no path-based acceptance of a stale owner. */
+  workspaceReplayMountedChild(parent: Ctx2UiSurfaceRuntime | null): Ctx2UiSurfaceRuntime | null {
+    if (!this.workspaceReplayProtected || !this.isReady)
+      throw new Error('Workspace replay is not active');
+    if (parent && (!parent.isActive || this.context.getNode(parent.levelPath) !== parent.level))
+      throw new Error('Workspace replay parent retired');
+    const level = parent ? parent.level.getChild('level') : this.context.getNode('ctx.ui.level');
+    if (!level) return null;
+    const matches = [...this.#sessionSurfaces].filter(
+      ({ owner }) => owner?.isActive && owner.level === level,
+    );
+    if (matches.length !== 1) throw new Error('Workspace replay child owner unavailable');
+    return matches[0]!.owner ?? null;
+  }
+
+  /** Unacknowledged replay must never become the input of outage capture. */
+  get workspaceReplayProtected(): boolean {
+    const phase = this.#workspaceRecovery?.phase;
+    return phase === 'replaying' || phase === 'acknowledging' || phase === 'replay-retiring';
+  }
+
+  get workspaceAuthorizationFrozen(): boolean {
+    return (
+      this.workspaceOutageFrozen ||
+      this.#workspaceRecovery?.phase === 'acknowledging' ||
+      this.#workspaceRecovery?.phase === 'replay-retiring'
+    );
+  }
+
+  get workspaceClosureProtected(): boolean {
+    return this.workspaceOutageCapturing || this.#workspaceRecovery?.phase === 'acknowledging';
+  }
+
+  beginWorkspaceReplay(owner: object): void {
+    this.#assertTransitionAvailable();
+    if (this.#workspaceRecovery || !this.preferenceOwnerId)
+      throw new Error('Workspace recovery already owned or unauthenticated');
+    this.#workspaceRecovery = {
+      owner,
+      userGeneration: this.#userSessionGeneration,
+      phase: 'replaying',
+    };
+  }
+
+  /** Protect live ownership across the exact-generation deletion transaction.
+   * Session freshness can still change; identity/platform/close must wait. */
+  beginWorkspaceReplayAcknowledgement(owner: object): void {
+    this.#assertTransitionAvailable();
+    if (
+      this.#workspaceRecovery?.owner !== owner ||
+      this.#workspaceRecovery.phase !== 'replaying' ||
+      this.#workspaceRecovery.userGeneration !== this.#userSessionGeneration
+    )
+      throw new Error('Workspace replay acknowledgement owner changed');
+    this.#workspaceRecovery.phase = 'acknowledging';
+  }
+
+  finishWorkspaceReplayAcknowledgement(owner: object): void {
+    if (
+      this.#workspaceRecovery?.owner !== owner ||
+      this.#workspaceRecovery.phase !== 'acknowledging'
+    )
+      throw new Error('Workspace replay acknowledgement not owned');
+    this.#workspaceRecovery.phase = 'replaying';
+  }
+
+  /** Retire only this authenticated attempt; never touch a replacement user.
+   * Reuse the canonical child-first native session retirement. */
+  retireWorkspaceReplay(owner: object): void {
+    this.#assertTransitionAvailable();
+    const cycle = this.#workspaceRecovery;
+    if (cycle?.owner !== owner || cycle.phase !== 'replaying')
+      throw new Error('Workspace replay retirement not owned');
+    if (cycle.userGeneration !== this.#userSessionGeneration) return;
+    cycle.phase = 'replay-retiring';
+    try {
+      if (this.context.getNode('ctx.ui.level')) this.#retireSessionSurface(true);
+      if (this.context.getNode('ctx.ui.level'))
+        throw new Error('Workspace replay Surface retirement incomplete');
+    } finally {
+      cycle.phase = 'replaying';
+    }
+  }
+
+  releaseWorkspaceReplay(owner: object): void {
+    if (this.#workspaceRecovery?.owner !== owner || this.#workspaceRecovery.phase !== 'replaying')
+      throw new Error('Workspace replay release not owned');
+    this.#workspaceRecovery = null;
   }
 
   /** A committed write may affect other Entities through relationships and
@@ -862,11 +1103,29 @@ export class Ctx2UiRoot {
   /** Live platform Entry policy facts, not an additional session store. */
   get entryPolicySubject(): EntryPolicySubject | undefined {
     if (!this.isReady) return undefined;
-    const platformId = this.activePlatformPolicyId;
+    const selected = this.currentPlatformId;
+    const platformId = selected && this.allowedPlatformIds?.includes(selected) ? selected : null;
     const userId = this.preferenceOwnerId;
     const role = this.context.getNode('$user.permissions.userRole')?.getValue();
+    const referenceRestrictions = platformId
+      ? (this.context
+          .getNode('$user.permissions.platformReferenceRestrictions')
+          ?.getChild(platformId)
+          ?.snapshotValue() as EntryReferenceRestrictionMap | undefined)
+      : undefined;
     return platformId && userId && typeof role === 'string'
-      ? { platformId, userId, role }
+      ? {
+          platformId,
+          userId,
+          role,
+          ...(referenceRestrictions ? { referenceRestrictions } : {}),
+          independentEndCustomerCreate:
+            this.context
+              .getNode('$user.permissions.platforms')
+              ?.getChild(platformId)
+              ?.getNode('.capabilities.independentEndCustomerCreate')
+              ?.getValue() === true,
+        }
       : undefined;
   }
 
@@ -932,6 +1191,12 @@ export class Ctx2UiRoot {
     sessionExpiresAt?: number,
   ): void {
     this.#assertTransitionAvailable();
+    if (
+      this.workspaceClosureProtected ||
+      this.#workspaceRecovery?.phase === 'replay-retiring' ||
+      (this.workspaceOutageFrozen && user !== null)
+    )
+      throw new Error('Native UI authorization is frozen for outage recovery');
     if (sessionExpiresAt !== undefined && (!user || !isUiSessionExpiration(sessionExpiresAt))) {
       throw new Error('Invalid UI session expiration');
     }
@@ -1023,6 +1288,7 @@ export class Ctx2UiRoot {
       }
       this.#permissionDefaults =
         defaults?.permissions.platformEntityOverrides ||
+        defaults?.permissions.platformCapabilityOverrides ||
         defaults?.permissions.platformRecordScopeRevisions
           ? defaults.permissions
           : null;
@@ -1086,6 +1352,7 @@ export class Ctx2UiRoot {
   /** Platform transition selects the existing session projection and retires old surfaces. */
   selectPlatform(platform: SysPlatform | null): void {
     this.#assertTransitionAvailable();
+    if (this.workspaceAuthorizationFrozen) return;
     // Always use the company-owned platform instance, never caller-supplied
     // metadata with a coincidentally matching id.
     const selected =

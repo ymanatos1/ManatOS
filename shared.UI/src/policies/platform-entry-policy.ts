@@ -43,9 +43,18 @@ export function entryPlatformPolicy(
   entityKey: string,
 ): PlatformEntryPolicy | undefined {
   const subject = runtime?.entryPolicySubject;
-  return subject
-    ? platformPolicies.get(subject.platformId)?.resolve(subject, entityKey)
-    : undefined;
+  if (!subject) return undefined;
+  const policy = platformPolicies.get(subject.platformId)?.resolve(subject, entityKey);
+  const restrictions = subject.referenceRestrictions?.[entityKey];
+  if (!restrictions) return policy;
+  return {
+    ...policy,
+    field(field, mode, record) {
+      const existing = policy?.field(field, mode, record);
+      const reference = mode === 'view' ? undefined : restrictions[field];
+      return reference ? { ...existing, reference } : existing;
+    },
+  };
 }
 
 /** The active platform owns the list of records that can affect its policy. */

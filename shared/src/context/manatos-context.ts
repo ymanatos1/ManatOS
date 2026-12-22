@@ -1,4 +1,5 @@
 import type { UiAuthenticationMethod } from '../domain/entities.js';
+import type { EntryReferenceRestrictionMap } from '../policies/entry-field-policy.js';
 import type {
   EntityCollectionAuthorizationCapabilities,
   EntityPermissionOverrides,
@@ -173,8 +174,12 @@ export interface ManatOSUserPermissionsContext {
   readonly ownerCollectionPermissions?: Readonly<Record<string, OwnerCollectionPermissionMap>>;
   /** Optional API-resolved deltas on session defaults; never effective CTX grants. */
   readonly platformEntityOverrides?: Readonly<Record<string, EntityPermissionOverrides>>;
+  readonly platformCapabilityOverrides?: Readonly<
+    Record<string, Readonly<Record<string, boolean>>>
+  >;
   /** Opaque API-owned record-scope revisions; not grants or effective CTX values. */
   readonly platformRecordScopeRevisions?: Readonly<Record<string, string>>;
+  readonly platformReferenceRestrictions?: Readonly<Record<string, EntryReferenceRestrictionMap>>;
 }
 
 export interface ManatOSUserContext {

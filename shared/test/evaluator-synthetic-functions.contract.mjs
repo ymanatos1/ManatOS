@@ -83,29 +83,32 @@ test('Evaluator function oracle: every registered function has deterministic rea
     assert.deepStrictEqual(await asyncEval(source), expected, `async ${source}`);
     covered.add(name);
   }
-  // TraverseEntity is async-only and must use an explicitly permitted resolver.
-  const source = "TraverseEntity('B','items','parent','id')";
+  // EntityResolver functions are async-only and require explicit permission.
   const records = { A: { id: 'A', parent: null }, B: { id: 'B', parent: 'A' } };
-  assert.equal(
-    await asyncEval(source, {
-      capabilities: ['entityResolver'],
-      entityResolver: {
-        async getById(key, id) {
-          assert.equal(key, 'items');
-          return records[id] ?? null;
-        },
+  const resolverExecution = {
+    capabilities: ['entityResolver'],
+    entityResolver: {
+      async getById(key, id) {
+        assert.equal(key, 'items');
+        return records[id] ?? null;
       },
-    }),
-    'A',
-  );
-  covered.add('TraverseEntity');
+    },
+  };
+  const resolverCases = [
+    ['TraverseEntity', "TraverseEntity('B','items','parent','id')", 'A'],
+    ['ReadEntityField', "ReadEntityField('B','items','parent')", 'A'],
+  ];
+  for (const [name, source, expected] of resolverCases) {
+    assert.deepStrictEqual(await asyncEval(source, resolverExecution), expected, `async ${source}`);
+    covered.add(name);
+  }
   assert.deepStrictEqual(
     [...covered].sort(),
     Object.keys(expressionFunctions).sort(),
     'every registered function must have at least one explicit synthetic call',
   );
   t.diagnostic(
-    `${standardCases.length * 2 + 1} deterministic function results covering ${covered.size} functions`,
+    `${standardCases.length * 2 + resolverCases.length} deterministic function results covering ${covered.size} functions`,
   );
 });
 

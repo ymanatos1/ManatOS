@@ -55,7 +55,8 @@ describe('EJS1 embedded List content-aware column layout', () => {
     const list = renderRelatedList(first);
     const before = list.style.getPropertyValue('--manatos-list-column-tracks');
     expect(before).toContain('minmax(');
-    expect(before).toContain('94px'); // Compact, metadata-designated View action.
+    expect(list.style.getPropertyValue('--manatos-list-column-count')).toBe('1');
+    expect(list.querySelector('[data-entry-related-view-row]')).toBeNull();
     const heading = list.querySelector('[data-list-table-heading]');
     updateRelatedList(list, {
       ...first,
@@ -77,7 +78,6 @@ describe('PERM-08 generic rich Cell lifecycle', () => {
       rows: [row],
       references: {},
       paging: null,
-      rowViewVisible: false,
       viewLayout: 'table-list' as const,
       loading: false,
     };
@@ -131,7 +131,6 @@ describe('Expandable embedded List composition', () => {
       emptyText: '',
       references: {},
       paging: { page: 1, pageSize: 5, total: 2, totalPages: 1 },
-      rowViewVisible: false,
       viewLayout: 'table-list' as const,
       loading: false,
     };
@@ -204,7 +203,6 @@ describe('Recursive grouped embedded List', () => {
       emptyText: '',
       references: {},
       paging: null,
-      rowViewVisible: false,
       viewLayout: 'table-list' as const,
       loading: false,
     };
@@ -270,7 +268,6 @@ describe('PERM-07 nested sorting', () => {
       emptyText: '',
       references: {},
       paging: null,
-      rowViewVisible: false,
       viewLayout: 'table-list' as const,
       loading: false,
     };
@@ -365,7 +362,6 @@ describe('PERM-09 generic Multi-view Expandable Related Entries', () => {
     const collection = {
       label: 'Catalogue',
       entityKey: 'sys-users',
-      rowViewVisible: false,
       sortable: false,
       fields,
       nestedRows: { entityKey: 'sys-users', sourceKey: 'members', fields },
@@ -445,7 +441,6 @@ describe('PERM-11 nested presentation retirement', () => {
       emptyText: '',
       references: {},
       paging: null,
-      rowViewVisible: false,
       viewLayout: 'table-list' as const,
       loading: false,
     };
@@ -500,7 +495,6 @@ describe('PERM-11 nested presentation retirement', () => {
       rows: [row],
       references: {},
       paging: null,
-      rowViewVisible: false,
       viewLayout: 'table-list' as const,
       loading: false,
       emptyText: '',

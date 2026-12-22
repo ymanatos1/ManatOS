@@ -38,11 +38,7 @@ import {
   uiEntryFieldPresentation,
   uiEntryFieldTools,
 } from '../EntryMetadata.js';
-import {
-  uiEntryRelatedCollection,
-  uiEntryRelatedViews,
-  UI_ENTRY_RELATED_VIEW_ACTION_FIELD,
-} from '../EntrySections.js';
+import { uiEntryRelatedCollection, uiEntryRelatedViews } from '../EntrySections.js';
 import { mountEntryLayoutItems, type EntryLayoutDefinition } from './LayoutComposition.js';
 import type { UiCollectionItemDraft } from '../CollectionItemEditor.js';
 import {
@@ -567,17 +563,10 @@ function relatedColumns(
   );
   if (!collection) return [];
   const views = uiEntryRelatedViews(collection, 'EN', runtime);
-  const columns =
+  return (
     (views.find((view) => view.key === (viewKey || collection.relatedListView)) ?? views[0])
-      ?.columns ?? [];
-  if (collection.rowViewVisible === false) return columns;
-  return columns.concat([
-    {
-      field: UI_ENTRY_RELATED_VIEW_ACTION_FIELD,
-      sourceField: UI_ENTRY_RELATED_VIEW_ACTION_FIELD,
-      label: 'View',
-    },
-  ]);
+      ?.columns ?? []
+  );
 }
 
 /** Metadata-only slot for features awaiting a proper embedded implementation.

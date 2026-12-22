@@ -132,13 +132,16 @@ async function renderOriginalFragments(state, pathname) {
 
 test('EJS1 SSR production factory selects only the native CTX2 owner', () => {
   const app = readFileSync(fileURLToPath(new URL('../src/app.ts', import.meta.url)), 'utf8');
-  assert.match(app, /function createInitialApplicationState\(\): Ctx2ApplicationState\s*\{/);
   assert.match(
     app,
-    /return new Ctx2ApplicationState\('EJS', '1', createTransientUiStateRuntime\(\)\)/,
+    /function createInitialApplicationState\(runtimeMode: string\): Ctx2ApplicationState\s*\{/,
+  );
+  assert.match(
+    app,
+    /return new Ctx2ApplicationState\('EJS', '1', createTransientUiStateRuntime\(\), runtimeMode\)/,
   );
   assert.doesNotMatch(app, /\bnew\s+ApplicationState\s*\(/);
-  assert.match(app, /const state = createInitialApplicationState\(\)/);
+  assert.match(app, /const state = createInitialApplicationState\(uiEnvironment\)/);
   assert.match(app, /finally\s*\{\s*state\.destroy\(\)/);
   assert.match(app, /auth:\s*\{\s*anonymous:\s*false\s*\}/);
   assert.match(app, /workspaceNavigationAvailable:\s*false/);

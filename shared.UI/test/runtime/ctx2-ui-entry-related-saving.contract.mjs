@@ -1908,3 +1908,37 @@ test('R2 unconfirmed Read hides retained drafts and reports until a fresh author
     );
   }
 });
+
+test('WR-03 restores staged memberships and an unfinished collection item independently', async () => {
+  for (const invalid of [false, true]) {
+    let snapshot;
+    await fixture(async (page) => {
+      assert.equal(
+        page.setRelatedCollectionRows('emailAddresses', [{ address: 'new@example.test' }]),
+        true,
+      );
+      assert.equal(page.content.beginCollectionItem('emailAddresses'), true);
+      assert.equal(
+        page.content.setCollectionItemField('address', invalid ? 'bad' : 'unfinished@example.test'),
+        true,
+      );
+      if (invalid) assert.equal(page.content.acceptCollectionItem(), false);
+      const capture = await page.surface.captureRecovery();
+      assert.equal(capture.status, 'captured');
+      snapshot = capture.snapshot;
+    });
+    await fixture(async (page, calls) => {
+      await page.surface.restoreRecovery(snapshot);
+      assert.deepEqual(page.level.data.relatedCollections.emailAddresses.pendingRows, [
+        { address: 'new@example.test' },
+      ]);
+      assert.equal(
+        page.level.data.collectionItemDraft.current.address,
+        invalid ? 'bad' : 'unfinished@example.test',
+      );
+      assert.equal(page.level.data.collectionItemDraft.issue, invalid ? 'invalid' : undefined);
+      assert.equal(page.level.state.entry.dirty, true);
+      assert.ok(!calls.some((q) => q.kind === 'sysbo.entry-save'));
+    });
+  }
+});

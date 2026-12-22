@@ -39,6 +39,7 @@
     "verify-run:family:uis": "node scripts/verify-run.mjs --family uis",
     "format:family:uis": "prettier --write shared shared.UI shared.UI.NG shared.UI.EJS ui.EJS0 ui.NG1 ui.EJS1 test/architecture scripts/verify.mjs package.json",
     "format-verify-run:family:uis": "npm run format:family:uis && npm run verify-run:family:uis",
+    "format-verify:family:uis:no-browser": "npm run format:family:uis && npm run verify:family:uis -- --skip-headless",
     "test:architecture": "node --test test/architecture/ctx2-api-traffic-snapshot.contract.mjs test/architecture/ctx2-cross-package-evaluator.contract.mjs test/architecture/ctx2-phase4b1-native-owner-boundary.contract.mjs test/architecture/ctx2-round3-modern-owner-boundary.contract.mjs test/architecture/ctx2-round4-modern-graph.contract.mjs test/architecture/ctx2-step15g0-live-callers.contract.mjs test/architecture/ctx2-step15g2b1-ejs-browser-reads.contract.mjs test/architecture/dirty-close-host-contract.contract.mjs test/architecture/workspace-dependency-direction.contract.mjs"
   },
   "devDependencies": {

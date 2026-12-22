@@ -1,4 +1,9 @@
 {
+  "/_manatos/runtime-config.js": {
+    "target": "http://localhost:3004",
+    "secure": false,
+    "changeOrigin": false
+  },
   "/debug/ui-runtime/diagnostic": {
     "target": "http://localhost:3004",
     "secure": false,

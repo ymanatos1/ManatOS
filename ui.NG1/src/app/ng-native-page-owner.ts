@@ -9,6 +9,7 @@ import {
   Ctx2UiEntryPageRuntime,
   createUiBrowserSurfaceResourcePort,
   type Ctx2UiRoot,
+  type UiSurfaceRecoveryCapability,
 } from '@manatos/shared-ui';
 
 export type NgNativePageRoute =
@@ -24,6 +25,7 @@ export type NgNativePageRoute =
     };
 
 export interface NgNativePageHooks {
+  readonly ordinaryRecovery?: UiSurfaceRecoveryCapability;
   register(surface: Ctx2UiSurfaceRuntime): () => void;
   closeChildren(surface: Ctx2UiSurfaceRuntime): void;
   canCreate?(entityKey: string): boolean;
@@ -115,8 +117,13 @@ export class NgNativePageOwner {
               .addChild('invocation', undefined, null, 'ui-invocation')
               .addChild('params', { route: 'ordinary' });
           },
+          null,
+          undefined,
+          'recoverable',
         );
         try {
+          if (this.hooks.ordinaryRecovery)
+            page.registerRecoveryCapability(this.hooks.ordinaryRecovery);
           this.unregister = this.hooks.register(page);
           this.rootPage = page;
         } catch (error) {
@@ -204,6 +211,9 @@ export class NgNativePageOwner {
     this.list = null;
     this.rootPage = null;
     this.listEntity = null;
+  }
+  retire(): void {
+    this.closeAll();
   }
   dispose(): void {
     if (this.disposed) return;

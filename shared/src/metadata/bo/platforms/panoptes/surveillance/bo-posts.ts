@@ -32,6 +32,11 @@ export const sysBOPostsMetadata: SysBOMetadata<SysBOPost> = {
       type: 'reference',
       order: 20,
       required: true,
+      readOnly: true,
+      calculation: {
+        expression: 'locationId?->projectId',
+        persisted: true,
+      },
     },
     locationId: {
       key: 'locationId',

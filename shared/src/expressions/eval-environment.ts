@@ -3,7 +3,7 @@ import type {
   ExpressionPathResolutionOptions,
   ResolvedExpressionVariable,
 } from './resolution-types.js';
-import type { ExpressionVariableNode } from './types.js';
+import type { ExpressionRelatedFieldResolver, ExpressionVariableNode } from './types.js';
 import type { MemberLookup } from '../values/structural-lookup.js';
 import type { OperandPreparationRequest, OperandPreparationResult } from './operand-preparation.js';
 
@@ -77,6 +77,7 @@ export interface ContextNavigation {
  * through optional hooks; the core still owns evaluation and dispatch.
  */
 export interface IEvalEnvironment {
+  resolveRelatedField?: ExpressionRelatedFieldResolver;
   /** Validate environment-specific root/scope ownership before executing ANY AST,
    * even a literal-only one. Optional for existing record and legacy adapters. */
   validateEvaluation?(root: unknown, scope: unknown): void;

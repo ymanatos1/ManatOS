@@ -604,6 +604,14 @@ export class Ctx2Node {
     this.#writeValue(value, undefined, token);
   }
 
+  /** Reevaluate dependents when external data represented by this value changes. */
+  invalidateValue(): void {
+    const tree = this.#requireTree();
+    const path = this.getPath();
+    if (!tree.isOriginReturn(CTX2_INTERNAL, path))
+      tree.notify(CTX2_INTERNAL, { action: 'set', path }, this);
+  }
+
   #writeValue(value: CtxValue, shape?: StructuralShape, token?: typeof CTX2_INTERNAL): void {
     const tree = this.#requireTree();
     // Validate liveness first, even if the requested value happens to match.

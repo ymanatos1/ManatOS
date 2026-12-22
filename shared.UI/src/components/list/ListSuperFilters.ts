@@ -234,6 +234,50 @@ export function uiListSuperFilterGroups(
   return updateDependentGroups(groups.map((group) => applyInvocationFilter(group, filter)));
 }
 
+/** Only user selections are persisted. Recalculate visibility and predicates
+ * from fresh metadata and authorization, never trust old disabled flags. */
+export function captureUiListSuperFilterSelections(groups: readonly UiListSuperFilterGroup[]) {
+  return groups.map((group) => ({
+    id: group.id,
+    selected: group.options.filter((option) => option.selected).map((option) => option.value),
+  }));
+}
+
+export function restoreUiListSuperFilterSelections(
+  groups: readonly UiListSuperFilterGroup[],
+  selections: ReturnType<typeof captureUiListSuperFilterSelections>,
+): readonly UiListSuperFilterGroup[] {
+  if (
+    !Array.isArray(selections) ||
+    groups.length !== selections.length ||
+    new Set(selections.map((item) => item.id)).size !== selections.length
+  )
+    throw new Error('List recovery filter metadata changed');
+  return updateDependentGroups(
+    groups.map((group) => {
+      const saved = selections.find((item) => item.id === group.id);
+      if (
+        !saved ||
+        !Array.isArray(saved.selected) ||
+        new Set(saved.selected).size !== saved.selected.length ||
+        saved.selected.some(
+          (value) => !group.options.some((option) => Object.is(value, option.value)),
+        )
+      )
+        throw new Error('List recovery filter option is unavailable');
+      return {
+        ...group,
+        options: group.options.map((option) => {
+          const selected = saved.selected.includes(option.value);
+          if (option.disabled && selected !== option.selected)
+            throw new Error('List recovery filter is restricted');
+          return { ...option, selected };
+        }),
+      };
+    }),
+  );
+}
+
 /** True means EXCLUDE. OR exclusion predicates implement AND between groups. */
 export function uiListSuperFilterExceptions(
   groups: readonly UiListSuperFilterGroup[],

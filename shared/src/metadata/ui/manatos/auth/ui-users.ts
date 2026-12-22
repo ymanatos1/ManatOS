@@ -277,7 +277,6 @@ export const sysBOUsersUIMetadata: SysBOUIMetadata = {
         label: '@CM.PlatformPermissions',
         icon: 'shield-check',
         entityKey: 'user-platform-permissions',
-        rowViewVisible: false,
         source: {
           ...relatedCollectionSource(
             sysBOUserPlatformPermissionMetadata,

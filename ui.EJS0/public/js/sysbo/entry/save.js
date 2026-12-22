@@ -45,22 +45,41 @@
       if (!page?.data?.fields) return null;
 
       const fields = {};
+      const runtimeResources = {};
       for (const [key, field] of Object.entries(page.data.fields)) {
         if (!field || typeof field !== 'object' || field.dirty !== true) continue;
-        const component = window.ManatOS?.fieldRecovery?.captureField?.(form, key) ?? null;
-        fields[key] = {
-          originalValue: page?.data?.entry?.original?.[key],
-          value: field.value,
-          saveEntries: fieldSaveEntries(key),
-          ...(component ? { component } : {}),
-        };
+        const control = canonicalFieldControl(key);
+        if (
+          field.sensitive === true ||
+          control?.closest(
+            '[data-sensitive="true"], [data-transient="true"], input[type="password"]',
+          )
+        )
+          continue;
+        try {
+          const component = window.ManatOS?.fieldRecovery?.captureField?.(form, key) ?? null;
+          const change = structuredClone({
+            originalValue: page?.data?.entry?.original?.[key],
+            value: field.value,
+            saveEntries: fieldSaveEntries(key),
+            ...(component ? { component } : {}),
+          });
+          const resources =
+            window.ManatOS?.pictureRuntime?.capturePendingResources?.(form, {
+              semanticValues: [change],
+            }) || {};
+          Object.assign(runtimeResources, structuredClone(resources));
+          fields[key] = change;
+        } catch {
+          // A single unavailable Field or private resource must not discard other changes.
+        }
       }
 
       return Object.keys(fields).length
         ? {
             format: 'field-delta-v1',
             fields,
-            runtimeResources: window.ManatOS?.pictureRuntime?.capturePendingResources?.(form) || {},
+            runtimeResources,
           }
         : null;
     };
