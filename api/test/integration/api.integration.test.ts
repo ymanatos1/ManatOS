@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import request from 'supertest';
+import { sysBOApplicationsMetadata, sysBOApplicationsUIMetadata } from '@manatos/shared';
 
 import { config } from '../../src/config.js';
 
@@ -240,7 +241,7 @@ describe('API integration - server and generic SysBO behavior', () => {
       expect(metadata.body.data.metadata).toMatchObject({
         key: 'sys-applications',
         name: 'sysApplications',
-        label: '@EN.manatos.licensing.licenses.label.Application',
+        label: sysBOApplicationsMetadata.label,
       });
 
       const metadataUI = await request(context.app)
@@ -253,16 +254,10 @@ describe('API integration - server and generic SysBO behavior', () => {
         key: 'sys-applications',
         list: {
           common: {
-            visibleFields: ['name', 'fullName', 'version', 'enabled'],
-            filterFields: ['name', 'fullName'],
+            visibleFields: sysBOApplicationsUIMetadata.list.common.visibleFields,
+            filterFields: sysBOApplicationsUIMetadata.list.common.filterFields,
           },
-          views: {
-            main: { label: '@EN.manatos.auth.extAuthProviders.label.Standard' },
-            simple: {
-              label: '@EN.manatos.auth.extAuthProviders.label.Simple',
-              visibleFields: ['name', 'version'],
-            },
-          },
+          views: sysBOApplicationsUIMetadata.list.views,
         },
       });
 

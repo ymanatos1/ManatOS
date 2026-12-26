@@ -4,6 +4,9 @@ import {
   vitestTimeouts,
 } from '../shared/test/support/verification-timeouts.mjs';
 
+// The runtime configuration test now exercises the Node host resolver.
+const hostTests = ['test/host/**/*.test.ts', 'test/runtime-config.test.ts'];
+
 export default defineConfig({
   test: {
     ...vitestTimeouts,
@@ -25,7 +28,7 @@ export default defineConfig({
           name: 'browser',
           environment: 'happy-dom',
           include: ['test/**/*.test.ts'],
-          exclude: ['test/host/**'],
+          exclude: hostTests,
           setupFiles: ['./test/setup.ts'],
         },
       },
@@ -34,7 +37,7 @@ export default defineConfig({
           ...vitestProjectTimeouts,
           name: 'node-host',
           environment: 'node',
-          include: ['test/host/**/*.test.ts'],
+          include: hostTests,
         },
       },
     ],

@@ -1,4 +1,4 @@
-import { Router, type Request, type Response } from 'express';
+import { Router, type Response } from 'express';
 import {
   AUTH_RATE_LIMITS,
   EXTERNAL_PROVIDER_KEYS,
@@ -7,7 +7,11 @@ import {
 } from '@manatos/shared/modern';
 import {
   AuthWorkflows,
+  TabAuthCookies,
+  requestAuthTab,
   OAuthStateStore,
+  resolveUiOAuthOrigin,
+  uiAuthCookieOptions,
   type ProviderCredentialTests,
 } from '@manatos/shared-ui/node';
 
@@ -20,21 +24,9 @@ import {
   type RuntimeOAuthProvider,
 } from '@manatos/shared-ui/node';
 
-const COOKIE = 'manatos_ng1_auth';
-// The OAuth callback is outside the internal Auth resource prefix.
-// One browser session cookie must reach both paths.
-const COOKIE_PATH = '/';
+const authCookies = new TabAuthCookies('manatos_ng1_auth');
 const CALLBACK_PREFIX = '/auth/oauth';
 const LIMITS = AUTH_RATE_LIMITS.loginByIp;
-
-function existingCookie(req: Request): string | null {
-  const value = req
-    .get('cookie')
-    ?.split(';')
-    .map((item) => item.trim())
-    .find((item) => item.startsWith(`${COOKIE}=`));
-  return value ? value.slice(COOKIE.length + 1) : null;
-}
 
 function providerKey(raw: unknown): ExternalProviderKey | null {
   const key = typeof raw === 'string' ? raw.toLowerCase() : '';
@@ -98,23 +90,8 @@ export function createNg1OAuthRouter(
   const challenges = new OAuthStateStore();
   const attempts = new InMemoryRateLimiter();
 
-  const publicOrigin = config.publicBaseUrl ?? null;
-
-  const options = {
-    httpOnly: true,
-    secure: config.nodeEnv === 'production',
-    sameSite: 'lax' as const,
-    path: COOKIE_PATH,
-  };
-
   async function configured(provider: ExternalProviderKey): Promise<RuntimeOAuthProvider | null> {
-    if (
-      !config.internalApiKey ||
-      !publicOrigin ||
-      (config.nodeEnv === 'production' && !publicOrigin.startsWith('https://'))
-    ) {
-      return null;
-    }
+    if (!config.internalApiKey) return null;
     const providers = await api.runtimeProviders();
     return (
       providers.find(
@@ -123,19 +100,15 @@ export function createNg1OAuthRouter(
     );
   }
 
-  function callbackUri(provider: ExternalProviderKey): string {
+  function callbackUri(publicOrigin: string, provider: ExternalProviderKey): string {
     return `${publicOrigin}${CALLBACK_PREFIX}/${provider}/callback`;
   }
 
-  router.get('/availability', (_req, res) => {
+  router.get('/availability', (req, res) => {
     res.json({
       success: true,
       data: {
-        enabled: Boolean(
-          config.internalApiKey &&
-          publicOrigin &&
-          (config.nodeEnv !== 'production' || publicOrigin.startsWith('https://')),
-        ),
+        enabled: Boolean(config.internalApiKey && resolveUiOAuthOrigin(req, config)),
       },
     });
   });
@@ -146,7 +119,7 @@ export function createNg1OAuthRouter(
     const testId = typeof req.query.testId === 'string' ? req.query.testId : '';
     if (!provider || !/^[0-9a-f-]{36}$/i.test(testId)) return report(res, 'expired');
     try {
-      const cookie = existingCookie(req);
+      const cookie = authCookies.read(req, workflows.sessions, requestAuthTab(req, true));
       const restored = await workflows.restore(cookie, true);
       const session = cookie ? workflows.sessions.read(cookie) : null;
       if (restored.status !== 'authenticated' || restored.user.role !== 'Admin' || !session)
@@ -154,8 +127,16 @@ export function createNg1OAuthRouter(
       const test = credentialTests.get(session.id, testId);
       if (!test || test.provider !== provider || test.status !== 'pending' || !test.clientSecret)
         return report(res, 'expired');
+      const publicOrigin = resolveUiOAuthOrigin(req, config);
       if (!publicOrigin || !config.internalApiKey) return report(res, 'unavailable');
-      const challenge = challenges.start(session.id, provider, 'credential-test', testId);
+      const challenge = challenges.start(
+        session.id,
+        provider,
+        'credential-test',
+        testId,
+        undefined,
+        session.tabId ?? undefined,
+      );
       res.redirect(
         302,
         authorizationUrl(
@@ -169,7 +150,7 @@ export function createNg1OAuthRouter(
             label: provider,
             icon: '',
           },
-          callbackUri(provider),
+          callbackUri(publicOrigin, provider),
           challenge.state,
           challenge.codeChallenge,
           challenge.nonce,
@@ -195,10 +176,14 @@ export function createNg1OAuthRouter(
     }
 
     try {
+      const publicOrigin = resolveUiOAuthOrigin(req, config);
+      if (!publicOrigin) return report(res, 'not-configured', attemptId);
       const selected = await configured(provider);
       if (!selected) return report(res, 'not-configured', attemptId);
 
-      const cookie = existingCookie(req);
+      const tabId = requestAuthTab(req, true);
+      if (!tabId) return report(res, 'expired', attemptId);
+      const cookie = authCookies.read(req, workflows.sessions, tabId);
       let session = cookie ? workflows.sessions.read(cookie) : null;
       if (session?.apiAccessToken) {
         // A stale API token may outlive its validity in the browser session.
@@ -207,29 +192,21 @@ export function createNg1OAuthRouter(
         session = cookie ? workflows.sessions.read(cookie) : null;
       }
 
-      if (!session) {
-        const issued = workflows.sessions.createAnonymous();
-        session = workflows.sessions.read(issued.cookieValue);
-        res.cookie(COOKIE, issued.cookieValue, {
-          ...options,
-          maxAge: Math.max(1, issued.expiresAt - Date.now()),
-        });
-      }
-      if (!session) throw new Error('Anonymous browser session could not be created.');
-
+      if (!session) return report(res, 'expired', attemptId);
       const challenge = challenges.start(
         session.id,
         provider,
         'signin',
         undefined,
         attemptId ?? undefined,
+        tabId,
       );
       res.set('Referrer-Policy', 'no-referrer');
       res.redirect(
         302,
         authorizationUrl(
           selected,
-          callbackUri(provider),
+          callbackUri(publicOrigin, provider),
           challenge.state,
           challenge.codeChallenge,
           challenge.nonce,
@@ -244,7 +221,7 @@ export function createNg1OAuthRouter(
   router.post('/:provider/cancel', (req, res) => {
     const provider = providerKey(req.params.provider);
     const attemptId = popupAttempt(req.query.attempt);
-    const cookie = existingCookie(req);
+    const cookie = authCookies.read(req, workflows.sessions);
     const session = cookie ? workflows.sessions.read(cookie) : null;
     if (!session || req.get('x-manatos-csrf') !== session.csrfToken)
       return res.status(403).json({ success: false, error: { code: 'CSRF_INVALID' } });
@@ -257,9 +234,13 @@ export function createNg1OAuthRouter(
     const provider = providerKey(req.params.provider);
     if (!provider) return report(res, 'unsupported');
 
-    const cookie = existingCookie(req);
-    const session = cookie ? workflows.sessions.read(cookie) : null;
+    const publicOrigin = resolveUiOAuthOrigin(req, config);
+    if (!publicOrigin) return report(res, 'not-configured');
     const state = typeof req.query.state === 'string' ? req.query.state : '';
+    const tabId = state.length <= 512 ? challenges.callbackTab(provider, state) : null;
+    if (!tabId) return report(res, 'expired');
+    const cookie = authCookies.read(req, workflows.sessions, tabId);
+    const session = cookie ? workflows.sessions.read(cookie) : null;
     const challenge =
       session && state.length <= 512 ? challenges.consume(session.id, provider, state) : null;
     if (!challenge || !session || !cookie) return report(res, 'expired');
@@ -285,7 +266,7 @@ export function createNg1OAuthRouter(
             };
             const token = await exchangeCode(
               material,
-              callbackUri(provider),
+              callbackUri(publicOrigin, provider),
               code,
               challenge.codeVerifier,
             );
@@ -320,7 +301,7 @@ export function createNg1OAuthRouter(
 
       const token = await exchangeCode(
         selected,
-        callbackUri(provider),
+        callbackUri(publicOrigin, provider),
         code,
         challenge.codeVerifier,
       );
@@ -336,10 +317,10 @@ export function createNg1OAuthRouter(
         challenges.wasCanceled(session.id, provider, challenge.attemptId)
       )
         return report(res, 'cancelled', challenge.attemptId);
-      const issued = workflows.establishExternal(cookie, login, provider);
+      const issued = workflows.establishExternal(cookie, login, provider, tabId);
       challenges.revokeSession(session.id);
-      res.cookie(COOKIE, issued.cookieValue, {
-        ...options,
+      res.cookie(authCookies.name(tabId), issued.cookieValue, {
+        ...uiAuthCookieOptions(req, config.nodeEnv === 'production'),
         maxAge: Math.max(1, issued.expiresAt - Date.now()),
       });
       report(res, 'success', challenge.attemptId);

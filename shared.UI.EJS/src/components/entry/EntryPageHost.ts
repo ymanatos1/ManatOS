@@ -1,5 +1,5 @@
 import { mountCompositionLanguage } from '../../runtime/composition-language.js';
-import type { UiEntityInvocationOpening } from '@manatos/shared-ui';
+import type { UiEntityInvocationOpening, UiRelatedEntryOpening } from '@manatos/shared-ui';
 import { uiInvocationEntityKey } from '@manatos/shared-ui';
 import { resolveMetadataText } from '@manatos/shared/modern';
 import { renderNativeComponent } from '../native-template.js';
@@ -236,7 +236,7 @@ export interface EjsEntryHostOptions {
     entityKey: string,
     parentLevelPath: string,
     recordId: string,
-    source: Pick<UiEntityInvocationOpening, 'callerField' | 'callerCollection'>,
+    source: UiRelatedEntryOpening,
   ) => void;
   openValueObjectViewer?: (
     objectKey: string,
@@ -772,6 +772,20 @@ function mountOwnedEntryPageHost(
         options.inspectorAllowed?.() === true && !!options.inspectCtx,
         runtime.runtimeCatalogue,
         collectionEditorPort(locale),
+        {
+          tabId: tab.id,
+          port: {
+            open: (tabId, key) => {
+              if (!stillOwned()) return;
+              const target = runtime.organizationTarget(tabId, key);
+              if (target && options.canReadEntity?.(target.entityKey) === true)
+                options.openReferenceViewer?.(target.entityKey, runtime.levelPath, target.id, {});
+            },
+            retry: () => {
+              if (stillOwned()) runtime.retryOrganization();
+            },
+          },
+        },
       );
       if (!stillOwned() || runtime.level.state.entry.authorizationRefreshPending) return;
     }

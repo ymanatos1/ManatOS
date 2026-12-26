@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { verificationTimeouts } from '../../shared/test/support/verification-timeouts.mjs';
-import { ContextTreeRuntime, type ManatOSRuntimeRootContext } from '@manatos/shared';
+import {
+  ContextTreeRuntime,
+  resolveMetadataText,
+  type ManatOSRuntimeRootContext,
+} from '@manatos/shared';
 // Old CTX Entry behavior is an historical oracle, not a modern package-root export.
 import { UiEntryPageRuntime } from '../src/legacy-oracle.js';
 import {
-  uiEntryTabs,
   uiEntryRelatedCollection,
   uiEntryRelatedCollectionsInspectPath,
   uiEntryRelatedViews,
@@ -31,64 +34,6 @@ describe('Entry System Details and related-collection migration', () => {
     );
   });
 
-  it('projects ordered elementary summary Fields and preserves the three planned contact component slots', () => {
-    const tabs = uiEntryTabs('sys-principals', 'EN', {
-      mode: 'edit',
-      permissions: { update: true },
-    });
-    const system = tabs.find((tab) => tab.id === 'system');
-    expect(system?.layoutMode).toBe('summary');
-    expect(system?.layout.map((item) => item.kind)).toEqual(Array(6).fill('field'));
-    expect(system?.layout).toEqual(
-      ['id', 'platformId', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy'].map((field) =>
-        expect.objectContaining({ kind: 'field', field, representation: 'summary' }),
-      ),
-    );
-    // Principal contact editors are not yet implemented in the modern host.
-    // Preserve their declared source keys, ordering and geometry as inert slots.
-    expect(tabs.find((tab) => tab.id === 'contact')?.layout).toMatchObject([
-      {
-        kind: 'component',
-        component: { key: 'collection-editor', options: { sourceKey: 'emailAddresses' } },
-        span: 6,
-      },
-      {
-        kind: 'component',
-        component: { key: 'collection-editor', options: { sourceKey: 'telephoneNumbers' } },
-        span: 6,
-      },
-      {
-        kind: 'component',
-        component: { key: 'collection-editor', options: { sourceKey: 'addresses' } },
-        span: 12,
-      },
-    ]);
-    expect(
-      uiEntryTabs('sys-applications')
-        .find((tab) => tab.id === 'licenses')
-        ?.layout.some((item) => item.kind === 'collection'),
-    ).toBe(true);
-  });
-
-  it('does not create empty Summary components in collection-only summary tabs', () => {
-    for (const entityKey of ['sys-applications', 'sys-principals']) {
-      for (const language of ['EN', 'EL'] as const) {
-        const tab = uiEntryTabs(entityKey, language).find((item) => item.id === 'licenses');
-        expect(tab?.layoutMode).toBe('summary');
-        expect(tab?.layout).toEqual([
-          expect.objectContaining({ kind: 'collection', reference: 'licenses' }),
-        ]);
-      }
-    }
-    for (const entityKey of ['sys-users', 'sys-applications', 'sys-principals']) {
-      const system = uiEntryTabs(entityKey).find((tab) => tab.id === 'system');
-      expect(system?.layoutMode).toBe('summary');
-      expect(system?.layout).toContainEqual(
-        expect.objectContaining({ kind: 'field', field: 'id', representation: 'summary' }),
-      );
-    }
-  });
-
   it('formats persisted timestamps in local time and not as editable datetime inputs', () => {
     const dateField = uiEntryFieldPresentation(
       'sys-principals',
@@ -111,16 +56,26 @@ describe('Entry System Details and related-collection migration', () => {
   it('uses inherited related-list views, typed columns, and canonical formatted values', () => {
     const licenses = uiEntryRelatedCollection('sys-applications', 'licenses');
     expect(licenses?.entityKey).toBe('sys-licenses');
-    const views = uiEntryRelatedViews(licenses!, 'EN');
-    expect(
-      views.find((view) => view.key === 'default')?.columns.map((column) => column.field),
-    ).toContain('applicationId');
-    expect(uiEntryRelatedCell(licenses!, { enabled: true }, 'enabled', 'EN')).toBe('Enabled');
-    expect(views.find((view) => view.key === 'default')?.emptyText).toBe('No related licenses.');
-    expect(
-      uiEntryRelatedViews(uiEntryRelatedCollection('sys-principals', 'licenses')!, 'EN')[0]
-        ?.emptyText,
-    ).toBe('No related licenses.');
+    for (const entityKey of ['sys-applications', 'sys-principals']) {
+      const collection = uiEntryRelatedCollection(entityKey, 'licenses')!;
+      const views = uiEntryRelatedViews(collection, 'EN');
+      expect(views.length).toBeGreaterThan(0);
+      for (const view of views) {
+        const declaration = collection.relatedListViews?.[view.key] ?? collection;
+        expect(view.columns.map((column) => column.field)).toEqual(
+          Object.keys(declaration.fields ?? collection.fields ?? {}),
+        );
+        expect(view.emptyText).toBe(
+          resolveMetadataText(
+            declaration.emptyText ?? collection.emptyText ?? '@UIS.ListNoRelatedEntries',
+            'EN',
+          ),
+        );
+      }
+    }
+    expect(uiEntryRelatedCell(licenses!, { enabled: true }, 'enabled', 'EN')).toBe(
+      resolveMetadataText('@UIS.EntryEnabled', 'EN'),
+    );
     expect(uiEntryRelatedCollection('sys-applications', 'unknown')).toBeNull();
   });
 

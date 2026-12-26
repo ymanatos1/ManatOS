@@ -18,7 +18,7 @@ export const sysBOApplicationsMetadata: SysBOMetadata<SysBOApplication> = {
 
     fullName: {
       key: 'fullName',
-      label: '@EN.manatos.auth.users.label.FullName' /* Full name */,
+      label: '@EN.platforms.protocrm.applications.applications.label.FullName' /* Full name */,
       type: 'string',
       order: 30,
 

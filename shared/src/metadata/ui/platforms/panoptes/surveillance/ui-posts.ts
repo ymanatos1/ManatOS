@@ -1,3 +1,4 @@
+import { panoptesOrganizationTab } from './organization.js';
 import type { SysBOUIMetadata } from '../../../types.js';
 import {
   generalTab,
@@ -36,9 +37,9 @@ export const sysBOPostsUIMetadata: SysBOUIMetadata = {
   },
   list: {
     common: {
-      visibleFields: ['name', 'projectId', 'locationId', 'minimumGuards', 'enabled'],
-      filterFields: ['name'],
-      sortableFields: ['name', 'projectId', 'locationId', 'minimumGuards'],
+      visibleFields: ['name', 'projectId', 'locationId', 'requiredGuards', 'enabled'],
+      filterFields: ['name', 'description', 'projectId', 'locationId'],
+      sortableFields: ['name', 'projectId', 'locationId'],
       addAction: standardAddAction(),
       rowActions: { quickView: standardQuickViewAction('sys-posts') },
     },
@@ -71,6 +72,7 @@ export const sysBOPostsUIMetadata: SysBOUIMetadata = {
           content: [{ kind: 'collection', collection: 'assignments' }],
         },
       ),
+      panoptesOrganizationTab(),
       systemTab(),
     ],
     entryActions: standardEntryActions,

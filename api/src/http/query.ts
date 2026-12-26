@@ -9,13 +9,15 @@ import {
 
 import type { ListQuery } from '../storage/in-memory-repository.js';
 
+import { isRecordScopedCalculation } from '../services/sysbo/record-calculation.js';
+
 import { config } from '../config.js';
 import { runtimeNumber } from '../runtime-configuration.js';
 
 /** External query inputs are not trusted API authorization predicates. */
 function assertClientQueryableField<T>(name: string, metadata: SysBOMetadata<T>): void {
   const field = metadata.fieldDefinition[name];
-  if (!field || field.sensitive)
+  if (!field || field.sensitive || isRecordScopedCalculation(field))
     throw new ValidationAppError(
       'Invalid query field.',
       'Filtering or sorting by this field is not permitted.',

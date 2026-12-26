@@ -329,7 +329,7 @@ export const EN_TEXT = {
   },
   'platforms.protocrm.applications.applications.label.FullName': {
     EN: 'Full name',
-    EL: 'Ονοματεπώνυμο',
+    EL: 'Πλήρης ονομασία',
   },
   'platforms.protocrm.applications.applications.label.Version': { EN: 'Version', EL: 'Έκδοση' },
   'platforms.protocrm.applications.applications.label.Description': {

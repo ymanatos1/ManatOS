@@ -212,6 +212,19 @@ test('super-filter presentation is shared globally by both modern hosts, includi
 
 test('native button and icon clicks drive canonical List queries, including an empty result and replacement scope', async () => {
   const owner = root();
+  const enumItems = owner.enumItems.bind(owner);
+  owner.enumItems = (key) => {
+    const items = enumItems(key);
+    if (key !== 'SysPlatform' || !items) return items;
+    return ['protocrm', 'panoptes'].flatMap((value) =>
+      items.filter((item) => item.value === value),
+    );
+  };
+  const entityUIMetadata = owner.entityUIMetadata.bind(owner);
+  owner.entityUIMetadata = (key) => {
+    const ui = entityUIMetadata(key);
+    return key === 'sys-users' && ui ? { ...ui, superFilters: ['role'] } : ui;
+  };
   const actor = { id: 'list-actor', name: 'Actor', role: 'Admin' };
   owner.selectPlatform(MANATOS_COMPANY.platforms.find((p) => p.id === 'panoptes'));
   owner.setUser(
@@ -486,7 +499,23 @@ test('P9 hidden filters retain their locale but reconcile live values and metada
     },
   };
   globalThis.document = doc;
-  const fields = uiListFilterFields('sys-users', 'EN');
+  const owner = root();
+  const filterFields = { 'sys-users': ['role', 'name'], 'sys-principals': ['principalType'] };
+  const runtime = {
+    entityMetadata: (key) => owner.entityMetadata(key),
+    entityUIMetadata: (key) => {
+      const ui = owner.entityUIMetadata(key);
+      return {
+        ...ui,
+        list: {
+          common: { ...ui.list.common, filterFields: filterFields[key] },
+          views: { main: { label: 'Fixture' } },
+        },
+      };
+    },
+    enumItems: (key) => owner.enumItems(key),
+  };
+  const fields = uiListFilterFields('sys-users', 'EN', 'main', runtime);
   const version = `sys-users:main:${fields.map((field) => `${field.field}:${field.options.map((option) => option.value).join(',')}`).join('|')}`;
   const nodes = fields.map((field) => {
     const control = {
@@ -534,25 +563,39 @@ test('P9 hidden filters retain their locale but reconcile live values and metada
     data: { filters: { name: 'new value', role: 'User' } },
   };
   try {
-    updateListFilter(host, level, 'sys-users', 'EL');
+    updateListFilter(host, level, 'sys-users', 'EL', runtime);
     assert.equal(panel.dataset.filterLanguage, 'EN');
-    assert.equal(nodes[0].firstChild.textContent, fields[0].caption);
-    assert.equal(nodes[0].control.value, 'new value');
-    assert.equal(nodes[2].control.value, 'User');
+    const nameNode = nodes.find((node) => node.dataset.listFilterField === 'name');
+    const roleNode = nodes.find((node) => node.dataset.listFilterField === 'role');
+    assert.ok(nameNode && roleNode);
+    const english = fields.find((field) => field.field === 'name');
+    assert.equal(nameNode.firstChild.textContent, english.caption);
+    assert.equal(nameNode.control.value, 'new value');
+    assert.equal(roleNode.control.value, 'User');
     assert.equal(markup, '');
+
     level.state.list.filtersVisible = true;
-    updateListFilter(host, level, 'sys-users', 'EL');
+    updateListFilter(host, level, 'sys-users', 'EL', runtime);
     assert.equal(panel.dataset.filterLanguage, 'EL');
-    assert.equal(nodes[0].firstChild.textContent, uiListFilterFields('sys-users', 'EL')[0].caption);
-    assert.equal(nodes[0].removed, false);
-    assert.equal(nodes[2].control.value, 'User');
+    const localized = uiListFilterFields('sys-users', 'EL', 'main', runtime);
+    for (const node of nodes) {
+      const field = localized.find((item) => item.field === node.dataset.listFilterField);
+      assert.equal(node.firstChild.textContent, field.caption);
+      assert.equal(node.removed, false);
+    }
+    assert.equal(nameNode.control.value, 'new value');
+    assert.equal(roleNode.control.value, 'User');
+
     level.state.list.filtersVisible = false;
-    updateListFilter(host, level, 'sys-principals', 'EN');
+    updateListFilter(host, level, 'sys-principals', 'EN', runtime);
     assert.equal(panel.dataset.filterLanguage, 'EL');
     assert.ok(nodes.every((node) => node.removed));
-    assert.match(markup, /data-list-filter-field="principalType"/);
-    assert.ok(markup.includes(uiListFilterFields('sys-principals', 'EL')[0].caption));
+    for (const field of uiListFilterFields('sys-principals', 'EL', 'main', runtime)) {
+      assert.ok(markup.includes(`data-list-filter-field="${field.field}"`));
+      assert.ok(markup.includes(field.caption));
+    }
   } finally {
     globalThis.document = previous;
+    owner.dispose();
   }
 });

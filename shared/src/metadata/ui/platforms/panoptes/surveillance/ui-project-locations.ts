@@ -1,3 +1,4 @@
+import { panoptesOrganizationTab } from './organization.js';
 import type { SysBOUIMetadata } from '../../../types.js';
 import {
   generalTab,
@@ -36,7 +37,7 @@ export const sysBOProjectLocationsUIMetadata: SysBOUIMetadata = {
   list: {
     common: {
       visibleFields: ['name', 'projectId', 'city', 'enabled'],
-      filterFields: ['name'],
+      filterFields: ['name', 'description', 'projectId', 'city'],
       sortableFields: ['name', 'projectId', 'city'],
       addAction: standardAddAction(),
       rowActions: { quickView: standardQuickViewAction('sys-project-locations') },
@@ -70,13 +71,14 @@ export const sysBOProjectLocationsUIMetadata: SysBOUIMetadata = {
         visible: { expression: "mode !== 'create'" },
         content: [{ kind: 'collection', collection: 'posts' }],
       }),
+      panoptesOrganizationTab(),
       systemTab(),
     ],
     entryActions: standardEntryActions,
     relatedCollections: {
       posts: {
         label: '@EN.platforms.panoptes.posts.pluralLabel.Posts',
-        icon: 'geo-alt',
+        icon: 'pin-map-fill',
         entityKey: 'sys-posts',
         source: {
           ...relatedCollectionSource(sysBOPostsMetadata, 'location'),

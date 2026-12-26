@@ -82,12 +82,22 @@ export class AuthWorkflows {
     identity: string,
     password: string,
     clientIp: string,
+    tabId: string | null = null,
   ): Promise<{
     issued: IssuedBrowserSession;
     user: AuthPublicUser;
     csrfToken: string;
   }> {
+    const previous = previousCookie ? this.sessions.read(previousCookie) : null;
+    if (tabId !== null && previous?.tabId !== tabId)
+      throw new AuthApiFailure(401, 'SESSION_EXPIRED', 'Please sign in again.');
+
     const login = await this.api.login(identity, password, clientIp);
+    if (tabId !== null && (!previousCookie || this.sessions.read(previousCookie) !== previous)) {
+      // Another operation retired this tab's original session while Sign In was pending.
+      await this.api.logout(login.accessToken).catch(() => {});
+      throw new AuthApiFailure(401, 'SESSION_EXPIRED', 'Please sign in again.');
+    }
     const apiExpiresAt = Date.parse(login.expiresAt);
 
     if (!Number.isFinite(apiExpiresAt) || apiExpiresAt <= Date.now()) {
@@ -105,6 +115,7 @@ export class AuthWorkflows {
       apiExpiresAt,
       undefined,
       'password',
+      tabId,
     );
 
     const session = this.sessions.read(issued.cookieValue);
@@ -124,6 +135,7 @@ export class AuthWorkflows {
     previousCookie: string | null,
     login: { accessToken: string; expiresAt: string; user: AuthPublicUser },
     method: UiAuthenticationMethod | null = null,
+    tabId: string | null = null,
   ): IssuedBrowserSession {
     const expiresAt = Date.parse(login.expiresAt);
     if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
@@ -136,6 +148,7 @@ export class AuthWorkflows {
       expiresAt,
       undefined,
       method,
+      tabId,
     );
   }
 

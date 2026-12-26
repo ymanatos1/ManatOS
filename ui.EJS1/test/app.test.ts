@@ -1,4 +1,5 @@
 import { fileURLToPath } from 'node:url';
+import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 
@@ -129,7 +130,10 @@ describe('EJS1 application', () => {
     const response = await request(createUiApp(testConfig))
       .post('/api/v1/test')
       .set('authorization', 'Bearer token')
-      .set('cookie', 'session=test; manatos_ejs1_auth=private')
+      .set(
+        'cookie',
+        `session=test; manatos_ejs1_auth=private; manatos_ejs1_auth_${randomUUID()}=tab-private`,
+      )
       .set('x-request-id', 'request-1')
       .set('x-manatos-diagnostics', 'true')
       .set('x-manatos-diagnostics-envelope', 'untrusted')
@@ -248,12 +252,15 @@ describe('EJS1 trusted Auth host', () => {
       authDelegationSecret: 'test-delegation-secret',
       publicBaseUrl: 'https://ui.example.test',
     });
-    const response = await request(app).get('/_manatos/auth/csrf');
+    const tabId = randomUUID();
+    const response = await request(app).get('/_manatos/auth/csrf').set('x-manatos-auth-tab', tabId);
     expect(response.status).toBe(200);
     expect(response.body.data.csrfToken).toEqual(expect.any(String));
     const cookie = response.headers['set-cookie'] as unknown as string[];
     expect(
-      cookie.some((value) => value.startsWith('manatos_ejs1_auth=') && value.includes('HttpOnly')),
+      cookie.some(
+        (value) => value.startsWith(`manatos_ejs1_auth_${tabId}=`) && value.includes('HttpOnly'),
+      ),
     ).toBe(true);
     expect(response.text).not.toContain('accessToken');
   });

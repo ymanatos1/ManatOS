@@ -3,7 +3,7 @@ import { createUiApp } from './app.js';
 import { startUiBootstrapRefresh } from './bootstrap/ui-bootstrap.js';
 
 createUiApp().listen(config.UI_PORT, () => {
-  console.log(`ManatOS UI: http://localhost:${config.UI_PORT}`);
+  console.log(`ManatOS UI.EJS0: http://localhost:${config.UI_PORT}`);
   console.log(`API: ${config.API_BASE_URL}`);
 
   /**

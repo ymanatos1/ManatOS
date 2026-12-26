@@ -91,6 +91,8 @@ registerEntryLayoutKind('column', group);
 registerEntryLayoutKind('inline', group);
 registerEntryLayoutKind('component', (item, context, selector, id) => {
   if (item.kind !== 'component') throw new Error('Invalid Entry component declaration.');
+  if (item.component.key === 'org')
+    return { id: `Component${id}`, kind: 'entry-org', entityKey: context.entityKey, selector };
   if (item.component.key === 'collection-editor') {
     const source = item.component.options?.['sourceKey'];
     if (typeof source !== 'string' || !source) throw new Error('Invalid collection editor source.');

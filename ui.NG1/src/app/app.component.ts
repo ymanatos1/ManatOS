@@ -1,3 +1,4 @@
+import '../runtime-config';
 import {
   UiBrowserWorkspaceRecovery,
   openBrowserWorkspaceSurface,
@@ -127,7 +128,6 @@ import {
   Workspace,
   WorkspaceNavigation,
 } from '@manatos/shared-ui-ng';
-import { getNg1RuntimeConfig } from '../runtime-config';
 import { NgNativePageOwner, type NgNativePageRoute } from './ng-native-page-owner';
 
 type AuthNotice = Readonly<{
@@ -378,9 +378,7 @@ export class AppComponent implements OnInit, OnDestroy {
   /** Global busy state for explicitly tracked foreground operations. */
   protected readonly busy = new UiBusyRuntime();
 
-  private readonly apiClient = new ManatosApiClient(
-    new BrowserApiTransport({ baseUrl: getNg1RuntimeConfig().apiBaseUrl }),
-  );
+  private readonly apiClient = new ManatosApiClient(new BrowserApiTransport());
   protected readonly expressionCapabilityDelegate = new UiExpressionCapabilityClient(
     this.apiClient,
   );
@@ -581,7 +579,7 @@ export class AppComponent implements OnInit, OnDestroy {
         entityKey: route.entityKey,
         recordId: route.recordId,
         ...(initialSaveNotice ? { initialSaveNotice } : {}),
-        ...(route.path === '/account' ? { viewKey: 'quickView' as const } : {}),
+        ...(route.path === '/account' ? { account: true as const } : {}),
         retainList:
           this.retainedListEntity() === route.entityKey &&
           this.nativePages.listRuntime?.isActive === true,
@@ -1685,7 +1683,13 @@ export class AppComponent implements OnInit, OnDestroy {
       () => this.state.nativeRoot.currentPlatformId,
     );
     this.unregisterSessionRecovery = registerUiBrowserSessionRecovery(
-      (intent) => {
+      async (intent) => {
+        if (intent === 'owner-mismatch') {
+          await this.restoreSession();
+          if (this.sessionStatus() === 'authenticated' && this.state.hasVerifiedSession)
+            return true;
+          return this.awaitReSignIn();
+        }
         if (intent !== 'interrupted-operation') this.interruptSession();
         return intent === 'passive-expiry' ? Promise.resolve(false) : this.awaitReSignIn();
       },
@@ -1764,8 +1768,9 @@ export class AppComponent implements OnInit, OnDestroy {
     void this.bootstrapRuntime.start();
     const callbackQuery = new URLSearchParams(window.location.search);
     const oauthResult = callbackQuery.get('externalAuth');
-    const emailVerified = callbackQuery.get('emailVerified') === 'success';
-    if (emailVerified) {
+    const emailResult = callbackQuery.get('emailVerified');
+    const emailVerified = emailResult === 'success';
+    if (emailResult) {
       const url = new URL(window.location.href);
       url.searchParams.delete('emailVerified');
       window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
@@ -1801,7 +1806,14 @@ export class AppComponent implements OnInit, OnDestroy {
         void this.restoreSession(oauthResult === 'success');
       }
     } else {
-      void this.restoreSession(emailVerified);
+      void this.restoreSession(emailVerified).finally(() => {
+        if (emailResult === 'verified' && this.sessionStatus() !== 'authenticated')
+          this.authNotice.set({
+            severity: 'warning',
+            message: 'Your email has been verified. Please sign in.',
+            retry: false,
+          });
+      });
     }
   }
 

@@ -23,6 +23,9 @@ import {
   allSysBOMetadata,
   allSysBOUIMetadata,
   resolveSysBOUIView,
+  orgComponentForTab,
+  type OrgSnapshot,
+  type OrgRecordIdentity,
   relationshipForField,
   RECORD_SAVING_REVISION,
   RECORD_SAVING_REPLAY_CHANGED,
@@ -132,6 +135,16 @@ export type { UiEntryFieldHistory } from './EntryEditState.js';
 /** Synchronous presentation handoff, before this Save invalidates other owners. */
 export type UiEntrySaveHandoff = (record: Readonly<Record<string, unknown>> | null) => void;
 
+/** Read-only snapshots owned by the persisted Entry, not by native Org renderers. */
+export interface UiOrgResource {
+  readonly generation: number;
+  readonly viewKey: string;
+  readonly recordId: string;
+  readonly configuration: string;
+  readonly status: 'loading' | 'ready' | 'error';
+  readonly snapshot: OrgSnapshot | null;
+}
+
 export interface UiEntryLevel {
   readonly control: {
     readonly host: 'page' | 'popup';
@@ -207,6 +220,7 @@ export interface UiEntryLevel {
         }>
       >
     >;
+    readonly organizations?: Readonly<Record<string, UiOrgResource>>;
     readonly collectionItemDraft?: UiCollectionItemDraft;
     readonly history: Readonly<Record<string, UiEntryFieldHistory>>;
   };
@@ -349,6 +363,7 @@ export class UiEntryContentRuntime {
     return this.level.state.entry.authorizationRefreshPending === true;
   }
   private catalogueRevision = 0;
+  private organizationGeneration = 0;
   get referenceCatalogueRevision(): number {
     return this.catalogueRevision;
   }
@@ -1557,7 +1572,144 @@ export class UiEntryContentRuntime {
     )
       return;
     if (this.level.state.entry.activeTab !== tab) this.setOwned('state.entry.activeTab', tab);
+    void this.loadActiveOrganization();
   }
+  /** Lazy read of the active metadata-declared Org, owned by this Entry. */
+  async loadActiveOrganization(retry = false): Promise<void> {
+    if (this.disposed) return;
+    const { entry } = this.level.state;
+    // The Organization describes committed relationships, even inside an editable Entry.
+    const record = this.level.data.original;
+    if (
+      !this.resourcePort ||
+      entry.mode === 'create' ||
+      entry.loading ||
+      entry.switching ||
+      entry.recoveryFailed ||
+      this.authorizationRefreshPending ||
+      !record ||
+      record.id !== this.recordId ||
+      this.recordId === 'new'
+    )
+      return;
+    const ui = this.runtime
+      ? this.runtime.entityUIMetadata(this.entityKey)
+      : allSysBOUIMetadata[this.entityKey as keyof typeof allSysBOUIMetadata];
+    const tabId = entry.activeTab;
+    const viewKey = entry.uiViewKey;
+    if (!ui) return;
+    let component;
+    try {
+      component = orgComponentForTab(ui, viewKey, tabId);
+    } catch {
+      // An invalid metadata occurrence must not produce an unhandled asynchronous rejection.
+      return;
+    }
+    if (!component || component.readOnly !== true) return;
+    const configuration = JSON.stringify(component.options ?? {});
+    const recordId = this.recordId;
+    const prior = this.level.data.organizations?.[tabId];
+    if (
+      prior?.viewKey === viewKey &&
+      prior.recordId === recordId &&
+      prior.configuration === configuration &&
+      (!retry || prior.status !== 'error')
+    )
+      return;
+    const generation = ++this.organizationGeneration;
+    const version = this.requestVersion;
+    const viewGeneration = this.viewGeneration;
+    const catalogueRevision = this.catalogueRevision;
+    const user = this.host.savingUserId;
+    const platform = this.host.savingPlatformId;
+    const owns = () =>
+      !this.disposed &&
+      version === this.requestVersion &&
+      viewGeneration === this.viewGeneration &&
+      catalogueRevision === this.catalogueRevision &&
+      this.host.savingUserId === user &&
+      this.host.savingPlatformId === platform &&
+      this.level.state.entry.mode !== 'create' &&
+      !this.authorizationRefreshPending &&
+      this.level.state.entry.uiViewKey === viewKey &&
+      this.recordId === recordId &&
+      this.level.data.original?.id === recordId;
+    const publish = (status: UiOrgResource['status'], snapshot: OrgSnapshot | null) =>
+      this.setOwned('data.organizations', {
+        ...this.level.data.organizations,
+        [tabId]: { generation, viewKey, recordId, configuration, status, snapshot },
+      });
+    publish('loading', null);
+    try {
+      const snapshot = await this.resourcePort.request<OrgSnapshot>(
+        {
+          kind: 'sysbo.organization',
+          entityKey: this.entityKey,
+          recordId,
+          tabId,
+          viewKey,
+        },
+        { shouldContinue: owns, expectedUserId: this.resourceUserId ?? undefined },
+      );
+      if (!owns()) {
+        this.expireOrganizationLoad(tabId, generation);
+        return;
+      }
+      if (
+        !snapshot ||
+        !Array.isArray(snapshot.nodes) ||
+        !snapshot.nodes.some(
+          (node) =>
+            node.key === snapshot.focusKey &&
+            node.entityKey === this.entityKey &&
+            node.id === recordId,
+        )
+      )
+        throw new Error('Invalid Organization response.');
+      publish('ready', snapshot);
+    } catch {
+      if (owns()) publish('error', null);
+      else this.expireOrganizationLoad(tabId, generation);
+    }
+  }
+
+  private expireOrganizationLoad(tabId: string, generation: number): void {
+    if (this.disposed) return;
+    const active = this.level.data.organizations?.[tabId];
+    if (active?.generation !== generation || active.status !== 'loading') return;
+    const remaining = { ...this.level.data.organizations };
+    delete remaining[tabId];
+    this.setOwned('data.organizations', remaining);
+    void this.loadActiveOrganization();
+  }
+
+  /** Only a node in the live, authorized Org occurrence may open a related Entry. */
+  organizationTarget(tabId: string, key: string): OrgRecordIdentity | null {
+    if (this.disposed) return null;
+    const { entry } = this.level.state;
+    if (
+      entry.mode === 'create' ||
+      entry.loading ||
+      entry.switching ||
+      entry.recoveryFailed ||
+      this.authorizationRefreshPending ||
+      entry.activeTab !== tabId
+    )
+      return null;
+    const resource = this.level.data.organizations?.[tabId];
+    if (
+      resource?.status !== 'ready' ||
+      resource.viewKey !== entry.uiViewKey ||
+      resource.recordId !== this.recordId
+    )
+      return null;
+    const node = resource.snapshot?.nodes.find((candidate) => candidate.key === key);
+    // Never open a duplicate Entry for the owner, even if it occurs at another configured level.
+    return node && !(node.entityKey === this.entityKey && node.id === this.recordId)
+      ? { entityKey: node.entityKey, id: node.id }
+      : null;
+  }
+
   /** The host renderer must acknowledge its physical view after publication.
    * CTX subscribers are synchronous; Angular rendering is not. Never confuse a
    * successful CTX write with a successfully mounted Entry presentation.
@@ -1766,7 +1918,11 @@ export class UiEntryContentRuntime {
       this.activatingUIView = true;
       ++this.relatedGeneration; // invalidate old view requests BEFORE publishing
       try {
-        this.publishOwned(nextState, { ...previousData, relatedCollections: retained });
+        this.publishOwned(nextState, {
+          ...previousData,
+          relatedCollections: retained,
+          organizations: {},
+        });
         pending.published = true;
         this.settleUIViewTransition(pending);
       } catch (error) {
@@ -1843,11 +1999,13 @@ export class UiEntryContentRuntime {
         pending,
         pending.initialError ?? new Error('Entry UI view activation failed.'),
       );
+      void this.loadActiveOrganization();
       return;
     }
     this.relatedDefinitions = pending.nextDefinitions;
     this.lastViewTabs.set(pending.previousView, pending.previousTab);
     this.finishUIViewTransition(pending);
+    void this.loadActiveOrganization();
     void this.loadRelatedCollections(
       this.requestVersion,
       pending.currentRecord,
@@ -1960,7 +2118,7 @@ export class UiEntryContentRuntime {
             saveReady: false,
           },
         },
-        { ...liveData, relatedCollections: completed },
+        { ...liveData, relatedCollections: completed, organizations: {} },
       );
       pending.published = true;
       this.settleUIViewTransition(pending);
@@ -2197,6 +2355,7 @@ export class UiEntryContentRuntime {
             Object.keys(data.references).map((key) => [key, 'unavailable' as const]),
           ),
           relatedCollections: this.refreshCollectionProjections({}, true),
+          organizations: {},
         },
       );
       if (this.viewTransition) this.settleUIViewTransition(this.viewTransition);
@@ -2295,6 +2454,7 @@ export class UiEntryContentRuntime {
     )
       return null;
     const version = ++this.requestVersion;
+    this.setOwned('data.organizations', {});
     const authorizationRevision = this.catalogueRevision;
     const originalDraft = this.level.data.current;
     const entry = this.level.state.entry;
@@ -2583,6 +2743,7 @@ export class UiEntryContentRuntime {
         references: referenceGroups,
         imageVariants: variants,
         relatedCollections: loadedRelated,
+        organizations: {},
         history: {},
         referenceCatalogueStatus: this.catalogueStatus(_catalogueStatus),
       },
@@ -2597,6 +2758,7 @@ export class UiEntryContentRuntime {
     // A record-dependent view may reveal a collection that was not statically
     // discoverable before the owner arrived. Fetch ONLY genuinely missing keys.
     void this.loadRelatedCollections(version, published, tabs, true);
+    void this.loadActiveOrganization();
     if (this.readOnlyRecord) {
       // Cached read-only projections have no candidate catalogue. Fetch only
       // selected reference captions, after the record is available.
@@ -2915,7 +3077,9 @@ export class UiEntryContentRuntime {
 
   private failInvalidatedProjection(error: unknown): void {
     const denied =
-      error instanceof UiSurfaceResourceFailure && (error.status === 403 || error.status === 404);
+      error instanceof UiSurfaceResourceFailure &&
+      !error.recoverableSessionExpiry &&
+      (error.status === 403 || error.status === 404);
     if (denied && this.recordId !== 'new') {
       this.failInitialLoad(error, 'Entry unavailable.');
       return;
@@ -3198,6 +3362,7 @@ export class UiEntryContentRuntime {
           const previous = this.level.data.relatedCollections?.[key];
           const accessDenied =
             error instanceof UiSurfaceResourceFailure &&
+            !error.recoverableSessionExpiry &&
             (error.status === 401 || error.status === 403);
           result = {
             rows: [],
@@ -3932,7 +4097,9 @@ export class UiEntryContentRuntime {
       error instanceof UiSurfaceResourceFailure &&
       (error.recoverableSessionExpiry || error.status === 0 || error.status >= 500);
     const accessLost =
-      error instanceof UiSurfaceResourceFailure && (error.status === 403 || error.status === 404);
+      error instanceof UiSurfaceResourceFailure &&
+      !error.recoverableSessionExpiry &&
+      (error.status === 403 || error.status === 404);
     if (!accessLost && (this.level.state.entry.dirty || transientResourceFailure)) {
       this.setOwned('state.entry', entry);
       return;
@@ -3989,6 +4156,7 @@ export class UiEntryContentRuntime {
     this.relatedDefinitions.clear();
     const accessDenied =
       error instanceof UiSurfaceResourceFailure &&
+      !error.recoverableSessionExpiry &&
       (error.status === 403 ||
         error.status === 404 ||
         error.code === 'RECORD_SAVE_COMMITTED_UNAVAILABLE');

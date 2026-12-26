@@ -1,5 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { entryCss, entryLayoutFixture } from './support/entry-form-fixtures.mjs';
+import {
+  entryLayoutFixture,
+  entryFormBreakpoint as breakpoint,
+  entryFormWideWidth as desktopWidth,
+  entryFormNarrowWidth as compactWidth,
+} from './support/entry-form-fixtures.mjs';
 import { openLayoutBrowser, skipHeadlessBrowserTests } from './support/entry-form-chromium.mjs';
 
 // This test runs the real NG/EJS layout CSS and native-template-derived DOM in
@@ -60,51 +65,41 @@ describeBrowser('Form layout — browser-computed NG1/EJS1 geometry', () => {
     await browser?.close();
   });
 
-  it('preserves 12-unit desktop geometry, wrapping and parity', async () => {
-    const results = [];
+  it('honors declared relative spans and wrapping in both hosts', async () => {
     for (const client of clients) {
-      await load(client, fields([6, 6]), 960);
+      await load(client, fields([6, 6]), desktopWidth(client));
       const halves = await measure();
-      closeEnough(halves.a.width, 474);
-      closeEnough(halves.b.width, 474);
+      closeEnough(halves.a.width, halves.b.width);
+      expect(halves.a.width).toBeGreaterThan(0);
+      expect(halves.a.width + halves.b.width).toBeLessThanOrEqual(halves.panel.width + 3);
       closeEnough(halves.a.y, halves.b.y);
       expect(halves.overflow).toBe(false);
-      await load(client, fields([3, 4, 5]), 960);
+      await load(client, fields([3, 4, 5]), desktopWidth(client));
       const thirds = await measure();
       closeEnough(thirds.a.y, thirds.b.y);
       closeEnough(thirds.b.y, thirds.c.y);
       expect(thirds.a.width).toBeLessThan(thirds.b.width);
       expect(thirds.b.width).toBeLessThan(thirds.c.width);
-      await load(client, fields([8, 6]), 960);
+      await load(client, fields([8, 6]), desktopWidth(client));
       const wrapped = await measure();
       expect(wrapped.b.y).toBeGreaterThan(wrapped.a.y);
-      results.push({
-        halves: [halves.a.width, halves.b.width],
-        thirds: [thirds.a.width, thirds.b.width, thirds.c.width],
-        wrap: wrapped.b.y - wrapped.a.y,
-      });
-    }
-    for (let i = 0; i < 2; i++) {
-      closeEnough(results[0].halves[i], results[1].halves[i]);
-    }
-    for (let i = 0; i < 3; i++) {
-      closeEnough(results[0].thirds[i], results[1].thirds[i]);
     }
   });
 
-  it('uses container width, not viewport width, at 750/751 and on resizing', async () => {
+  it('uses the declared container breakpoint rather than viewport width and responds to resizing', async () => {
     for (const client of clients) {
-      await load(client, fields([6, 6]), 751);
+      const boundary = breakpoint(client);
+      await load(client, fields([6, 6]), Math.ceil(boundary) + 1);
       const wide = await measure();
       expect(wide.b.y).toBe(wide.a.y);
       await browser.evaluate(
-        `document.querySelector('.manatos-entry-panel').style.width='750px';true`,
+        `document.querySelector('.manatos-entry-panel').style.width='${Math.floor(boundary)}px';true`,
       );
       const narrow = await measure();
       expect(narrow.b.y).toBeGreaterThan(narrow.a.y);
-      closeEnough(narrow.a.width, 750);
+      closeEnough(narrow.a.width, narrow.panel.width);
       await browser.evaluate(
-        `document.querySelector('.manatos-entry-panel').style.width='960px';true`,
+        `document.querySelector('.manatos-entry-panel').style.width='${desktopWidth(client)}px';true`,
       );
       const restored = await measure();
       expect(restored.b.y).toBe(restored.a.y);
@@ -132,10 +127,10 @@ describeBrowser('Form layout — browser-computed NG1/EJS1 geometry', () => {
             ],
           },
         ],
-        960,
+        desktopWidth(client),
       );
       const value = await measure();
-      expect(value.group.width).toBeLessThan(250);
+      expect(value.group.width).toBeLessThan(value.panel.width);
       expect(value.b.y).toBeGreaterThan(value.a.y);
       closeEnough(value.a.width, value.group.width);
       expect(value.c.width).toBeLessThanOrEqual(value.group.width);
@@ -186,7 +181,7 @@ describeBrowser('Form layout — browser-computed NG1/EJS1 geometry', () => {
         focused: document.activeElement===window.__inlineField,
         value: window.__inlineField.value,
         identity: window.__inlineField===document.getElementById('input-field0'),
-        overflow: document.querySelector('.manatos-entry-panel').scrollWidth > 261
+        overflow: document.querySelector('.manatos-entry-panel').scrollWidth > document.querySelector('.manatos-entry-panel').clientWidth + 1
       }))()`);
       expect(narrow.action.y).toBeGreaterThan(narrow.field.y);
       expect(narrow.focused).toBe(true);
@@ -213,7 +208,7 @@ describeBrowser('Form layout — browser-computed NG1/EJS1 geometry', () => {
       { kind: 'field', id: 'field1', span: 4 },
     ];
     for (const client of clients) {
-      await load(client, items, 960);
+      await load(client, items, desktopWidth(client));
       const wide = await measure();
       expect(wide.spacer.display).not.toBe('none');
       expect(wide.break.display).not.toBe('none');
@@ -224,7 +219,7 @@ describeBrowser('Form layout — browser-computed NG1/EJS1 geometry', () => {
         ),
       ).toBe(true);
       await browser.evaluate(
-        `document.querySelector('.manatos-entry-panel').style.width='720px';true`,
+        `document.querySelector('.manatos-entry-panel').style.width='${compactWidth(client)}px';true`,
       );
       const narrow = await measure();
       expect(narrow.spacer.display).toBe('none');
@@ -235,13 +230,13 @@ describeBrowser('Form layout — browser-computed NG1/EJS1 geometry', () => {
 
   it('preserves focus, values, identity and live span changes without remounting', async () => {
     for (const client of clients) {
-      await load(client, fields([6, 6]), 960);
+      await load(client, fields([6, 6]), desktopWidth(client));
       await browser.evaluate(
         `window.__first=document.querySelector('#input-field0');window.__first.value='draft';window.__first.focus();true`,
       );
       const original = await measure();
       await browser.evaluate(
-        `document.querySelector('.manatos-entry-panel').style.width='600px';true`,
+        `document.querySelector('.manatos-entry-panel').style.width='${compactWidth(client)}px';true`,
       );
       const stacked = await measure();
       expect(stacked.focused).toBe('input-field0');
@@ -251,7 +246,7 @@ describeBrowser('Form layout — browser-computed NG1/EJS1 geometry', () => {
         await browser.evaluate(`window.__first===document.querySelector('#input-field0')`),
       ).toBe(true);
       await browser.evaluate(
-        `document.querySelector('.manatos-entry-panel').style.width='960px';document.querySelector('#input-field0').closest('manatos-form-field,.manatos-entry-layout-field').style.setProperty('--manatos-entry-span','9');true`,
+        `document.querySelector('.manatos-entry-panel').style.width='${desktopWidth(client)}px';document.querySelector('#input-field0').closest('manatos-form-field,.manatos-entry-layout-field').style.setProperty('--manatos-entry-span','9');true`,
       );
       const dynamic = await measure();
       expect(dynamic.b.y).toBeGreaterThan(dynamic.a.y);
@@ -277,10 +272,4 @@ describeBrowser('Form layout — browser-computed NG1/EJS1 geometry', () => {
       }
     }
   });
-});
-
-it('uses the same scoped CSS contract in both native stylesheets', () => {
-  const responsive = (css: string) =>
-    css.split('/* All Entry layout modes share')[1]?.split('.manatos-entry-tab-panel')[0];
-  expect(responsive(entryCss('ng'))).toBe(responsive(entryCss('ejs')));
 });

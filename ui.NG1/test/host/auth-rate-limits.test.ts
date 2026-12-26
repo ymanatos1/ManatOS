@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { createServer, type Server } from 'node:http';
+import { randomUUID } from 'node:crypto';
 import { awaitVerificationStep } from '../../../shared/test/support/verification-timeouts.mjs';
 import type { AddressInfo } from 'node:net';
 
@@ -34,24 +35,35 @@ describe('NG1 authentication HTTP gateway', () => {
     return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   }
 
-  /** One browser profile: both tabs send the same cookie and CSRF credential. */
-  async function browser(origin: string) {
-    const response = await fetch(`${origin}/_manatos/auth/csrf`);
+  function scopedCookie(response: Response, tabId: string): string {
+    const value = response.headers
+      .getSetCookie()
+      .find((cookie) => cookie.startsWith(`manatos_ng1_auth_${tabId}=`));
+    expect(value).toContain('HttpOnly');
+    return value!.split(';')[0]!;
+  }
+
+  /** A tab selects its own session within a browser profile's shared cookie jar. */
+  async function browser(origin: string, otherCookies = '') {
+    const tabId = randomUUID();
+    const response = await fetch(`${origin}/_manatos/auth/csrf`, {
+      headers: { 'x-manatos-auth-tab': tabId, ...(otherCookies ? { cookie: otherCookies } : {}) },
+    });
     expect(response.status).toBe(200);
-    const cookie = response.headers.get('set-cookie')?.split(';')[0];
-    expect(cookie).toMatch(/^manatos_ng1_auth=/);
-    expect(response.headers.get('set-cookie')).toContain('HttpOnly');
+    const cookie = scopedCookie(response, tabId);
     const json = (await response.json()) as { data: { csrfToken: string } };
 
     return {
-      cookie: cookie!,
+      tabId,
+      cookie,
       csrf: json.data.csrfToken,
       signIn(identity = 'target@example.test') {
         return fetch(`${origin}/_manatos/auth/signin`, {
           method: 'POST',
           headers: {
             origin,
-            cookie: cookie!,
+            cookie: otherCookies ? `${otherCookies}; ${cookie}` : cookie,
+            'x-manatos-auth-tab': tabId,
             'content-type': 'application/json',
             'x-manatos-csrf': json.data.csrfToken,
           },
@@ -144,43 +156,75 @@ describe('NG1 authentication HTTP gateway', () => {
     }
   });
 
-  it('preserves authenticated session across browser tabs/windows and sign-out', async () => {
-    vi.spyOn(Ng1AuthApi.prototype, 'login').mockResolvedValue({
-      accessToken: 'server-only-token',
-      expiresAt: new Date(Date.now() + 300_000).toISOString(),
-      user,
-    });
-    vi.spyOn(Ng1AuthApi.prototype, 'currentUser').mockResolvedValue(user);
-    vi.spyOn(Ng1AuthApi.prototype, 'logout').mockResolvedValue(undefined);
+  it('preserves each tab session across reload and isolates accounts and sign-out', async () => {
+    const secondUser = { id: 'user2', name: 'Second browser test user' };
+    vi.spyOn(Ng1AuthApi.prototype, 'login')
+      .mockResolvedValueOnce({
+        accessToken: 'server-only-token',
+        expiresAt: new Date(Date.now() + 300_000).toISOString(),
+        user,
+      })
+      .mockResolvedValueOnce({
+        accessToken: 'second-server-only-token',
+        expiresAt: new Date(Date.now() + 300_000).toISOString(),
+        user: secondUser,
+      });
+    vi.spyOn(Ng1AuthApi.prototype, 'currentUser').mockImplementation(async (token) =>
+      token === 'second-server-only-token' ? secondUser : user,
+    );
+    const logout = vi.spyOn(Ng1AuthApi.prototype, 'logout').mockResolvedValue(undefined);
 
     const origin = await host();
-    const browserProfile = await browser(origin);
-    const signedIn = await browserProfile.signIn();
+    const first = await browser(origin);
+    const signedIn = await first.signIn();
     expect(signedIn.status).toBe(200);
-    const signedInCookie = signedIn.headers.get('set-cookie')?.split(';')[0];
-    expect(signedInCookie).toMatch(/^manatos_ng1_auth=/);
+    const firstCookie = scopedCookie(signedIn, first.tabId);
 
-    for (const surface of ['tab one', 'tab two', 'another window', 'refresh']) {
+    async function session(tabId: string, cookie: string) {
       const result = await fetch(`${origin}/_manatos/auth/session`, {
-        headers: { cookie: signedInCookie! },
+        headers: { cookie, 'x-manatos-auth-tab': tabId },
       });
-      expect(result.status, surface).toBe(200);
-      expect((await result.json()) as unknown, surface).toMatchObject({
-        data: { status: 'authenticated', user },
-      });
+      expect(result.status).toBe(200);
+      return result.json();
     }
+
+    // Another tab receives the same browser cookie jar, but does not inherit the first account.
+    const second = await browser(origin, firstCookie);
+    expect(await session(second.tabId, firstCookie)).toMatchObject({
+      data: { status: 'anonymous' },
+    });
+    const secondSignIn = await second.signIn('other@example.test');
+    expect(secondSignIn.status).toBe(200);
+    const secondCookie = scopedCookie(secondSignIn, second.tabId);
+    const jar = `${firstCookie}; ${secondCookie}`;
+
+    // Both accounts remain independent when subsequent requests carry both cookies.
+    expect(await session(first.tabId, jar)).toMatchObject({
+      data: { status: 'authenticated', user },
+    });
+    expect(await session(second.tabId, jar)).toMatchObject({
+      data: { status: 'authenticated', user: secondUser },
+    });
+    expect(await session(first.tabId, jar)).toMatchObject({
+      data: { status: 'authenticated', user },
+    });
 
     const signedInData = (await signedIn.json()) as { data: { csrfToken: string } };
     const signedOut = await fetch(`${origin}/_manatos/auth/signout`, {
       method: 'POST',
-      headers: { origin, cookie: signedInCookie!, 'x-manatos-csrf': signedInData.data.csrfToken },
+      headers: {
+        origin,
+        cookie: jar,
+        'x-manatos-auth-tab': first.tabId,
+        'x-manatos-csrf': signedInData.data.csrfToken,
+      },
     });
     expect(signedOut.status).toBe(200);
-
-    const otherTab = await fetch(`${origin}/_manatos/auth/session`, {
-      headers: { cookie: signedInCookie! },
+    expect(await session(first.tabId, jar)).toMatchObject({ data: { status: 'anonymous' } });
+    expect(await session(second.tabId, jar)).toMatchObject({
+      data: { status: 'authenticated', user: secondUser },
     });
-    expect((await otherTab.json()) as unknown).toMatchObject({ data: { status: 'anonymous' } });
+    expect(logout).toHaveBeenCalledExactlyOnceWith('server-only-token');
   });
 
   it('forwards a valid signed browser IP to the API from its server-only adapter', async () => {

@@ -1,0 +1,44 @@
+<section
+  class="manatos-org"
+  data-entry-layout-id="__UIS_Id__"
+  data-entry-component-key="org"
+  style="--manatos-entry-span: __UIS_Span__"
+  aria-busy="true"
+>
+  <div class="manatos-org-toolbar" data-org-toolbar hidden>
+    <div class="btn-group btn-group-sm" role="group">
+      <button type="button" class="btn btn-outline-secondary" data-org-command="tree">
+        <i class="bi bi-list-nested" aria-hidden="true"></i>
+      </button>
+      <button type="button" class="btn btn-outline-secondary" data-org-command="chart">
+        <i class="bi bi-diagram-3" aria-hidden="true"></i>
+      </button>
+    </div>
+    <div class="btn-group btn-group-sm" role="group" data-org-zoom-controls>
+      <button type="button" class="btn btn-outline-secondary" data-org-command="out">
+        <i class="bi bi-zoom-out" aria-hidden="true"></i>
+      </button>
+      <button type="button" class="btn btn-outline-secondary" data-org-command="in">
+        <i class="bi bi-zoom-in" aria-hidden="true"></i>
+      </button>
+      <button type="button" class="btn btn-outline-secondary" data-org-command="reset">
+        <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i>
+      </button>
+    </div>
+  </div>
+  <div class="manatos-org-status" data-org-loading role="status">
+    <span class="manatos-entry-initialization-spinner" aria-hidden="true"></span>
+    <span data-org-loading-label></span>
+  </div>
+  <div class="manatos-org-status" data-org-error hidden role="alert">
+    <span data-org-error-label></span>
+    <button
+      class="btn btn-sm btn-outline-secondary"
+      type="button"
+      data-org-command="retry"
+    ></button>
+  </div>
+  <div class="manatos-org-viewport" data-org-viewport hidden>
+    <div class="manatos-org-graph" data-org-graph></div>
+  </div>
+</section>

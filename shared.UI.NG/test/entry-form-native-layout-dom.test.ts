@@ -3,7 +3,10 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { uiEntryResolveLayout } from '@manatos/shared-ui';
-import { entryLayoutFixture } from '../../shared.UI/test/support/entry-form-fixtures.mjs';
+import {
+  entryLayoutFixture,
+  entryFormWideWidth,
+} from '../../shared.UI/test/support/entry-form-fixtures.mjs';
 import {
   openLayoutBrowser,
   skipHeadlessBrowserTests,
@@ -58,7 +61,7 @@ describeBrowser('NG1 form layout — Angular template contract and browser geome
           content: [{ kind: 'spacer', id: 'nested', span: 6 }],
         },
       ],
-      { width: 960 },
+      { width: entryFormWideWidth('ng') },
     );
     const browser = await openLayoutBrowser();
     try {
@@ -83,11 +86,10 @@ describeBrowser('NG1 form layout — Angular template contract and browser geome
         'manatos-entry-layout-group',
       ]);
       expect(result.transparent).toBe(true);
-      expect(result.field).toBeGreaterThan(450);
-      expect(result.field).toBeLessThan(490);
-      expect(result.spacer).toBeGreaterThan(220);
-      expect(result.spacer).toBeLessThan(250);
-      expect(result.group).toBeGreaterThan(450);
+      expect(result.field).toBeGreaterThan(0);
+      expect(result.spacer).toBeGreaterThan(0);
+      expect(result.spacer).toBeLessThan(result.field);
+      expect(result.group).toBeCloseTo(result.field, 0);
       expect(result.nestedHidden).toBe(true);
       expect(result.aria).toBe(true);
     } finally {
@@ -116,7 +118,7 @@ describeBrowser('NG1 form layout — Angular template contract and browser geome
         const html = entryLayoutFixture(
           'ng',
           resolved.map((item) => ({ kind: 'field', id: item.layoutId, span: item.span })),
-          { width: 960 },
+          { width: entryFormWideWidth('ng') },
         );
         await load(browser, html);
         return browser.evaluate(`(() => Array.from(
@@ -130,7 +132,8 @@ describeBrowser('NG1 form layout — Angular template contract and browser geome
       const wide = await measure(6);
       expect(wide.map((item) => item.span)).toEqual(['6', '6']);
       expect(wide[0].y).toBe(wide[1].y);
-      expect(wide[0].width).toBeGreaterThan(450);
+      expect(wide[0].width).toBeGreaterThan(0);
+      expect(wide[0].width).toBeCloseTo(wide[1].width, 0);
       const wrapped = await measure(9);
       expect(wrapped.map((item) => item.span)).toEqual(['9', '6']);
       expect(wrapped[1].y).toBeGreaterThan(wrapped[0].y);

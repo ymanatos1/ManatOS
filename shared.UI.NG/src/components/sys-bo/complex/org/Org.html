@@ -1,0 +1,128 @@
+<section
+  class="manatos-org"
+  [attr.data-entry-layout-id]="item().layoutId"
+  data-entry-component-key="org"
+  [style.--manatos-entry-span]="item().span"
+  [attr.aria-busy]="model().status === 'loading'"
+>
+  <div class="manatos-org-toolbar" data-org-toolbar [hidden]="model().status !== 'ready'">
+    <div class="btn-group btn-group-sm" role="group">
+      @for (mode of options().modes; track mode) {
+      <button
+        type="button"
+        class="btn"
+        [class.btn-primary]="view().mode === mode"
+        [class.btn-outline-secondary]="view().mode !== mode"
+        [attr.aria-pressed]="view().mode === mode"
+        [attr.aria-label]="label(mode === 'tree' ? 'OrgTree' : 'OrgChart')"
+        [title]="label(mode === 'tree' ? 'OrgTree' : 'OrgChart')"
+        (click)="this.mode(mode)"
+      >
+        <i
+          [class]="mode === 'tree' ? 'bi bi-list-nested' : 'bi bi-diagram-3'"
+          aria-hidden="true"
+        ></i>
+      </button>
+      }
+    </div>
+    <div class="btn-group btn-group-sm" role="group" [hidden]="view().mode !== 'chart'">
+      <button
+        type="button"
+        class="btn btn-outline-secondary"
+        [title]="label('OrgZoomOut')"
+        [attr.aria-label]="label('OrgZoomOut')"
+        (click)="zoom(1/1.2)"
+      >
+        <i class="bi bi-zoom-out" aria-hidden="true"></i>
+      </button>
+      <button
+        type="button"
+        class="btn btn-outline-secondary"
+        [title]="label('OrgZoomIn')"
+        [attr.aria-label]="label('OrgZoomIn')"
+        (click)="zoom(1.2)"
+      >
+        <i class="bi bi-zoom-in" aria-hidden="true"></i>
+      </button>
+      <button
+        type="button"
+        class="btn btn-outline-secondary"
+        [title]="label('OrgResetZoom')"
+        [attr.aria-label]="label('OrgResetZoom')"
+        (click)="resetZoom()"
+      >
+        <i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i>
+      </button>
+    </div>
+  </div>
+  @if (model().status === 'loading') {
+  <div class="manatos-org-status" role="status">
+    <span class="manatos-entry-initialization-spinner" aria-hidden="true"></span>
+    <span>{{ label('EntryLoading') }}</span>
+  </div>
+  } @else if (model().status === 'error') {
+  <div class="manatos-org-status" role="alert">
+    <span>{{ label('OrgUnavailable') }}</span>
+    <button type="button" class="btn btn-sm btn-outline-secondary" (click)="retry()">
+      {{ label('OrgRetry') }}
+    </button>
+  </div>
+  }
+  <div
+    #viewport
+    class="manatos-org-viewport"
+    data-org-viewport
+    [hidden]="model().status !== 'ready'"
+  >
+    <div
+      class="manatos-org-graph"
+      [attr.data-org-mode]="view().mode"
+      [style.zoom]="view().mode === 'chart' ? view().zoom : 1"
+    >
+      @if (model().root; as root) {
+      <ul class="manatos-org-root">
+        <ng-container *ngTemplateOutlet="member; context: { $implicit: root }" />
+      </ul>
+      }
+    </div>
+  </div>
+</section>
+<ng-template #member let-node>
+  <li class="manatos-org-member">
+    <div class="manatos-org-node-row">
+      @if (node.children.length) {
+      <button
+        type="button"
+        class="manatos-org-toggle"
+        [attr.aria-expanded]="!view().collapsed.has(node.key)"
+        [title]="label(view().collapsed.has(node.key) ? 'OrgExpand' : 'OrgCollapse')"
+        [attr.aria-label]="label(view().collapsed.has(node.key) ? 'OrgExpand' : 'OrgCollapse')"
+        (click)="toggle(node.key)"
+      >
+        <i
+          [class]="view().collapsed.has(node.key) ? 'bi bi-chevron-right' : 'bi bi-chevron-down'"
+          aria-hidden="true"
+        ></i>
+      </button>
+      } @else { <span class="manatos-org-toggle-spacer" aria-hidden="true"></span> }
+      <button
+        class="manatos-org-node"
+        type="button"
+        [disabled]="!node.clickable"
+        [attr.data-org-current]="node.current"
+        [attr.data-org-inactive]="node.inactive"
+        [title]="node.name + (node.typeName ? ' · ' + node.typeName : '') + (node.inactive ? ' · ' + label('OrgInactive') : '')"
+        (click)="open(node.key)"
+      >
+        <span class="manatos-field-entry-label" [innerHTML]="node.labelHtml"></span>
+      </button>
+    </div>
+    @if (node.children.length && !view().collapsed.has(node.key)) {
+    <ul class="manatos-org-children">
+      @for (child of node.children; track child.key) {
+      <ng-container *ngTemplateOutlet="member; context: { $implicit: child }" />
+      }
+    </ul>
+    }
+  </li>
+</ng-template>

@@ -98,5 +98,20 @@ export const sysBOPostsMetadata: SysBOMetadata<SysBOPost> = {
       nullable: true,
       maxLength: 2000,
     },
+
+    // Calculated/derived fields
+    requiredGuards: {
+      key: 'requiredGuards',
+      label: '@EN.platforms.panoptes.posts.label.RequiredGuards',
+      type: 'string',
+      order: 55,
+      readOnly: true,
+      persistent: false,
+      calculation: {
+        expression:
+          "maximumGuards == null ? minimumGuards + '+' : minimumGuards + ' - ' + maximumGuards",
+        scope: 'record',
+      },
+    },
   },
 };

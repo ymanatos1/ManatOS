@@ -205,6 +205,7 @@ function entryLayoutStructure(
           ...identity,
           component: item.component.key,
           sourceKey: item.component.options?.['sourceKey'],
+          ...(item.component.key === 'org' ? { options: item.component.options } : {}),
         };
       case 'action':
         return { ...identity, action: item.action, flow: item.flow };
@@ -363,6 +364,7 @@ function staticSpan(
 /** Registered unfinished component keys and their localized display names. */
 const ENTRY_UNDER_CONSTRUCTION_TITLES: Readonly<Record<string, string>> = {
   'hierarchy-tree': 'EntryComponentOrganization',
+  org: 'EntryComponentOrganization',
   'contextual-help': 'EntryComponentProviderHelp',
   'information-panel': 'EntryComponentProviderHelp',
   'provider-credentials': 'EntryComponentProviderCredentials',

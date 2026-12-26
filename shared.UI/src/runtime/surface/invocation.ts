@@ -131,11 +131,27 @@ export type UiEntityInvocationOpening = Omit<
   readonly callerCollection?: string;
 };
 
-/** Collection row links request ordinary editing; the record load resolves its effective mode. */
-export function uiRelatedEntryPopupPurpose(
-  source: Pick<UiEntityInvocationOpening, 'callerField' | 'callerCollection'>,
-): 'edit' | 'view' {
-  return source.callerCollection && !source.callerField ? 'edit' : 'view';
+export type UiRelatedEntryOpening = Pick<
+  UiEntityInvocationOpening,
+  'callerField' | 'callerCollection'
+> & {
+  readonly purpose?: 'edit' | 'view';
+};
+
+/** One Entry opening intention, independent of caller and layout.
+ * The authorized record projection determines the effective mode.
+ * A structural Entry without a record keeps its inspection-only default. */
+export function uiEntryOpeningPurpose(
+  recordId: string | undefined,
+  requested?: UiEntityInvocation['purpose'],
+): 'create' | 'edit' | 'view' {
+  const purpose =
+    requested ?? (recordId === undefined ? 'view' : recordId === 'new' ? 'create' : 'edit');
+  if (purpose !== 'create' && purpose !== 'edit' && purpose !== 'view')
+    throw new Error('Invalid Entry invocation purpose');
+  if (recordId !== undefined && (recordId === 'new') !== (purpose === 'create'))
+    throw new Error('Native Entry mode is incompatible with record ID');
+  return purpose;
 }
 
 export function createUiEntityInvocation(source: UiEntityInvocationInput): UiEntityInvocation {

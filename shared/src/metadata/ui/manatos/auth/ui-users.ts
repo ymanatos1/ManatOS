@@ -152,7 +152,7 @@ export const sysBOUsersUIMetadata: SysBOUIMetadata = {
   list: {
     common: {
       visibleFields: ['name', 'email', 'role', 'emailVerified', 'enabled'],
-      filterFields: ['name', 'email', 'role'],
+      filterFields: ['name', 'role', 'description', 'email'],
       sortableFields: ['name', 'email', 'role', 'emailVerified', 'enabled'],
       addAction: standardAddAction(),
       rowActions: {

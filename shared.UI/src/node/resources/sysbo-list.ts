@@ -39,6 +39,7 @@ import {
   allManatOSEntityDeclarations,
   createRuntimeSemanticContext,
   resolvePlatform,
+  type OrgSnapshot,
   type SysBOMetadata,
   type SysBOUIMetadata,
   type SysBOEnumItemMetadata,
@@ -1010,6 +1011,58 @@ export async function requestAuthenticatedExpressionFunction(
   if (!data || !Object.hasOwn(data, 'value'))
     throw new UiSysBOResourceFailure(502, 'Invalid expression capability response.');
   return { value: data.value };
+}
+
+/** Retrieve one authorized Organization through the existing UI host transport. */
+export async function requestAuthenticatedOrganization(
+  apiBaseUrl: string,
+  accessToken: string,
+  entityKey: string,
+  recordId: string,
+  tabId: string,
+  viewKey: string,
+  observe?: UiSurfaceUpstreamObserver,
+  platformId?: string,
+): Promise<OrgSnapshot> {
+  const runtime = resourceRuntimeCatalogue(platformId);
+  if (
+    !resourceEntityMetadata(entityKey, platformId, runtime) ||
+    !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(recordId) ||
+    !/^[A-Za-z][A-Za-z0-9_-]*$/.test(tabId) ||
+    !/^[A-Za-z][A-Za-z0-9_-]*$/.test(viewKey)
+  )
+    throw new UiSysBOResourceFailure(400, 'Invalid Organization request.');
+  let response: JsonResourceResponse;
+  try {
+    response = await tracedResourceFetch(
+      `${apiBaseUrl}/api/v1/${apiPathFor(entityKey)}/${encodeURIComponent(recordId)}/$organization/${encodeURIComponent(tabId)}?view=${encodeURIComponent(viewKey)}`,
+      {
+        headers: {
+          accept: 'application/json',
+          authorization: `Bearer ${accessToken}`,
+          'x-client-name': 'ManatOS UI Surface',
+        },
+        signal: AbortSignal.timeout(30000),
+      },
+      observe,
+      platformId,
+    );
+  } catch (error) {
+    rethrowResourceTransport(error, 'Organization unavailable.');
+  }
+  const envelope = await resourceJsonOrNull(response);
+  if (!response.ok) throw new UiSysBOResourceFailure(response.status, 'Organization unavailable.');
+  const data = (envelope as { data?: OrgSnapshot } | null)?.data;
+  if (
+    !data ||
+    !Array.isArray(data.nodes) ||
+    typeof data.rootKey !== 'string' ||
+    typeof data.focusKey !== 'string' ||
+    !data.references ||
+    !data.imageVariants
+  )
+    throw new UiSysBOResourceFailure(502, 'Invalid Organization response.');
+  return { ...data, imageVariants: resourceImageVariants(data.imageVariants, platformId, runtime) };
 }
 
 /** Refresh one complete authorized collection without reloading its parent. */

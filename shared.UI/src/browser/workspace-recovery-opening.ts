@@ -5,6 +5,7 @@ import type { Ctx2UiSurfaceRuntime } from '../runtime/surface/ctx2-surface-runti
 import type { Ctx2UiEntryPageRuntime } from '../components/entry/Ctx2EntryPageRuntime.js';
 import {
   uiInvocationEntityKey,
+  uiNativeInvocationCaller,
   type UiEntityInvocationOpening,
 } from '../runtime/surface/invocation.js';
 import type {
@@ -311,7 +312,7 @@ export async function openBrowserWorkspaceSurface(
         (row) => owner.acceptCreatedReference(field, entity, row),
         { ...options, ...scope },
       );
-    } else if (mode === 'view' || mode === 'edit') {
+    } else if ((mode === 'view' || mode === 'edit') && presentation.layout === 'entry') {
       const id = string(invocation.recordId);
       if (field) {
         const source = state.nativeRoot.entityMetadata(
@@ -341,7 +342,12 @@ export async function openBrowserWorkspaceSurface(
           !owner.level.data.relatedCollections?.[collection]?.rows.some((row) => row.id === id)
         )
           throw new Error('Related Entry row unavailable');
-      } else throw new Error('Related Entry caller unavailable');
+      } else if (
+        !owner.isActive ||
+        caller.recordId !== uiNativeInvocationCaller(native)?.recordId
+      ) {
+        throw new Error('Related Entry caller unavailable');
+      }
       port.entryPopup(entity, native.levelPath, mode, id, async () => false, options);
     } else throw new Error('Unsupported Entity recovery invocation');
   }

@@ -35,7 +35,10 @@ import {
 } from './EntryContentRuntime.js';
 import { NativeEntryContentHost } from './NativeEntryContentHost.js';
 import { uiSurfaceActions } from '../../runtime/surface/actions.js';
-import { type UiEntityInvocationOpening } from '../../runtime/surface/invocation.js';
+import {
+  uiEntryOpeningPurpose,
+  type UiEntityInvocationOpening,
+} from '../../runtime/surface/invocation.js';
 import { Ctx2UiEntryRecordsRuntime } from './Ctx2EntryRecordsRuntime.js';
 import { createEntryEmbeddedRegistry } from './embedded/registry.js';
 import type { EntryDefinition } from './embedded/Entry.js';
@@ -164,11 +167,7 @@ export class Ctx2UiEntryPageRuntime {
           !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(recordId)))
     )
       throw new Error('Native Entry business requires a resource port and valid record ID');
-    const mode = opening.purpose ?? (recordId === 'new' ? 'create' : 'view');
-    if (mode !== 'create' && mode !== 'edit' && mode !== 'view')
-      throw new Error('Invalid Entry invocation purpose');
-    if (businessRequested && (recordId === 'new') !== (mode === 'create'))
-      throw new Error('Native Entry mode is incompatible with record ID');
+    const mode = uiEntryOpeningPurpose(recordId, opening.purpose);
     if (
       options.accountRecord &&
       (!businessRequested ||
@@ -235,6 +234,7 @@ export class Ctx2UiEntryPageRuntime {
           nodes.data.addChild('referenceCatalogueStatus').reconcile({});
         }
         const errors = nodes.state.addChild('embeddedErrors').reconcile({});
+        nodes.data.addChild('organizations').reconcile({});
         nodes.data.addChild('references').reconcile({});
         nodes.data.addChild('imageVariants').reconcile({});
         const registry = createEntryEmbeddedRegistry();
@@ -441,6 +441,12 @@ export class Ctx2UiEntryPageRuntime {
   /** Preserve the original Entry's validation, history and UIView policies. */
   selectTab(tab: string): void {
     this.#business().selectTab(tab);
+  }
+  organizationTarget(tabId: string, key: string) {
+    return this.content?.organizationTarget(tabId, key) ?? null;
+  }
+  retryOrganization(): void {
+    void this.content?.loadActiveOrganization(true);
   }
   selectUIView(viewKey: string): Promise<void> {
     return this.#business().selectUIView(viewKey);

@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "test": "vitest run && npm run test:ctx2-ng1:node && npm run test:entry-layout-compiled",
-    "dev": "concurrently -k -n resources,angular \"tsx src/host/server.ts\" \"ng serve --host 0.0.0.0 --port 3002 --proxy-config proxy.conf.json\"",
+    "dev": "ng build --optimization=false --source-map && tsc -p tsconfig.host.json && concurrently -k -n host,angular \"npm run start\" \"ng build --optimization=false --source-map --watch --delete-output-path=false\"",
     "build": "ng build && tsc -p tsconfig.host.json",
     "start": "node dist-host/host/server.js",
     "test:entry-layout-compiled": "ng run ui.NG1:entry-layout-aot && node --test test/entry-layout-aot-browser.test.mjs",

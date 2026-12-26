@@ -1,5 +1,6 @@
 /** Panoptes-owned bilingual EN metadata catalogue. */
 export const PANOPTES_EN_TEXT = {
+  'platforms.panoptes.label.Organization': { EN: 'Organization', EL: 'Οργάνωση' },
   'platforms.panoptes.guards.label.Guard': { EN: 'Guard', EL: 'Φύλακας' },
   'platforms.panoptes.guards.pluralLabel.Guards': { EN: 'Guards', EL: 'Φύλακες' },
   'platforms.panoptes.projects.label.Project': { EN: 'Project', EL: 'Έργο' },
@@ -86,7 +87,11 @@ export const PANOPTES_EN_TEXT = {
   },
   'platforms.panoptes.posts.label.MaximumGuards': {
     EN: 'Maximum guards',
-    EL: 'Μέγιστοι φύλακες',
+    EL: 'Περισσότεροι φύλακες',
+  },
+  'platforms.panoptes.posts.label.RequiredGuards': {
+    EN: 'Required guards',
+    EL: 'Απαιτούμενοι φύλακες',
   },
   'platforms.panoptes.posts.label.CoverageStartTime': {
     EN: 'Coverage start time (HH:mm)',

@@ -269,7 +269,7 @@ test('real native Entry Popup owns one physical child and releases DOM on close'
       assert.equal(handle.isOpen(), true);
       await tick();
       assert.equal(popup.currentLevel?.state.entry.loading, false);
-      assert.equal(popup.currentLevel?.state.entry.mode, 'view');
+      assert.equal(popup.currentLevel?.state.entry.mode, 'edit');
       assert.equal(backdropCount(doc), 1);
       handle.close();
       assert.equal(handle.isOpen(), false);

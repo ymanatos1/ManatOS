@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { compileExpression, evaluateCompiledExpression, ContextTreeRuntime } from '@manatos/shared';
+import {
+  compileExpression,
+  evaluateCompiledExpression,
+  ContextTreeRuntime,
+  enumItemsForField,
+  resolveMetadataText,
+  sysBOUsersMetadata,
+} from '@manatos/shared';
 import { compileEntryEnumPolicyExpression } from '../src/components/entry/EntryEditState.js';
 import {
   deriveEntryFieldState,
@@ -110,21 +117,33 @@ describe('Entry editing foundation', () => {
   });
 
   it('uses contextual grammatical forms without changing the canonical singular label', () => {
-    expect(uiEntryCaption('sys-users', { ...original, fullName: 'Yiannis Manatos' }, 'EL')).toBe(
-      'Επεξεργασία Χρήστη - Yiannis Manatos',
-    );
-    expect(uiEntryCaption('sys-users', { ...original, fullName: 'Yiannis Manatos' }, 'EN')).toBe(
-      'Edit User - Yiannis Manatos',
-    );
+    for (const language of ['EN', 'EL'] as const) {
+      const expected = resolveMetadataText('@CM.EditEntryCaption', language)
+        .replace('{entity}', resolveMetadataText(sysBOUsersMetadata.label, language))
+        .replace(
+          '{entityGenitive}',
+          resolveMetadataText(
+            sysBOUsersMetadata.labelForms?.genitive ?? sysBOUsersMetadata.label,
+            language,
+          ),
+        )
+        .replace('{name}', 'Yiannis Manatos');
+      expect(
+        uiEntryCaption('sys-users', { ...original, fullName: 'Yiannis Manatos' }, language),
+      ).toBe(expected);
+    }
   });
 
   it('uses the same option resolution for canonical and inline options, retaining icons', () => {
     const enumOptions = resolveEntryOptions({ type: 'enum', enum: 'SysBOUserRole' }, 'EL');
-    expect(enumOptions).toHaveLength(4);
-    expect(enumOptions.find((item) => item.value === 'Admin')).toMatchObject({
-      label: 'Διαχειριστής',
-      icon: 'shield-lock-fill',
-    });
+    const declared = enumItemsForField(sysBOUsersMetadata.fieldDefinition.role);
+    expect(enumOptions.map((item) => [item.value, item.label, item.icon])).toEqual(
+      declared.map((item) => [
+        String(item.value),
+        resolveMetadataText(item.label ?? String(item.value), 'EL'),
+        item.icon,
+      ]),
+    );
     const inlineOptions = resolveEntryOptions(
       {
         type: 'enum',
@@ -285,9 +304,11 @@ describe('Entry editing foundation', () => {
     expect(elTools.map((tool) => [tool.id, tool.enabled])).toEqual(
       enTools.map((tool) => [tool.id, tool.enabled]),
     );
-    expect(elTools.find((tool) => tool.id === 'copy')?.label).toBe('Αντιγραφή τρέχουσας τιμής');
+    expect(elTools.find((tool) => tool.id === 'copy')?.label).toBe(
+      resolveMetadataText('@CM.FieldToolCopy', 'EL'),
+    );
     expect(elTools.find((tool) => tool.id === 'inspect-ctx')?.label).toBe(
-      'Επιθεώρηση στο CTX Viewer',
+      resolveMetadataText('@CM.FieldToolInspect', 'EL'),
     );
     expect(elTools.every((tool) => !tool.label.startsWith('@CM.'))).toBe(true);
   });

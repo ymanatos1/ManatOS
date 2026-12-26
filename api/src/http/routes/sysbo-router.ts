@@ -30,6 +30,7 @@ import { explicitTransactionMiddleware } from '../middleware/explicit-transactio
 import type { GenericSysBOService } from '../../services/sysbo/generic-service.js';
 
 import { parseListQuery } from '../query.js';
+import { readOrganization } from '../../services/sysbo/organization-read.js';
 import { sanitize } from '../../services/sysbo/public-record.js';
 import {
   resolveEntityReferences,
@@ -952,6 +953,38 @@ export function createSysBORouter<T extends SysBOEntity>(
         sendQuery(res, payload);
       },
     );
+  });
+
+  /** Independently retrieve one metadata-declared read-only Organization. */
+  router.get('/:id/$organization/:tab', async (req, res) => {
+    const assertCurrent = beginRead(req);
+    const id = String(req.params.id ?? '');
+    const view = req.query.view;
+    const tab = String(req.params.tab ?? '');
+    if (
+      typeof view !== 'string' ||
+      !/^[A-Za-z][A-Za-z0-9_-]*$/.test(view) ||
+      !/^[A-Za-z][A-Za-z0-9_-]*$/.test(tab) ||
+      !relationshipServices
+    )
+      throw new ValidationAppError('Invalid Organization request.');
+    const item = await service.get(id);
+    if (!item) throw new NotFoundError(metadata.label, id);
+    const subject = securityContext(req);
+    await authorization.assertCan('read', subject, metadata.key, item);
+    const snapshot = await readOrganization(
+      metadata.key,
+      item,
+      view,
+      tab,
+      subject,
+      authorization,
+      relationshipServices,
+      referenceReader,
+      readBridgeTarget,
+    );
+    assertCurrent();
+    sendQuery(res, snapshot);
   });
 
   /** Independently read one complete related collection; reauthorize the owner. */

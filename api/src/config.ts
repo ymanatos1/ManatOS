@@ -1,6 +1,7 @@
 import 'dotenv/config';
 
 import { z } from 'zod';
+import { DEFAULT_API_PORT, resolveListeningPort } from '@manatos/shared/node';
 
 /**
  * Runtime API configuration.
@@ -20,7 +21,7 @@ const schema = z.object({
   /**
    * HTTP port used by the Express API.
    */
-  API_PORT: z.coerce.number().int().positive().default(3000),
+  API_PORT: z.number().int().min(1).max(65_535),
 
   /**
    * API access token expiration time in minutes.
@@ -34,7 +35,7 @@ const schema = z.object({
     .trim()
     .optional()
     .transform((value, ctx) => {
-      if (!value) return undefined;
+      if (!value || value === '.') return undefined;
       try {
         const url = new URL(value);
         if (
@@ -264,7 +265,10 @@ const schema = z.object({
  *
  * Importers receive typed values rather than raw process.env strings.
  */
-const parsedConfig = schema.parse(process.env);
+const parsedConfig = schema.parse({
+  ...process.env,
+  API_PORT: resolveListeningPort(process.env, 'API_PORT', DEFAULT_API_PORT),
+});
 
 if (
   parsedConfig.NODE_ENV === 'production' &&

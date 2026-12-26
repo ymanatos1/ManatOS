@@ -31,7 +31,7 @@ import {
   type CtxChange,
   type CtxValue,
 } from '@manatos/shared/context2';
-import { isSensitiveContextKey } from './api-context-safety.js';
+import { API_CALCULATION_RECORD_KIND, isSensitiveContextKey } from './api-context-safety.js';
 
 export interface ApiContextControl {
   readonly host: 'api';
@@ -129,7 +129,11 @@ const budget = (): ProjectionBudget => ({ remaining: MAX_DIAGNOSTIC_NODES });
 /** Generate a detached snapshot from physical native nodes, retaining sparse
  * array length and custom enumerable named properties. No raw-node mirroring. */
 function projectNode(node: Ctx2Node, depth = 0, limit = budget()): unknown {
+  // The semantic record may still be live when a request closes during an
+  // awaited calculation. Never export its contents as a diagnostic snapshot.
+  if (node.getKind() === API_CALCULATION_RECORD_KIND) return '[Record calculation scope]';
   if (depth > MAX_DIAGNOSTIC_DEPTH || --limit.remaining < 0) return '[Truncated]';
+
   const children = node.getChildren();
   const own = node.getValue();
   const shape = node.getStructuralShape();

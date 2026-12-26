@@ -344,11 +344,11 @@ test('R2 Account-only native Page admits only its own read-only Account without 
       entityKey: 'sys-users',
       recordId: account.id,
       retainList: false,
-      viewKey: 'quickView',
+      account: true,
     };
     assert.throws(() => s.page.sync({ ...route, recordId: 'other' }), /not authorized/);
     assert.throws(() => s.page.sync({ ...route, retainList: true }), /not authorized/);
-    assert.throws(() => s.page.sync({ ...route, viewKey: undefined }), /not authorized/);
+    assert.throws(() => s.page.sync({ ...route, account: undefined }), /not authorized/);
     s.page.sync(route);
     assert.ok(s.page.entryRuntime?.isActive);
     assert.equal(s.page.entryRuntime.level.state.entry.mode, 'view');
@@ -375,7 +375,7 @@ test('R8 Account links open ordinary User and Principal pages without inheriting
       entityKey: 'sys-users',
       recordId: account.id,
       retainList: false,
-      viewKey: 'quickView',
+      account: true,
     };
     s.page.sync(accountRoute);
     const first = s.page.entryRuntime;

@@ -136,15 +136,24 @@
         </thead>
         <tbody>
           <tr>
-            <td><code>manatos_ng1_auth</code></td>
+            <td><code>manatos_ng1_auth_*</code>, <code>manatos_ejs1_auth_*</code></td>
             <td>
-              First-party session cookie used for browser authentication and CSRF-protected
-              operations. It contains an opaque identifier, not a password or API access token.
+              First-party, tab-scoped session cookie used for browser authentication and
+              CSRF-protected operations. It contains an opaque identifier, not a password or API
+              access token.
             </td>
             <td>
               Up to 30 minutes, or less when the underlying API session expires. It may also be
               cleared on Sign Out.
             </td>
+          </tr>
+          <tr>
+            <td><code>manatos.auth.tab.v1</code></td>
+            <td>
+              Session storage for the non-secret identifier selecting the tab’s authentication
+              cookie.
+            </td>
+            <td>Until the tab closes or its authentication context is replaced.</td>
           </tr>
           <tr>
             <td><code>manatos.ui.preferences.v2</code></td>
@@ -170,9 +179,9 @@
 
     <p>
       In production, the authentication cookie is configured as
-      <code>HttpOnly</code>, <code>Secure</code> and <code>SameSite=Lax</code>. The cookie is
-      restricted to the authentication endpoint path. API access tokens are retained on the server
-      rather than deliberately stored in this cookie or in browser local storage.
+      <code>HttpOnly</code>, <code>Secure</code> and <code>SameSite=Lax</code>. The cookie is scoped
+      to the UI host and selected by the tab identifier. API access tokens are retained on the
+      server rather than deliberately stored in this cookie or in browser local storage.
     </p>
     <p>
       Strictly necessary authentication and security cookies do not require prior consent under

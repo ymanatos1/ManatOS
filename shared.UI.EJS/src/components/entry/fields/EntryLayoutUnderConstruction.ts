@@ -6,6 +6,7 @@ import { renderEntryLayoutContextualHelp } from './EntryLayoutContextualHelp.js'
 import { renderEntryLayoutInformationPanel } from './EntryLayoutInformationPanel.js';
 import { renderEntryLayoutWorkflowInput } from './EntryLayoutWorkflowInput.js';
 import { renderEntryCollectionEditor } from '../EntryCollectionEditor.js';
+import { renderEntryOrg } from '../complex/org/Org.js';
 
 /** Renderer selection belongs to the elementary component registry, not the Entry host. */
 const semanticRenderers: Readonly<Record<string, (item: UiEntryLayoutItem) => string>> = {
@@ -13,6 +14,7 @@ const semanticRenderers: Readonly<Record<string, (item: UiEntryLayoutItem) => st
   'information-panel': renderEntryLayoutInformationPanel,
   'workflow-input': renderEntryLayoutWorkflowInput,
   'collection-editor': renderEntryCollectionEditor,
+  org: renderEntryOrg,
 };
 
 /** Native, noninteractive placeholder for a declared but unfinished Entry component. */

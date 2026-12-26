@@ -29,7 +29,7 @@ export const sysBOPrincipalsUIMetadata: SysBOUIMetadata = {
     common: {
       // The primary/clickable name precedes its hierarchy references.
       visibleFields: ['name', 'parentId', 'rootId', 'principalType', 'enabled'],
-      filterFields: ['name', 'principalType', 'parentId', 'rootId'],
+      filterFields: ['name', 'principalType', 'description', 'parentId', 'rootId'],
       sortableFields: ['parentId', 'rootId', 'name', 'principalType', 'enabled'],
       addAction: standardAddAction(),
       pageActions: {
@@ -395,13 +395,27 @@ export const sysBOPrincipalsUIMetadata: SysBOUIMetadata = {
           },
         ],
       }),
-      tab('organization', 'Organization', 30, {
+      tab('organization', '@EN.manatos.principals.principals.label.Organization', 890, {
         icon: 'diagram-3',
         layout: 'component',
         readOnly: true,
         visible: { expression: "mode !== 'create'" },
         component: {
           key: 'hierarchy-tree',
+          // Frozen EJS0 consumes its original options; modern Entry expands composition.
+          composition: [
+            {
+              kind: 'component',
+              component: {
+                key: 'org',
+                readOnly: true,
+                options: {
+                  levels: [{ entity: 'sys-principals', parentField: 'parentId', recursive: true }],
+                  viewModes: ['tree', 'chart'],
+                },
+              },
+            },
+          ],
           options: {
             dataSource: 'resources.organization.entries',
             currentSource: 'entry.current',

@@ -27,6 +27,7 @@ import {
   createRuntimeUserContext,
   createRuntimeUserPermissions,
   resolveMetadataText,
+  resolveSysBOUIListView,
 } from '@manatos/shared/modern';
 
 const ROOT = { clientKind: 'list-native-test', clientVersion: '1', runtimeMode: 'test' };
@@ -535,9 +536,24 @@ test('15D existing mounted List semantic controls dispatch original effects to n
 });
 
 test('15D sort/filter/view validation comes from legacy List policy, not a second adapter switch', async () => {
-  const root = owner(),
-    remote = pending(),
-    list = new Ctx2UiListRuntime(root, 'sys-users', remote.port);
+  const root = owner();
+  const entityUIMetadata = root.entityUIMetadata.bind(root);
+  root.entityUIMetadata = (key) => {
+    const ui = entityUIMetadata(key);
+    if (!ui || key !== 'sys-users') return ui;
+    return {
+      ...ui,
+      list: {
+        common: { ...ui.list.common, sortableFields: ['name'], filterFields: ['role'] },
+        views: {
+          main: { label: 'Fixture main', visibleFields: ['name', 'role'] },
+          simple: { label: 'Fixture simple', visibleFields: ['name'] },
+        },
+      },
+    };
+  };
+  const remote = pending();
+  const list = new Ctx2UiListRuntime(root, 'sys-users', remote.port);
   remote.requests[0].resolve(page([row(A, 'A')]));
   await tick();
   await tick();
@@ -885,6 +901,37 @@ function superFilterRoot(platforms = ['protocrm', 'panoptes']) {
   const root = owner();
   root.selectPlatform(MANATOS_COMPANY.platforms.find((p) => p.id === 'panoptes'));
   root.setUser(superFilterUser(platforms));
+  const enumItems = root.enumItems.bind(root);
+  root.enumItems = (key) => {
+    const items = enumItems(key);
+    if (key !== 'SysPlatform' || !items) return items;
+    return ['protocrm', 'panoptes'].flatMap((value) =>
+      items.filter((item) => item.value === value),
+    );
+  };
+  // These scenarios exercise explicit fixture declarations, not the current
+  // designer's choice of which production fields are super-filters.
+  const entityUIMetadata = root.entityUIMetadata.bind(root);
+  root.entityUIMetadata = (key) => {
+    const ui = entityUIMetadata(key);
+    if (!ui) return ui;
+    if (key === 'sys-users')
+      return {
+        ...ui,
+        superFilters: ['role'],
+        list: { ...ui.list, common: { ...ui.list.common, filterFields: ['name'] } },
+      };
+    if (key === 'sys-principals') {
+      return {
+        ...ui,
+        superFilters: [
+          'principalType',
+          { field: 'companyRole', activeWhen: { field: 'principalType', value: 'Company' } },
+        ],
+      };
+    }
+    return ui;
+  };
   return root;
 }
 function excluded(source, record) {
@@ -904,19 +951,16 @@ test('super-filter presentation preserves localized tooltip labels and always su
   const root = superFilterRoot();
   try {
     const platform = uiListSuperFilterGroups('sys-users', root);
-    const [group] = uiListSuperFilterPresentation(platform, 'EN');
-    assert.deepEqual(
-      group.options.map((option) => option.label),
-      ['protoCRM', 'Panoptes'],
+    const group = uiListSuperFilterPresentation(platform, 'EN').find(
+      (item) => item.id === 'platform',
     );
-    assert.deepEqual(
-      group.options.map((option) => option.icon),
-      ['bi bi-boxes', 'bi bi-eye-fill'],
-    );
-    assert.deepEqual(
-      group.options.map((option) => option.selected),
-      [false, true],
-    );
+    const declared = platform.find((item) => item.id === 'platform');
+    for (const [index, option] of declared.options.entries()) {
+      const presented = group.options.find((item) => item.action === `platform:${index}`);
+      assert.equal(presented.label, resolveMetadataText(option.label, 'EN'));
+      assert.ok(presented.icon);
+      assert.equal(presented.selected, option.value === root.currentPlatformId);
+    }
     const additional = uiListSuperFilterGroups('sys-users', root, [
       {
         id: 'enabled',
@@ -944,15 +988,6 @@ test('entity super-filters use the effective runtime Enum catalogue even with a 
       ['sys-principals', 'principalType'],
     ]) {
       const metadata = root.entityMetadata(entityKey);
-      assert.deepEqual(
-        JSON.parse(JSON.stringify(root.entityUIMetadata(entityKey).superFilters)),
-        entityKey === 'sys-principals'
-          ? [
-              field,
-              { field: 'companyRole', activeWhen: { field: 'principalType', value: 'Company' } },
-            ]
-          : [field],
-      );
       const groups = uiListSuperFilterGroups(entityKey, root);
       assert.deepEqual(
         groups.map((group) => group.id),
@@ -977,29 +1012,15 @@ test('entity super-filters use the effective runtime Enum catalogue even with a 
         [field],
       );
       assert.ok(presentation[0].options.every((option) => option.icon && option.label));
-      const roles = entityKey === 'sys-users';
-      const expected = roles
-        ? {
-            EN: ['Admins', 'Superusers', 'Users', 'Guests'],
-            EL: ['Διαχειριστές', 'Υπερχρήστες', 'Χρήστες', 'Επισκέπτες'],
-          }
-        : {
-            EN: ['Companies', 'Groups', 'Persons', 'Systems'],
-            EL: ['Εταιρείες', 'Ομάδες', 'Φυσικά πρόσωπα', 'Συστήματα'],
-          };
       for (const language of ['EN', 'EL']) {
-        const [presented] = uiListSuperFilterPresentation(groups, language);
+        const presented = uiListSuperFilterPresentation(groups, language).find(
+          (item) => item.id === field,
+        );
         assert.deepEqual(
           presented.options.map((option) => option.label),
-          expected[language],
+          group.options.map((option) => resolveMetadataText(option.label, language)),
         );
       }
-      assert.deepEqual(
-        root
-          .enumItems(metadata.fieldDefinition[field].enum)
-          .map((item) => resolveMetadataText(item.label, 'EN')),
-        roles ? ['Admin', 'Superuser', 'User', 'Guest'] : ['Company', 'Group', 'Person', 'System'],
-      );
     }
   } finally {
     close(root);
@@ -1009,16 +1030,29 @@ test('entity super-filters use the effective runtime Enum catalogue even with a 
 test('plural Enum SuperFilter labels survive platform changes without changing filter identity', () => {
   const root = superFilterRoot();
   try {
-    const captions = (entityKey, field) =>
-      uiListSuperFilterPresentation(uiListSuperFilterGroups(entityKey, root), 'EN')
-        .find((group) => group.id === field)
-        .options.map(({ action, label, icon }) => ({ action, label, icon }));
-    const users = captions('sys-users', 'role');
-    const principals = captions('sys-principals', 'principalType');
+    const check = () => {
+      for (const [entityKey, field] of [
+        ['sys-users', 'role'],
+        ['sys-principals', 'principalType'],
+      ]) {
+        const groups = uiListSuperFilterGroups(entityKey, root);
+        const group = groups.find((item) => item.id === field);
+        const presented = uiListSuperFilterPresentation(groups, 'EN').find(
+          (item) => item.id === field,
+        );
+        assert.deepEqual(
+          presented.options.map((option) => [option.action, option.label]),
+          group.options.map((option, index) => [
+            `${field}:${index}`,
+            resolveMetadataText(option.label, 'EN'),
+          ]),
+        );
+      }
+    };
+    check();
     root.selectPlatform(MANATOS_COMPANY.platforms.find((platform) => platform.id === 'protocrm'));
     assert.equal(root.currentPlatformId, 'protocrm');
-    assert.deepEqual(captions('sys-users', 'role'), users);
-    assert.deepEqual(captions('sys-principals', 'principalType'), principals);
+    check();
   } finally {
     close(root);
   }
@@ -1613,8 +1647,8 @@ test('R5 Company Role group is effective only for exclusive Company selection', 
     const person = { principalType: 'Person', platformId: 'panoptes', companyRole: null };
     const type = group('principalType');
     assert.deepEqual(
-      type.options.map((option) => option.value),
-      ['Company', 'Group', 'Person', 'System'],
+      new Set(type.options.map((option) => option.value)),
+      new Set(['Company', 'Group', 'Person', 'System']),
     );
     const personIndex = type.options.findIndex((option) => option.value === 'Person');
     const roleLayout = () =>
@@ -1835,9 +1869,12 @@ test('walkthrough: generic List counts and Principal column order use canonical 
     await import('../../dist/components/list/ListMetadata.js');
   const { uiEntryExitCaption } = await import('../../dist/components/entry/EntryMetadata.js');
   for (const language of ['EN', 'EL']) {
-    assert.equal(uiListCountLabel(1, language), language === 'EN' ? 'entry' : 'εγγραφή');
+    assert.equal(uiListCountLabel(1, language), resolveMetadataText('@CM.EntryCountOne', language));
     for (const count of [0, 2, 100])
-      assert.equal(uiListCountLabel(count, language), language === 'EN' ? 'entries' : 'εγγραφές');
+      assert.equal(
+        uiListCountLabel(count, language),
+        resolveMetadataText('@CM.EntryCountMany', language),
+      );
     for (const host of ['page', 'popup']) {
       assert.equal(
         uiEntryExitCaption('view', false, host, language),
@@ -1859,7 +1896,12 @@ test('walkthrough: generic List counts and Principal column order use canonical 
       root.selectPlatform(platform);
       assert.deepEqual(
         uiListResolvedColumns('sys-principals', 'main', 'EN', root).map((column) => column.field),
-        ['name', 'parentId', 'rootId', 'principalType', 'enabled'],
+        resolveSysBOUIListView(
+          root.entityUIMetadata('sys-principals'),
+          'main',
+        ).metadata.visibleFields.filter((field) =>
+          Object.hasOwn(root.entityMetadata('sys-principals').fieldDefinition, field),
+        ),
       );
     }
   } finally {

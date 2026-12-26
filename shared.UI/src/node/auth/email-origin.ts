@@ -9,7 +9,7 @@ import { parsePublicUiEmailUrl } from '@manatos/shared/modern';
  * proxies and requests from localhost without trusting forwarded headers.
  */
 export function resolveUiEmailOrigin(
-  request: { get(name: string): string | undefined },
+  request: { get(name: string): string | undefined; host?: string; protocol?: string },
   browserPort: number,
   configuredOrigin?: string,
   localAddresses?: readonly string[],
@@ -18,7 +18,8 @@ export function resolveUiEmailOrigin(
   const origin = parsePublicUiEmailUrl(request.get('origin'), true);
   if (
     !origin ||
-    origin.host !== request.get('host') ||
+    origin.host !== (request.host ?? request.get('host')) ||
+    (request.protocol && origin.protocol !== request.protocol + ':') ||
     request.get('sec-fetch-site') === 'cross-site' ||
     Number(origin.port || (origin.protocol === 'https:' ? 443 : 80)) !== browserPort
   )

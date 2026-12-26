@@ -4,10 +4,6 @@ import { dirname, extname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import express, { type Express } from 'express';
-import {
-  MANATOS_API_DIAGNOSTICS_ENVELOPE_HEADER,
-  MANATOS_API_DIAGNOSTICS_HEADER,
-} from '@manatos/shared/modern';
 
 import type { Ejs1Config } from './config.js';
 import { createEjs1AuthRouter } from './auth-router.js';
@@ -16,7 +12,6 @@ import {
   multilingual,
   Ctx2ApplicationState,
   DEFAULT_UI_THEME,
-  UI_API_REQUEST_TIMEOUT_MS,
   createTransientUiStateRuntime,
   UI_DOCUMENTATION_PAGE,
   UI_ERROR_PAGE,
@@ -28,7 +23,7 @@ import {
   resolveUiPageRoute,
   isUiListPageRoute,
   isUiEntryPageRoute,
-  isUiEntityPageRoute,
+  isUiProtectedPageRoute,
   uiPageStylesheetUrl,
   uiPageTitle,
   getUiPlatforms,
@@ -36,8 +31,7 @@ import {
   resolveUiPlatformIdentity,
 } from '@manatos/shared-ui';
 import {
-  fetchUiHostTransport,
-  withUiHostResponseDeadline,
+  proxyUiApiRequest,
   NodeUiPageContentSource,
   RepositoryDocumentationSource,
 } from '@manatos/shared-ui/node';
@@ -79,65 +73,6 @@ const bootstrapIconsRoot = resolve(
 
 const clientRuntimeLog = resolve(process.cwd(), '../data/logs/client/ui-ejs1-runtime.jsonl');
 
-const proxyRequestHeaderNames = new Set([
-  'accept',
-  'accept-language',
-  'authorization',
-  'content-type',
-  'cookie',
-  MANATOS_API_DIAGNOSTICS_HEADER,
-  'x-manatos-platform-id',
-  'x-manatos-transaction-id',
-  'x-request-id',
-]);
-
-const proxyResponseHeaderNames = new Set([
-  MANATOS_API_DIAGNOSTICS_ENVELOPE_HEADER,
-  'cache-control',
-  'content-type',
-  'etag',
-  'expires',
-  'location',
-  'retry-after',
-  'x-manatos-transaction-id',
-  'x-request-id',
-  'x-manatos-api-run-id',
-  'x-manatos-api-internal-id',
-]);
-
-function createProxyRequestHeaders(request: express.Request): Headers {
-  const headers = new Headers();
-  for (const [name, value] of Object.entries(request.headers)) {
-    const normalized = name.toLowerCase();
-    if (!proxyRequestHeaderNames.has(normalized)) continue;
-    if (value == null) continue;
-    // Generic proxy callers may provide their own API credentials. The EJS1
-    // HttpOnly UI-host session cookie, however, must never reach the API.
-    if (normalized === 'cookie') {
-      const forwarded = (Array.isArray(value) ? value.join('; ') : String(value))
-        .split(';')
-        .map((part) => part.trim())
-        .filter((part) => part && !/^manatos_ejs1_auth\s*=/i.test(part));
-      if (forwarded.length) headers.set(name, forwarded.join('; '));
-      continue;
-    }
-    headers.set(name, Array.isArray(value) ? value.join(', ') : String(value));
-  }
-  if (!headers.has('accept')) headers.set('accept', 'application/json');
-  return headers;
-}
-
-function copyProxyResponseHeaders(upstream: Response, response: express.Response): void {
-  upstream.headers.forEach((value, name) => {
-    const normalized = name.toLowerCase();
-    if (!proxyResponseHeaderNames.has(normalized)) return;
-    response.setHeader(name, value);
-  });
-
-  // The host's HttpOnly session is not an upstream API session. Never relay
-  // API Set-Cookie headers into the trusted EJS1 browser origin.
-}
-
 function createInitialApplicationState(runtimeMode: string): Ctx2ApplicationState {
   return new Ctx2ApplicationState('EJS', '1', createTransientUiStateRuntime(), runtimeMode);
 }
@@ -153,63 +88,6 @@ function appendClientRuntimeDiagnostic(event: unknown): void {
     })}\n`,
     'utf8',
   );
-}
-
-async function proxyApiRequest(
-  request: express.Request,
-  response: express.Response,
-  apiBaseUrl: string,
-): Promise<void> {
-  const target = `${apiBaseUrl}${request.originalUrl}`;
-
-  try {
-    const { upstream, bytes } = await withUiHostResponseDeadline(
-      response,
-      UI_API_REQUEST_TIMEOUT_MS,
-      async (signal) => {
-        const init: RequestInit = {
-          method: request.method,
-          headers: createProxyRequestHeaders(request),
-          signal,
-        };
-
-        if (request.method !== 'GET' && request.method !== 'HEAD') {
-          init.body = JSON.stringify(request.body ?? {});
-        }
-
-        const exchange = await fetchUiHostTransport('host-proxy', target, init);
-        return {
-          upstream: exchange.response,
-          bytes: await exchange.read((value) => value.arrayBuffer()),
-        };
-      },
-    );
-
-    if (response.destroyed || response.writableEnded) return;
-    response.status(upstream.status);
-    copyProxyResponseHeaders(upstream, response);
-    response.send(Buffer.from(bytes));
-  } catch {
-    if (response.destroyed || response.writableEnded) return;
-    if (response.headersSent) {
-      response.destroy();
-      return;
-    }
-    // Never publish upstream headers for a failed or incomplete exchange.
-    for (const name of proxyResponseHeaderNames) response.removeHeader(name);
-    response
-      .set('Cache-Control', 'no-store')
-      .status(503)
-      .json({
-        success: false,
-        errorMessage: 'API unavailable.',
-        error: {
-          code: 'API_UNAVAILABLE',
-          message: 'API unavailable.',
-          retryable: request.method === 'GET' || request.method === 'HEAD',
-        },
-      });
-  }
 }
 
 function requestRelativePath(request: express.Request): string {
@@ -244,6 +122,7 @@ export function createUiApp(
         | 'allowAdminEmailVerification'
         | 'uiPort'
         | 'uiEnvironment'
+        | 'trustedProxies'
       >
     >,
 ): Express {
@@ -253,6 +132,13 @@ export function createUiApp(
   const documentationSource = new RepositoryDocumentationSource(config.documentationRepositoryRoot);
 
   app.disable('x-powered-by');
+  app.set('trust proxy', [...(config.trustedProxies ?? [])]);
+
+  app.all(
+    ['/api/*path', '/health'],
+    express.raw({ type: () => true, limit: '2mb', inflate: false }),
+    (request, response) => proxyUiApiRequest(request, response, config.apiBaseUrl),
+  );
 
   app.set('view engine', 'ejs');
   app.set('views', resolve(uiRoot, 'views'));
@@ -272,11 +158,8 @@ export function createUiApp(
       (oauthRouter) => app.use('/auth/oauth', oauthRouter),
     );
     app.use('/_manatos/auth', authRouter);
-    // Protect direct HTTP entity-page requests before the SSR catch-all.
-    app.use(
-      ['/bo', '/account', '/configuration', '/system-settings'],
-      authRouter.requireProtectedPage,
-    );
+    // A native navigation cannot send the tab selector. SSR emits the anonymous shell;
+    // all authenticated data remains behind the tab-aware resource boundary.
   }
 
   app.get('/favicon.ico', (_request, response) => {
@@ -352,10 +235,6 @@ export function createUiApp(
     }),
   );
 
-  app.all(['/api/*path', '/health'], (request, response) =>
-    proxyApiRequest(request, response, config.apiBaseUrl),
-  );
-
   app.post('/debug/ui-runtime/diagnostic', (request, response) => {
     if (config.nodeEnv === 'production') {
       response.sendStatus(404);
@@ -391,10 +270,9 @@ export function createUiApp(
       );
       // The initial SSR request is anonymous until the browser's trusted cookie
       // has been verified. Keep the protected route in the URL, but emit only Home.
-      const route =
-        isUiEntityPageRoute(requestedRoute) || requestedRoute?.kind === 'administration'
-          ? resolveUiPageRoute('/', state.company)
-          : requestedRoute;
+      const route = isUiProtectedPageRoute(requestedRoute)
+        ? resolveUiPageRoute('/', state.company)
+        : requestedRoute;
 
       let status = requestedRoute ? 200 : 404;
 

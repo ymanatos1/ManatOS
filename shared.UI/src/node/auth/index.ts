@@ -8,3 +8,7 @@ export * from './workflows.js';
 export * from './oauth-providers.js';
 export * from './host-auth-api.js';
 export * from './email-origin.js';
+
+export * from './tab-cookies.js';
+
+export * from './request-origin.js';

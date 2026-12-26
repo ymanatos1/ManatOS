@@ -43,7 +43,7 @@ export const SURVEILLANCE_OBJECTS = [
     navigation: {
       id: 'posts',
       text: '@PL.Panoptes.Posts' /* Posts */,
-      icon: 'bi-geo-alt-fill',
+      icon: 'bi-pin-map-fill',
       tooltip: '@PL.Panoptes.ManagePosts' /* Manage surveillance posts */,
     },
   },
@@ -54,7 +54,7 @@ export const SURVEILLANCE_OBJECTS = [
     navigation: {
       id: 'guards',
       text: '@PL.Panoptes.Guards' /* Guards */,
-      icon: 'bi-person-badge-fill',
+      icon: 'bi-manatos-guard-fill',
       tooltip: '@PL.Panoptes.ManageGuards' /* Manage guards */,
     },
   },

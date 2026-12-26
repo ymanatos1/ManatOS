@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { allManatOSObjectMetadata, resolveMetadataText } from '@manatos/shared/modern';
+import { Ctx2UiRoot } from '../src/runtime/ctx2-ui-root.js';
 import { createUiFieldBehavior, uiFieldBehavior } from '../src/components/fields/registry.js';
 import {
   deriveEntryFieldState,
@@ -9,7 +11,15 @@ import { uiListFilterFields } from '../src/components/list/ListMetadata.js';
 /** Acceptance: adding a Field requires only a registered component, not a host type switch. */
 describe('registered Field policy contract', () => {
   it('every installed behavior implements editing, validation and filter capabilities', () => {
-    expect(uiFieldBehavior.size).toBe(15);
+    const usedTypes = new Set(
+      Object.values(allManatOSObjectMetadata).flatMap((entity) =>
+        Object.values(entity.fieldDefinition)
+          .filter((field) => !field.sensitive)
+          .map((field) => field.type),
+      ),
+    );
+    expect(usedTypes.size).toBeGreaterThan(0);
+    for (const type of usedTypes) expect(uiFieldBehavior.has(type), type).toBe(true);
     for (const [type, constructor] of uiFieldBehavior) {
       const instance = new constructor();
       expect(instance.type).toBe(type);
@@ -42,12 +52,44 @@ describe('registered Field policy contract', () => {
   });
 
   it('List options originate from the same per-type policies, including translations', () => {
-    const options = uiListFilterFields('sys-users', 'EL');
-    const role = options.find((item) => item.field === 'role');
-    expect(role?.options).toEqual(createUiFieldBehavior('sys-users', 'role').filterOptions('EL'));
-    expect(createUiFieldBehavior('sys-users', 'enabled').filterOptions('EL')).toEqual([
-      { value: 'true', label: 'Ναι' },
-      { value: 'false', label: 'Όχι' },
-    ]);
+    const root = new Ctx2UiRoot({
+      clientKind: 'filter-policy-test',
+      clientVersion: '1',
+      runtimeMode: 'test',
+    });
+    try {
+      const fields = ['role', 'enabled'];
+      const runtime = {
+        entityMetadata: (key: string) => root.entityMetadata(key),
+        entityUIMetadata: (key: string) => {
+          const ui = root.entityUIMetadata(key)!;
+          return {
+            ...ui,
+            list: {
+              common: { ...ui.list.common, filterFields: fields },
+              views: { main: { label: 'Fixture' } },
+            },
+          };
+        },
+        enumItems: (key: string) => root.enumItems(key),
+      };
+      for (const language of ['EN', 'EL'] as const) {
+        const options = uiListFilterFields('sys-users', language, 'main', runtime);
+        expect(options.map((item) => item.field)).toEqual(fields);
+        for (const field of fields) {
+          expect(options.find((item) => item.field === field)?.options).toEqual(
+            createUiFieldBehavior('sys-users', field, runtime).filterOptions(language),
+          );
+        }
+        expect(
+          createUiFieldBehavior('sys-users', 'enabled', runtime).filterOptions(language),
+        ).toEqual([
+          { value: 'true', label: resolveMetadataText('@CM.Yes', language) },
+          { value: 'false', label: resolveMetadataText('@CM.No', language) },
+        ]);
+      }
+    } finally {
+      root.dispose();
+    }
   });
 });

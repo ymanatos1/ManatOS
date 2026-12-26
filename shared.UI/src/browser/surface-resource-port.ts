@@ -1,3 +1,4 @@
+import { uiAuthTabReady } from './auth-tab.js';
 import {
   fetchUiTransport,
   UiTransportFailure,
@@ -7,7 +8,7 @@ import {
 import { uiBrowserUuid } from './browser-uuid.js';
 import { readRecordSavingDeletionConfirmation } from '@manatos/shared/modern';
 import { apiTrafficHistory, UI_SURFACE_UPSTREAM_TRACE } from '../debugger/api-traffic-history.js';
-import { uiBrowserApiHeaders } from './ui-platform-request.js';
+import { uiBrowserApiHeaders, uiBrowserHostHeaders } from './ui-platform-request.js';
 import {
   UiSurfaceResourceFailure,
   type UiSurfaceResourcePort,
@@ -16,7 +17,8 @@ import {
 } from '../runtime/surface/resource-port.js';
 
 /** Expiry evidence and an explicit protected operation are different events. */
-type BrowserSessionRecoveryIntent = 'passive-expiry' | 'requested-expiry' | 'interrupted-operation';
+type BrowserSessionRecoveryIntent =
+  'passive-expiry' | 'requested-expiry' | 'interrupted-operation' | 'owner-mismatch';
 
 /** One registration into the existing host session owner; no independent auth state or replay queue. */
 interface BrowserSessionRecovery {
@@ -61,6 +63,7 @@ function isCurrentRequestAttempt(attempt: BrowserRequestAttempt): boolean {
 function recoverRequestAttempt(
   attempt: BrowserRequestAttempt,
   requested: boolean,
+  ownerMismatch = false,
 ): Promise<BrowserRequestAttempt | null> | null {
   const { registration, generation } = attempt;
   if (!registration || registration !== sessionRecovery || generation === null) return null;
@@ -71,12 +74,14 @@ function recoverRequestAttempt(
 
   let recovered: Promise<boolean>;
   try {
-    recovered = registration.recover(requested ? 'requested-expiry' : 'passive-expiry');
+    recovered = registration.recover(
+      ownerMismatch ? 'owner-mismatch' : requested ? 'requested-expiry' : 'passive-expiry',
+    );
   } catch {
     return null;
   }
   // A read may be automatic (e.g. record invalidation). It can join an
-  // already-requested recovery above, but must never create a new prompt.
+  // already-requested recovery above; a passive read alone cannot create a prompt.
   if (!requested) {
     void recovered.catch(() => {});
     return null;
@@ -105,6 +110,7 @@ const safeReadKinds = new Set<UiSurfaceResourceRequest['kind']>([
   'sysbo.list',
   'sysbo.entry',
   'sysbo.related',
+  'sysbo.organization',
   'sysbo.entry-draft',
   'sysbo.references',
   'sysbo.reference-choice',
@@ -151,6 +157,23 @@ export function createUiBrowserSurfaceResourcePort(
         );
     };
     assertMutationContinuation();
+    // Capture the original operation and diagnostic scope before any async tab initialization.
+    // Once initialized (or outside a browser), don't introduce a new scheduling boundary.
+    const tabReady = uiAuthTabReady();
+    if (tabReady) {
+      await tabReady;
+      assertMutationContinuation();
+      if (
+        !mutation &&
+        (!isCurrentRequestAttempt(attempt) || (options && !options.shouldContinue()))
+      )
+        throw new UiSurfaceResourceFailure(
+          409,
+          'The original resource request is no longer active.',
+          'RESOURCE_CONTINUATION_CANCELLED',
+          'rejected-before-dispatch',
+        );
+    }
     const endpoint =
       request.kind === 'sysbo.provider-definitions'
         ? '/_manatos/auth/resources/provider-definitions'
@@ -170,30 +193,39 @@ export function createUiBrowserSurfaceResourcePort(
                   encodeURIComponent(request.recordId)
                 : request.kind === 'sysbo.entry-draft'
                   ? '/_manatos/auth/resources/entry-draft/' + encodeURIComponent(request.entityKey)
-                  : request.kind === 'sysbo.related'
-                    ? '/_manatos/auth/resources/related/' +
+                  : request.kind === 'sysbo.organization'
+                    ? '/_manatos/auth/resources/organization/' +
                       encodeURIComponent(request.entityKey) +
                       '/' +
                       encodeURIComponent(request.recordId) +
                       '/' +
-                      encodeURIComponent(request.collectionKey)
-                    : request.kind === 'sysbo.entry'
-                      ? '/_manatos/auth/resources/entry/' +
+                      encodeURIComponent(request.tabId) +
+                      '?view=' +
+                      encodeURIComponent(request.viewKey)
+                    : request.kind === 'sysbo.related'
+                      ? '/_manatos/auth/resources/related/' +
                         encodeURIComponent(request.entityKey) +
                         '/' +
                         encodeURIComponent(request.recordId) +
-                        (request.includeRelated &&
-                        (request.includeRelated === 'all' || request.includeRelated.length)
-                          ? '?includeRelated=' +
-                            encodeURIComponent(
-                              request.includeRelated === 'all'
-                                ? 'all'
-                                : request.includeRelated.join(','),
-                            )
-                          : '')
-                      : request.kind === 'sysbo.reference-choice'
-                        ? '/_manatos/auth/resources/reference-choice'
-                        : '/_manatos/auth/resources/references';
+                        '/' +
+                        encodeURIComponent(request.collectionKey)
+                      : request.kind === 'sysbo.entry'
+                        ? '/_manatos/auth/resources/entry/' +
+                          encodeURIComponent(request.entityKey) +
+                          '/' +
+                          encodeURIComponent(request.recordId) +
+                          (request.includeRelated &&
+                          (request.includeRelated === 'all' || request.includeRelated.length)
+                            ? '?includeRelated=' +
+                              encodeURIComponent(
+                                request.includeRelated === 'all'
+                                  ? 'all'
+                                  : request.includeRelated.join(','),
+                              )
+                            : '')
+                        : request.kind === 'sysbo.reference-choice'
+                          ? '/_manatos/auth/resources/reference-choice'
+                          : '/_manatos/auth/resources/references';
     const method =
       request.kind === 'sysbo.expression-function' ||
       request.kind === 'sysbo.references' ||
@@ -240,7 +272,7 @@ export function createUiBrowserSurfaceResourcePort(
                     {
                       credentials: 'same-origin',
                       cache: 'no-store',
-                      headers: uiBrowserApiHeaders(undefined, platformReader),
+                      headers: uiBrowserHostHeaders(undefined, platformReader),
                       signal,
                     },
                     { fetcher },
@@ -283,7 +315,7 @@ export function createUiBrowserSurfaceResourcePort(
     // CSRF is asynchronous. Require both the original draft and the same verified host lifecycle.
     assertMutationContinuation();
     const headers = Object.fromEntries(
-      uiBrowserApiHeaders(
+      uiBrowserHostHeaders(
         {
           accept: 'application/json',
           'x-request-id': requestId,
@@ -497,8 +529,11 @@ export function createUiBrowserSurfaceResourcePort(
         if (!(error instanceof UiSurfaceResourceFailure) || !error.recoverableSessionExpiry)
           throw error;
         // An expiry response from a retired operation must not interrupt a new owner.
-        if (ownedOperation && requestOptions && !requestOptions.shouldContinue()) throw error;
-        const verified = recoverRequestAttempt(attempt, ownedOperation);
+        if (requestOptions && !requestOptions.shouldContinue()) throw error;
+        // A continuation guard is also used by passive reads; it does not express
+        // an explicit authentication request. A mismatch still requires verification.
+        const requested = ownedOperation || error.ownerMismatch;
+        const verified = recoverRequestAttempt(attempt, requested, error.ownerMismatch);
         if (!verified) throw error;
         // Retry only opt-in reads or a Save proven not to have reached persistence.
         if (!requestOptions || (!ownedOperation && !safeReadKinds.has(request.kind))) {

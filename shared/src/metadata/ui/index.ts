@@ -21,3 +21,5 @@ export * from './manatos/auth/ui-external-identities.js';
 export * from './manatos/contacts/ui-addresses.js';
 export * from './manatos/contacts/ui-email-addresses.js';
 export * from './manatos/contacts/ui-telephone-numbers.js';
+
+export * from './organization.js';

@@ -1,3 +1,4 @@
+import { updateEntryOrganizations, type EjsOrgPort } from './complex/org/Org.js';
 import {
   type UiEntryLayoutItem,
   type UiEntryLevel,
@@ -35,7 +36,8 @@ export function updateEntryElementaryLabels(
         item.component.key !== 'contextual-help' &&
         item.component.key !== 'information-panel' &&
         item.component.key !== 'workflow-input' &&
-        item.component.key !== 'collection-editor'
+        item.component.key !== 'collection-editor' &&
+        item.component.key !== 'org'
       )
         updateEntryLayoutUnderConstruction(element, item, language);
       else if (item.kind === 'action' && element) updateEntryLayoutAction(element, item);
@@ -56,6 +58,7 @@ export function updateEntrySection(
   inspectorAllowed = false,
   runtime?: UiRuntimeCatalogue,
   collectionEditorPort?: EjsCollectionEditorPort,
+  org?: { tabId: string; port: EjsOrgPort },
 ): void {
   updateEntryElementaryLabels(panel, items, language);
   updateEntryInformationPanels(
@@ -68,6 +71,7 @@ export function updateEntrySection(
     runtime,
   );
   updateEntryRelatedCollections(panel, level, entityKey, language, inspectorAllowed, runtime);
+  if (org) updateEntryOrganizations(panel, items, level, org.tabId, language, runtime, org.port);
   if (collectionEditorPort)
     updateEntryCollectionEditors(panel, items, collectionEditorPort, runtime);
 }

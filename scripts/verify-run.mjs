@@ -42,8 +42,7 @@ function printLine(value = '', color = '') {
 function healthyRuntimeLine(line) {
   const plain = stripAnsi(line);
   return (
-    /\bManatOS UI:\s*http:\/\//.test(plain) ||
-    /\bAPI:\s*http:\/\//.test(plain) ||
+    /\bManatOS (?:API|UI(?:\.(?:EJS0|NG1|EJS1))?):\s*https?:\/\//.test(plain) ||
     /Found 0 errors\. Watching for file changes\./.test(plain)
   );
 }

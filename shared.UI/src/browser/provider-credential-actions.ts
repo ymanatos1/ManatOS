@@ -1,3 +1,4 @@
+import { uiAuthTabUrl } from './auth-tab.js';
 import { PROVIDER_CREDENTIAL_SAVING_OPERATION } from '@manatos/shared/modern';
 import { UiBrowserAuthError, type UiBrowserAuthClient } from './auth-client.js';
 import type { UiBusyRuntime } from '../runtime/ui-busy-runtime.js';
@@ -408,7 +409,7 @@ async function verify(
     if (!/^\/auth\/oauth\/[a-z]+\/credential-test\?testId=[0-9a-f-]{36}$/i.test(result.redirectUrl))
       throw new Error('Invalid credential test destination.');
     if (cancelled) return;
-    popup.location.replace(result.redirectUrl);
+    popup.location.replace(uiAuthTabUrl(result.redirectUrl));
     feedback(host, 'Complete provider authentication in the popup…');
     // postMessage is a wake-up hint only. The server status remains authoritative.
     returnListener = (event: MessageEvent): void => {

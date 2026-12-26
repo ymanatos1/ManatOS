@@ -20,6 +20,7 @@ export interface OAuthCompletion {
 type OAuthChallenge = OAuthCompletion & {
   hash: Buffer;
   sessionId: string;
+  tabId?: string;
   provider: string;
   expiresAt: number;
 };
@@ -46,6 +47,7 @@ export class OAuthStateStore {
     intent: OAuthIntent = 'signin',
     testId?: string,
     attemptId?: string,
+    tabId?: string,
   ): OAuthStart {
     if (!sessionId || !provider) {
       throw new Error('OAuth session and provider are required.');
@@ -62,6 +64,7 @@ export class OAuthStateStore {
     this.pending.set(credential.id, {
       hash: credential.digest,
       sessionId,
+      tabId,
       provider,
       expiresAt: this.now() + 10 * 60_000,
       codeVerifier,
@@ -76,6 +79,18 @@ export class OAuthStateStore {
       codeChallenge,
       nonce,
     };
+  }
+
+  /** Resolve the cookie namespace from validated one-time state, not the callback URL. */
+  callbackTab(provider: string, state: string): string | null {
+    const id = credentialId(state);
+    const challenge = id ? this.pending.get(id) : undefined;
+    return challenge &&
+      challenge.provider === provider &&
+      challenge.expiresAt > this.now() &&
+      matchesCredential(challenge.hash, state)
+      ? (challenge.tabId ?? null)
+      : null;
   }
 
   /** A mismatched callback cannot consume a valid challenge. */

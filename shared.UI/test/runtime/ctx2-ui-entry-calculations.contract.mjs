@@ -259,7 +259,7 @@ test('15E3C native Step10 outcome equals the existing Entry projector for qualif
   let page;
   try {
     page = new Ctx2UiEntryPageRuntime(root, 'sys-users', undefined, {
-      invocation: { recordId: ID },
+      invocation: { purpose: 'view', recordId: ID },
       resourcePort: {
         async request() {
           return user('Alan', 'Turing');
@@ -278,7 +278,7 @@ test('15E3C native Step10 outcome equals the existing Entry projector for qualif
     });
     assert.equal(native.fullName, expected.fullName);
     assert.equal(native.emailVerificationStatus, expected.emailVerificationStatus);
-    // Business authority does not silently unlock calculated-entity edits.
+    // An explicit View request remains read-only even with the record Update grant.
     await page.content.setField('firstName', 'Not admitted');
     assert.equal(page.records.field('current', 'firstName').getValue(), 'Katherine');
   } finally {

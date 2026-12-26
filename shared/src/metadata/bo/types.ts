@@ -63,6 +63,11 @@ export interface SysBOEnumItemMetadata {
   readonly [trait: string]: unknown;
 }
 
+/**
+ * Determines where a non-persisted calculation is evaluated.
+ */
+//type SysBOFieldCalculationScope = 'record' | 'context';
+
 export interface SysBOFieldCalculationMetadata {
   /**
    * Canonical expression that resolves this field's value.
@@ -75,6 +80,13 @@ export interface SysBOFieldCalculationMetadata {
 
   /** Materialize the calculated value into persisted entity data. */
   persisted?: boolean;
+
+  /**
+   * Calculation lifecycle:
+   * - record: evaluated against an individual record during API read projection.
+   * - context: evaluated by its owning context/evaluator lifecycle (default).
+   */
+  scope?: 'record' | 'context';
 }
 
 export type SysBOCreateDefaultValue =

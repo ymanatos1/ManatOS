@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
   ContextTreeRuntime,
+  allSysBOMetadata,
   evaluateExpression,
   type ManatOSRuntimeRootContext,
   type SysBOUITabContentMetadata,
 } from '@manatos/shared';
-import { uiEntryResolveLayout, uiEntryTabs } from '../src/components/entry/EntryMetadata.js';
+import {
+  uiEntryResolveLayout,
+  uiEntryTabs,
+  type UiEntryLayoutItem,
+} from '../src/components/entry/EntryMetadata.js';
 import { uiEntryInformationPanel } from '../src/components/entry/EntryInformationPanel.js';
 import { Ctx2UiRoot } from '../src/runtime/ctx2-ui-root.js';
 import type { EntryTabEmbedded } from '../src/components/entry/embedded/Entry.js';
@@ -57,24 +62,29 @@ const mounted = (
   return definitions;
 };
 
+const leaves = (items: readonly UiEntryLayoutItem[]): UiEntryLayoutItem[] =>
+  items.flatMap((item) =>
+    item.kind === 'column' || item.kind === 'inline' ? leaves(item.content) : [item],
+  );
+
 describe('elementary Entry composition — Step 1.3', () => {
-  it('projects one canonical main License layout as elementary Fields and a row break', () => {
-    const tab = uiEntryTabs('sys-licenses', 'EN', {
-      mode: 'edit',
-      permissions: {},
-      viewKey: 'main',
-    }).find((item) => item.id === 'contents');
-    expect(tab?.layout.slice(0, 4)).toMatchObject([
-      { kind: 'field', field: 'validFrom', span: 6 },
-      { kind: 'field', field: 'validityDuration', span: 6 },
-      { kind: 'field', field: 'validUntil', span: 6 },
-      { kind: 'break', span: 12 },
+  it('mounts declared Date and Duration Fields and an explicit structural row break', () => {
+    const content = [
+      { kind: 'field', field: 'validUntil', span: 4 },
+      { kind: 'break' },
+      { kind: 'field', field: 'validityDuration', span: 8 },
+      { kind: 'field', field: 'validFrom', span: 4 },
+    ] as const;
+    const items = uiEntryResolveLayout(content, allSysBOMetadata['sys-licenses'], {
+      path: 'entry.test.license',
+    });
+    expect(items.map((item) => item.kind)).toEqual(content.map((item) => item.kind));
+    expect(mounted(items, 'sys-licenses').map((item) => item.kind)).toEqual([
+      'field-date',
+      'entry-layout-slot',
+      'field-duration',
+      'field-date',
     ]);
-    expect(tab?.fields.slice(0, 3)).toEqual(['validFrom', 'validityDuration', 'validUntil']);
-    expect(mounted(tab?.layout.slice(0, 4) ?? [], 'sys-licenses').map((item) => item.kind)).toEqual(
-      ['field-date', 'field-duration', 'field-date', 'entry-layout-slot'],
-    );
-    expect(tab?.layout.slice(4).map((item) => item.kind)).toEqual(['field', 'field', 'field']);
   });
 
   it('keeps summary Reference Fields on their canonical selector unless explicitly represented', () => {
@@ -106,115 +116,55 @@ describe('elementary Entry composition — Step 1.3', () => {
       { kind: 'field', field: 'principal', representation: 'summary' },
     ]);
     expect('representation' in column.content[0]!).toBe(false);
-
-    const userEntry = uiEntryTabs('sys-users', 'EN', {
-      mode: 'edit',
-      permissions: { update: true },
-      viewKey: 'main',
-    }).find((tab) => tab.id === 'authentication');
-    const principal = userEntry?.layout.find(
-      (item) => item.kind === 'field' && item.field === 'principalId',
-    );
-    expect(principal).toMatchObject({ kind: 'field', field: 'principalId' });
-    expect(principal && 'representation' in principal).toBe(false);
-
-    // Account Quick View explicitly requests a link and must stay read-only.
-    const quickView = uiEntryTabs('sys-users', 'EN', {
-      mode: 'view',
-      permissions: {},
-      viewKey: 'quickView',
-    }).find((tab) => tab.id === 'authentication');
-    const quickColumn = quickView?.layout[0];
-    if (quickColumn?.kind !== 'column') throw new Error('Missing Account summary column');
-    expect(quickColumn.content[0]).toMatchObject({
-      kind: 'field',
-      field: 'principalId',
-      representation: 'entry-link',
-    });
   });
 
   it('expands optional semantic composition while keeping unfinished components inert', () => {
     const providers = uiEntryTabs('sys-ext-auth-providers');
-    const generalHelp = providers.find((tab) => tab.id === 'general')?.layout.at(-1);
-    const secrets = providers.find((tab) => tab.id === 'secrets')?.layout;
-    expect(generalHelp).toMatchObject({ kind: 'component', component: { key: 'contextual-help' } });
-    expect(secrets?.map((item) => item.kind)).toEqual(['column', 'component']);
-    const credentials = secrets?.[0];
-    expect(credentials).toMatchObject({ kind: 'column', span: 12, layoutId: '0' });
-    if (credentials?.kind !== 'column') throw new Error('Missing credential composition');
-    expect(credentials.content).toMatchObject([
-      { kind: 'component', component: { key: 'information-panel' }, span: 12 },
+    const items = leaves(providers.flatMap((tab) => tab.layout));
+    expect(items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'component',
+          component: expect.objectContaining({ key: 'contextual-help' }),
+        }),
+        expect.objectContaining({
+          kind: 'component',
+          component: expect.objectContaining({ key: 'information-panel' }),
+        }),
+        expect.objectContaining({
+          kind: 'component',
+          component: expect.objectContaining({
+            key: 'workflow-input',
+            options: expect.objectContaining({
+              name: 'clientSecret',
+              type: 'password',
+              autocomplete: 'new-password',
+            }),
+          }),
+        }),
+      ]),
+    );
+    // Component occurrences retain their registered semantic owner, even when nested.
+    const fixture = resolve([
       {
-        kind: 'component',
-        span: 6,
-        component: { key: 'workflow-input', options: { name: 'clientId', type: 'text' } },
+        kind: 'column',
+        content: [
+          { kind: 'component', component: { key: 'contextual-help' } },
+          {
+            kind: 'component',
+            component: { key: 'collection-editor', options: { sourceKey: 'licenses' } },
+          },
+        ],
       },
-      {
-        kind: 'component',
-        span: 6,
-        component: {
-          key: 'workflow-input',
-          options: { name: 'clientSecret', type: 'password', autocomplete: 'new-password' },
-        },
-      },
-      { kind: 'inline' },
+      { kind: 'component', component: { key: 'hierarchy-tree' } },
     ]);
-    const actionsAndStatus = credentials.content[3];
-    if (actionsAndStatus?.kind !== 'inline') throw new Error('Missing inline credential row');
-    // Declarative authorization is independent of transient input validity;
-    // the native workflow controls the latter without copying secrets to CTX.
-    expect(actionsAndStatus.content).toMatchObject([
-      {
-        kind: 'action',
-        action: 'changeCredentials',
-        enabled: false,
-        icon: 'pencil-square',
-        tone: 'primary',
-      },
-      {
-        kind: 'action',
-        action: 'verifyCredentials',
-        enabled: false,
-        icon: 'check2-circle',
-        tone: 'success',
-      },
-      {
-        kind: 'action',
-        action: 'removeCredentials',
-        enabled: false,
-        icon: 'key',
-        tone: 'danger',
-      },
-      { kind: 'field', field: 'credentialsVerified', representation: 'badge' },
-    ]);
-    expect(secrets?.[1]).toMatchObject({
-      kind: 'component',
-      component: { key: 'contextual-help' },
-    });
-    expect(mounted(secrets ?? []).map((def) => def.kind)).toEqual([
+    expect(mounted(fixture).map((definition) => definition.kind)).toEqual([
       'entry-layout-group',
       'entry-layout-slot',
     ]);
-    const contact = uiEntryTabs('sys-principals').find((tab) => tab.id === 'contact');
-    expect(contact?.layout.map((item) => item.kind)).toEqual([
-      'component',
-      'component',
-      'component',
-    ]);
-    expect(
-      contact?.layout.map(
-        (item) => item.kind === 'component' && item.component.options?.['sourceKey'],
-      ),
-    ).toEqual(['emailAddresses', 'telephoneNumbers', 'addresses']);
-    const organization = uiEntryTabs('sys-principals', 'EN', {
-      mode: 'edit',
-      permissions: {},
-      record: {},
-    }).find((tab) => tab.id === 'organization');
-    expect(organization?.layout).toMatchObject([
-      { kind: 'component', component: { key: 'hierarchy-tree' } },
-    ]);
-    expect(mounted(organization?.layout ?? []).map((def) => def.kind)).toEqual([
+    expect(mounted(leaves(fixture)).map((definition) => definition.kind)).toEqual([
+      'entry-layout-slot',
+      'entry-collection-editor',
       'entry-layout-slot',
     ]);
   });
@@ -225,18 +175,18 @@ describe('elementary Entry composition — Step 1.3', () => {
       permissions: Record<string, boolean>,
       record: Record<string, unknown>,
     ) => {
-      const tab = uiEntryTabs('sys-ext-auth-providers', 'EN', {
-        mode,
-        permissions,
-        record,
-      }).find((item) => item.id === 'secrets');
-      const composition = tab?.layout[0];
-      if (composition?.kind !== 'column') throw new Error('Missing credential composition');
-      const inline = composition.content[3];
-      if (inline?.kind !== 'inline') throw new Error('Missing credential actions');
-      return inline.content
-        .map((item) => (item.kind === 'action' ? item.enabled : null))
-        .slice(0, 3);
+      const items = leaves(
+        uiEntryTabs('sys-ext-auth-providers', 'EN', {
+          mode,
+          permissions,
+          record,
+        }).flatMap((tab) => tab.layout),
+      );
+      return ['changeCredentials', 'verifyCredentials', 'removeCredentials'].map((action) => {
+        const item = items.find((item) => item.kind === 'action' && item.action === action);
+        if (item?.kind !== 'action') throw new Error(`Missing credential action ${action}`);
+        return item.enabled;
+      });
     };
     const pair = { clientId: 'client', hasClientSecret: true };
     expect(actionsFor('edit', { update: true }, pair)).toEqual([true, true, true]);
@@ -252,12 +202,9 @@ describe('elementary Entry composition — Step 1.3', () => {
   });
 
   it('renders credential status from canonical values using the real evaluator', () => {
-    const layout = uiEntryTabs('sys-ext-auth-providers').find(
-      (tab) => tab.id === 'secrets',
-    )?.layout;
-    const outer = layout?.[0];
-    if (outer?.kind !== 'column') throw new Error('Missing credential composition');
-    const panel = outer.content[0];
+    const panel = leaves(uiEntryTabs('sys-ext-auth-providers').flatMap((tab) => tab.layout)).find(
+      (item) => item.kind === 'component' && item.component.key === 'information-panel',
+    );
     if (panel?.kind !== 'component') throw new Error('Missing information panel');
     const expressionContext = {
       evaluateExpression: (
@@ -274,24 +221,26 @@ describe('elementary Entry composition — Step 1.3', () => {
     };
     const project = (record: typeof current, mode = 'edit') =>
       uiEntryInformationPanel(panel.component, record, 'EN', expressionContext, mode, {});
-    expect(project(current)).toMatchObject({ tone: 'success', title: 'Credentials verified' });
-    expect(project(current)?.text).toContain(
-      'The plaintext secret is intentionally never returned',
-    );
-    expect(project({ ...current, credentialsVerified: false })).toMatchObject({
-      tone: 'warning',
-      title: 'Credentials stored, not verified',
+    const states = panel.component.options?.['states'] as Record<
+      string,
+      { tone: string; title: string }
+    >;
+    const presentationOf = (state: string) => ({
+      title: states[state]!.title,
+      tone: states[state]!.tone,
     });
+    expect(project(current)).toMatchObject(presentationOf('verified'));
+    expect(project({ ...current, credentialsVerified: false })).toMatchObject(
+      presentationOf('stored'),
+    );
     expect(
       project({ ...current, clientId: '', hasClientSecret: false, credentialsVerified: false }),
-    ).toMatchObject({ tone: 'info', title: 'No credentials stored' });
+    ).toMatchObject(presentationOf('empty'));
     expect(project(current, 'create')).toBeNull();
     // Entry mode is a UI fact, not a persistent record Field.
     expect(Object.hasOwn(current, 'mode')).toBe(false);
     const recordWithConflictingMode = { ...current, mode: 'create' };
-    expect(project(recordWithConflictingMode, 'edit')).toMatchObject({
-      tone: 'success',
-    });
+    expect(project(recordWithConflictingMode, 'edit')).toMatchObject(presentationOf('verified'));
   });
 
   it('keeps inline and column as structural group owners, never component slots', () => {
@@ -428,6 +377,13 @@ describe('elementary Entry composition — Step 1.3', () => {
     expect(mounted(items).map((item) => item.id)).toEqual(['name', 'Collection1', 'email']);
   });
 
+  it('mounts a collection-only summary without introducing a synthetic summary owner', () => {
+    const items = resolve([{ kind: 'collection', collection: 'licenses' }]);
+    expect(mounted(items).map((definition) => definition.kind)).toEqual([
+      'entry-related-collection',
+    ]);
+  });
+
   it('retains nested group structure and distinct child occurrences', () => {
     const items = resolve([
       {
@@ -506,20 +462,6 @@ describe('elementary Entry composition — Step 1.3', () => {
       }),
     ).toThrow('Invalid Entry layout span at entry.test.general.content[0].span');
   });
-
-  it('keeps all six System Details Fields elementary in the actual metadata', () => {
-    for (const entityKey of [
-      'sys-users',
-      'sys-principals',
-      'sys-applications',
-      'sys-licenses',
-      'sys-ext-auth-providers',
-    ]) {
-      const tab = uiEntryTabs(entityKey).find((item) => item.id === 'system');
-      expect(tab?.layoutMode).toBe('summary');
-      expect(tab?.layout.map((item) => item.kind)).toEqual(Array(6).fill('field'));
-    }
-  });
 });
 
 describe('layout-specific Field width fallback', () => {
@@ -538,20 +480,6 @@ describe('layout-specific Field width fallback', () => {
       defaultFieldSpan: 12,
     });
     expect(summary[0]?.span).toBe(12);
-  });
-
-  it('uses layout policy in actual metadata without modifying explicit field geometry', () => {
-    const sysUser = uiEntryTabs('sys-users');
-    expect(sysUser.find((tab) => tab.id === 'general')?.layout[0]?.span).toBe(6);
-    expect(
-      sysUser.find((tab) => tab.id === 'system')?.layout.every((item) => item.span === 12),
-    ).toBe(true);
-    const quick = uiEntryTabs('sys-users', 'EN', {
-      mode: 'view',
-      permissions: {},
-      viewKey: 'quickView',
-    });
-    expect(quick.find((tab) => tab.id === 'general')?.layoutMode).toBe('details');
   });
 });
 

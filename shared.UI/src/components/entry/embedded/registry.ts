@@ -1,3 +1,4 @@
+import { OrgEmbedded } from '../../complex/org/OrgEmbedded.js';
 import { UiEmbeddedComponentRegistry } from '../../../runtime/component.js';
 import {
   EntryEmbedded,
@@ -96,6 +97,11 @@ export function createEntryEmbeddedRegistry(): UiEmbeddedComponentRegistry {
     .register('entry-related-list-cell', {
       dataPath: 'data.relatedCollections',
       create: (definition) => new EntryRelatedListCellEmbedded(definition as EntryDefinition),
+    })
+    .register('entry-org', {
+      dataPath: 'data.organizations',
+      statusPath: 'state.entry',
+      create: (definition) => new OrgEmbedded(definition as EntryDefinition),
     })
     .register('entry-collection-editor', {
       dataPath: 'data.collectionItemDraft',

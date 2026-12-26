@@ -88,7 +88,7 @@ export const sysBODefinitions: Record<string, SysBODefinition> = {
   'sys-posts': {
     key: 'sys-posts',
     boMetadata: sysBOPostsMetadata,
-    icon: 'bi-geo-alt-fill',
+    icon: 'bi-pin-map-fill',
   },
   'sys-configurations': {
     key: 'sys-configurations',

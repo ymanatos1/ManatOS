@@ -1,3 +1,4 @@
+import { uiAuthTabReady, uiAuthTabHeaders } from './auth-tab.js';
 import {
   fetchUiTransport,
   UI_BROWSER_REQUEST_TIMEOUT_MS,
@@ -183,7 +184,7 @@ export class UiBrowserAdministrationClient {
 
   /**
    * The existing Auth endpoint supplies the CSRF token for the current session.
-   * Obtain it for every mutation so a sign-in in another tab can rotate the token.
+   * Obtain it for every mutation so renewing this tab’s session cannot leave a stale CSRF token.
    */
   private async readCsrfToken(signal?: AbortSignal): Promise<string> {
     const { response, envelope } = await this.send<{ csrfToken?: string }>(
@@ -260,7 +261,12 @@ export class UiBrowserAdministrationClient {
     timeoutMilliseconds = this.timeoutMilliseconds,
   ): Promise<{ response: Response; envelope: AdministrationEnvelope<T> }> {
     const operation = async (signal: AbortSignal) => {
-      const exchange = await fetchUiTransport('browser-admin', url, { ...options, signal });
+      await uiAuthTabReady();
+      const exchange = await fetchUiTransport('browser-admin', url, {
+        ...options,
+        headers: uiAuthTabHeaders(options.headers),
+        signal,
+      });
       return { response: exchange.response, envelope: await this.readEnvelope<T>(exchange) };
     };
     try {

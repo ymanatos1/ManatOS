@@ -24,6 +24,7 @@
             "styles": [
               "../node_modules/bootstrap/dist/css/bootstrap.min.css",
               "../node_modules/bootstrap-icons/font/bootstrap-icons.css",
+              "../shared.UI/src/pages/icons/CustomIcons.css",
               "../shared.UI.NG/src/theme/Theme.css",
               "src/styles.css",
               "../shared.UI/src/pages/entities/StatusPresentation.css",
@@ -32,6 +33,7 @@
               "../shared.UI/src/pages/entities/RichText.css",
               "../shared.UI/src/pages/entities/EntryUIViewSelector.css",
               "../shared.UI/src/pages/entities/EntryDensity.css",
+              "../shared.UI/src/pages/entities/Org.css",
               "../shared.UI/src/pages/entities/UISViewMenu.css"
             ]
           }

@@ -1,4 +1,4 @@
-import type { UiEntityInvocationOpening } from '@manatos/shared-ui';
+import type { UiEntityInvocationOpening, UiRelatedEntryOpening } from '@manatos/shared-ui';
 import { resolveMetadataText } from '@manatos/shared/modern';
 import type { MetadataLanguage } from '@manatos/shared/modern';
 import {
@@ -87,7 +87,7 @@ export class EntryPopupHost {
       entityKey: string,
       parentLevelPath: string,
       recordId: string,
-      source: Pick<UiEntityInvocationOpening, 'callerField' | 'callerCollection'>,
+      source: UiRelatedEntryOpening,
     ) => void,
     private readonly permissions: Readonly<Record<string, boolean>> = {},
     private readonly entityCapabilitiesFor: (

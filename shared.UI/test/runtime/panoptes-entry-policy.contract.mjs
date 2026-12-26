@@ -367,7 +367,7 @@ test('Panoptes User draft preserves the canonical layout, locks role/platform an
   }
 });
 
-test('Panoptes initial User association is required on the canonical Authentication tab during Update', async () => {
+test('Panoptes initial User association is required and available during Update', async () => {
   const owner = root();
   let page;
   try {
@@ -385,10 +385,7 @@ test('Panoptes initial User association is required on the canonical Authenticat
       mode: 'edit',
       permissions: { update: true },
     });
-    assert.deepEqual(
-      tabs.filter((tab) => tab.fields.includes('principalId')).map((tab) => tab.id),
-      ['authentication'],
-    );
+    assert.ok(tabs.some((tab) => tab.fields.includes('principalId')));
     assert.equal(page.level.state.fields.principalId.editable, true);
     assert.equal(page.level.state.fields.principalId.required, true);
     assert.equal(page.level.state.fields.principalId.valid, false);

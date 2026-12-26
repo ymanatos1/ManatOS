@@ -1,3 +1,4 @@
+import { uiAuthTabReady, uiAuthTabUrl } from './auth-tab.js';
 import {
   fetchUiTransport,
   UI_BROWSER_REQUEST_TIMEOUT_MS,
@@ -17,7 +18,7 @@ import {
   type PasswordRecoveryInspection,
   type UiAuthenticationMethod,
 } from '@manatos/shared/modern';
-import { uiBrowserApiHeaders } from './ui-platform-request.js';
+import { uiBrowserHostHeaders } from './ui-platform-request.js';
 import type { Ctx2ApplicationState } from '../runtime/ctx2-application-state.js';
 
 export type UiBrowserSessionStatus =
@@ -456,17 +457,27 @@ export class UiBrowserAuthClient {
         cancelOnHost();
         finish(new Error('External authentication window was closed.'));
       }, 500);
-      try {
-        providerWindow.location.replace(
-          this.base +
-            '/oauth/' +
-            encodeURIComponent(provider) +
-            '/start?attempt=' +
-            encodeURIComponent(attemptId),
-        );
-      } catch {
-        finish(new Error('Could not open the external authentication provider.'));
-      }
+      // Initialize the specific tab via the same-origin, header-bearing request.
+      // OAuth GET navigation cannot mint arbitrary anonymous cookie namespaces.
+      void this.session()
+        .then(() => {
+          if (settled) return;
+          this.csrfToken = null;
+          return this.csrf(signal);
+        })
+        .then(() => {
+          if (settled) return;
+          providerWindow.location.replace(
+            uiAuthTabUrl(
+              this.base +
+                '/oauth/' +
+                encodeURIComponent(provider) +
+                '/start?attempt=' +
+                encodeURIComponent(attemptId),
+            ),
+          );
+        })
+        .catch(() => finish(new Error('Could not open the external authentication provider.')));
     });
     this.externalSignIn = { provider, promise };
     void promise.then(
@@ -540,7 +551,7 @@ export class UiBrowserAuthClient {
   }
 
   /**
-   * Another browser tab may have rotated the session.
+   * The current tab may have renewed its session.
    * Refresh CSRF once rather than requiring the user to retry manually.
    */
   private async postWithCsrf<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
@@ -606,6 +617,7 @@ export class UiBrowserAuthClient {
     csrf: string | undefined,
     signal: AbortSignal | undefined,
   ): Promise<T> {
+    await uiAuthTabReady();
     const exchange: UiTransportExchange = await fetchUiTransport(
       'browser-auth',
       `${this.base}/${path}`,
@@ -614,7 +626,7 @@ export class UiBrowserAuthClient {
         credentials: 'same-origin',
         cache: 'no-store',
         ...(signal ? { signal } : {}),
-        headers: uiBrowserApiHeaders({
+        headers: uiBrowserHostHeaders({
           accept: 'application/json',
           ...(body === undefined ? {} : { 'content-type': 'application/json' }),
           ...(csrf ? { 'x-manatos-csrf': csrf } : {}),

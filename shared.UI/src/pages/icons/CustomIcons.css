@@ -1,0 +1,8 @@
+/* ManatOS extension icons share the Bootstrap Icons class and sizing convention. */
+.bi-manatos-guard-fill::before {
+  content: '';
+  width: 1em;
+  height: 1em;
+  background-color: currentColor;
+  mask: url('./guard-fill.svg') center / contain no-repeat;
+}

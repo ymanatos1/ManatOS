@@ -20,6 +20,19 @@ export function entryCss(client) {
   );
 }
 
+// Size the fixture relative to the actual host's declared responsive policy.
+// The test never owns a production breakpoint or a preferred Field width.
+export function entryFormBreakpoint(client) {
+  const match = /@container\s+manatos-entry-form\s*\(\s*max-width\s*:\s*([\d.]+)px\s*\)/.exec(
+    entryCss(client),
+  );
+  if (!match) throw new Error('Missing form container responsiveness');
+  return Number(match[1]);
+}
+
+export const entryFormWideWidth = (client) => Math.ceil(entryFormBreakpoint(client) * 1.5);
+export const entryFormNarrowWidth = (client) => Math.floor(entryFormBreakpoint(client) * 0.8);
+
 function template(client, name) {
   return readFileSync(resolve(paths[client], name), 'utf8');
 }

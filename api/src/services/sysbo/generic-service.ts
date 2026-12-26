@@ -60,6 +60,10 @@ import {
 import { saveInverseReferences, type InverseReferenceWriter } from './inverse-reference-saving.js';
 import { sanitize } from './public-record.js';
 import {
+  isRecordScopedCalculation,
+  projectRecordScopedCalculations,
+} from './record-calculation.js';
+import {
   journalSavingPictureDeletion,
   persistSavingPictureValue,
   storedSavingPictures,
@@ -348,10 +352,17 @@ export class GenericSysBOService<T extends SysBOEntity> {
   }
 
   savingRevision(record: Readonly<Record<string, unknown>>): string {
+    const fields = this.effectiveCalculationMetadata().fieldDefinition;
+    const revisionRecord = Object.fromEntries(
+      Object.entries(record).filter(([key]) => {
+        const field = fields[key];
+        return !field || !isRecordScopedCalculation(field);
+      }),
+    );
     return recordSavingRevision(
       this.metadata.key,
       apiContextRuntime.currentPlatformId(),
-      record,
+      revisionRecord,
       relatedCollectionRevisionState(this.store, this.metadata.key, record),
     );
   }
@@ -1070,7 +1081,8 @@ export class GenericSysBOService<T extends SysBOEntity> {
     // Effective persisted declarations must describe actual storage, including
     // absent extension rows. Preserve the existing read materialization for
     // unchanged canonical declarations (legacy CRUD may rely on that behavior).
-    const effective = this.effectiveCalculationMetadata().fieldDefinition;
+    const metadata = this.effectiveCalculationMetadata();
+    const effective = metadata.fieldDefinition;
     const canonical = this.metadata.fieldDefinition;
     const changed = new Set([...Object.keys(effective), ...Object.keys(canonical)]);
     const effectiveCalculations = [...changed].some((key) => {
@@ -1081,9 +1093,10 @@ export class GenericSysBOService<T extends SysBOEntity> {
         !isDeepStrictEqual(current, original)
       );
     });
-    return this.projectRuntimeFields(
+    const projected = await this.projectRuntimeFields(
       effectiveCalculations ? record : await this.materializePersistedCalculatedFields(record),
     );
+    return projectRecordScopedCalculations(metadata, projected);
   }
 
   /** Materialize the canonical persisted-calculation behavior before commit. */

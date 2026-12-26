@@ -101,13 +101,17 @@ describe('EJS1 related View menu lifecycle', () => {
     menu.className = 'manatos-enum-menu';
     root.append(menu);
     overlays.open(menu, trigger, root, () => {});
-    expect(Number.parseFloat(menu.style.width)).toBe(Math.min(180, window.innerWidth - 16));
+    const ordinaryWidth = Number.parseFloat(menu.style.width);
+    expect(ordinaryWidth).toBeGreaterThan(0);
+    expect(ordinaryWidth).toBeLessThanOrEqual(window.innerWidth);
     overlays.close();
     const image = document.createElement('img');
     image.className = 'manatos-field-option-image';
     menu.append(image);
     overlays.open(menu, trigger, root, () => {});
-    expect(Number.parseFloat(menu.style.width)).toBe(Math.min(304, window.innerWidth - 16));
+    const illustratedWidth = Number.parseFloat(menu.style.width);
+    expect(illustratedWidth).toBeGreaterThanOrEqual(ordinaryWidth);
+    expect(illustratedWidth).toBeLessThanOrEqual(window.innerWidth);
     overlays.close();
   });
 

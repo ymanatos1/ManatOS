@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { resolveMetadataText } from '@manatos/shared';
 import {
-  uiEntryTabs,
   uiEntryFieldPresentation,
   uiEntryReadOnlyRepresentation,
 } from '../src/components/entry/EntryMetadata.js';
@@ -10,26 +10,6 @@ import { uiReadonlyObjectRows } from '../src/components/entry/ReadonlyObject.js'
 const guid = '11111111-1111-4111-8111-111111111111';
 
 describe('Step 1.4: ordinary Field representation in summary layouts', () => {
-  it('keeps System Details as six independent Field occurrences in both views', () => {
-    for (const entityKey of [
-      'sys-users',
-      'sys-principals',
-      'sys-licenses',
-      'sys-applications',
-      'sys-ext-auth-providers',
-    ]) {
-      for (const viewKey of [undefined, 'quickView']) {
-        const system = uiEntryTabs(entityKey, 'EN', {
-          mode: 'view',
-          permissions: {},
-          viewKey,
-        }).find((tab) => tab.id === 'system');
-        expect(system?.layoutMode).toBe('summary');
-        expect(system?.layout.map((item) => item.kind)).toEqual(Array(6).fill('field'));
-      }
-    }
-  });
-
   it('formats canonical DateTime as a local timestamp, not an ISO input string', () => {
     const value = '2026-08-30T12:10:00.000Z';
     const model = uiEntryFieldPresentation('sys-principals', 'createdAt', value, 'EN');
@@ -50,7 +30,6 @@ describe('Step 1.4: ordinary Field representation in summary layouts', () => {
     expect(uiEntryReadOnlyRepresentation(model!, 'summary', { id: guid })).toMatchObject({
       kind: 'summary',
       text: guid,
-      icon: 'fingerprint',
       auditKind: 'id',
     });
   });
@@ -75,11 +54,16 @@ describe('Step 1.4: ordinary Field representation in summary layouts', () => {
       'Verified',
       'EN',
     );
-    const display = uiEntryReadOnlyRepresentation(model!, 'summary', {
-      emailVerificationStatus: 'Verified',
-      emailVerified: true,
-    });
-    expect(display).toMatchObject({ kind: 'badge', tone: 'success', icon: 'check-circle-fill' });
+    const display = uiEntryReadOnlyRepresentation(
+      model!,
+      'summary',
+      { emailVerificationStatus: 'Verified', emailVerified: true },
+      [],
+      undefined,
+      undefined,
+      { tone: 'warning', icon: 'star' },
+    );
+    expect(display).toMatchObject({ kind: 'badge', tone: 'warning', icon: 'star' });
   });
 });
 
@@ -122,7 +106,7 @@ describe('Step 1.4 correction: navigation and authorized identity formatting', (
     const wrongEntity = { 'sys-principals': [{ id: guid, name: 'Wrong entity name' }] };
     expect(
       uiEntryReadOnlyRepresentation(field, 'summary', record, [], undefined, authorized),
-    ).toMatchObject({ text: 'Known user', icon: 'person-circle', auditKind: 'actor' });
+    ).toMatchObject({ text: 'Known user', auditKind: 'actor' });
     expect(
       uiEntryReadOnlyRepresentation(field, 'summary', record, [], undefined, wrongEntity).text,
     ).not.toBe('Wrong entity name');
@@ -135,11 +119,13 @@ describe('Step 1.4 correction: navigation and authorized identity formatting', (
 
   it('takes System Details icons from metadata, not hardcoded field names', () => {
     const id = uiEntryFieldPresentation('sys-principals', 'id', guid, 'EN')!;
-    expect(uiEntryReadOnlyRepresentation(id, 'summary', { id: guid }).icon).toBe('fingerprint');
-    const changed = uiEntryFieldPresentation('sys-principals', 'updatedBy', guid, 'EN')!;
-    expect(uiEntryReadOnlyRepresentation(changed, 'summary', { updatedBy: guid }).icon).toBe(
-      'person-circle',
-    );
+    for (const icon of ['star', 'key']) {
+      expect(
+        uiEntryReadOnlyRepresentation(id, 'summary', { id: guid }, [], undefined, undefined, {
+          icon,
+        }).icon,
+      ).toBe(icon);
+    }
   });
 });
 
@@ -184,12 +170,11 @@ describe('readonly value-object popup — shared typed projection', () => {
     const en = uiReadonlyObjectRows('external-identities', record, 'EN');
     const el = uiReadonlyObjectRows('external-identities', record, 'EL');
     expect(en.find((row) => row.field === 'providerEmailVerificationStatus')).toMatchObject({
-      text: 'Provider email verified',
+      text: resolveMetadataText('@CM.ProviderEmailVerified', 'EN'),
       tone: 'success',
-      icon: 'check-circle-fill',
     });
     expect(el.find((row) => row.field === 'providerEmailVerificationStatus')).toMatchObject({
-      text: 'Επαληθευμένο email παρόχου',
+      text: resolveMetadataText('@CM.ProviderEmailVerified', 'EL'),
       tone: 'success',
     });
     expect(

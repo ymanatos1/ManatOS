@@ -9,7 +9,8 @@ import {
   entryDirtyClosePresentation,
   dirtyEntryInUiChain,
   observeUiPopupTrigger,
-  uiRelatedEntryPopupPurpose,
+  uiEntryOpeningPurpose,
+  type UiRelatedEntryOpening,
   type UiBusyPresentation,
   type UiLanguageDefinition,
   type UiSurfaceCloseReason,
@@ -492,12 +493,13 @@ export class EjsUiSurfaceManager implements UiSurfaceManager {
     entityKey: string,
     parentLevelPath: string,
     recordId: string,
-    source: Pick<UiEntityInvocationOpening, 'callerField' | 'callerCollection'> = {},
+    source: UiRelatedEntryOpening = {},
   ) {
+    if (recordId === 'new') throw new Error('Invalid related Entry id.');
     return this.openEntry(
       entityKey,
       parentLevelPath,
-      uiRelatedEntryPopupPurpose(source),
+      uiEntryOpeningPurpose(recordId, source.purpose),
       recordId,
       undefined,
       source,

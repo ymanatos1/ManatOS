@@ -54,6 +54,7 @@ export const sysBOUsersMetadata: SysBOMetadata<SysBOUser> = {
       calculation: {
         expression:
           "mode === 'create' ? 'Not configured' : hasPassword ? 'Configured' : 'Not configured'",
+        scope: 'context',
       },
     },
 

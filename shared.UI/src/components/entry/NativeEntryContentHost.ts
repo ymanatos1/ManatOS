@@ -558,6 +558,13 @@ export class NativeEntryContentHost implements UiSurfaceContentContext<UiEntryLe
                 ) as UiCollectionItemDraft,
               }
             : {}),
+          ...(nodes.data.getChild('organizations')
+            ? {
+                organizations: snapshot(
+                  nodes.data.getChild('organizations')!,
+                ) as UiEntryLevel['data']['organizations'],
+              }
+            : {}),
           ...(nodes.data.getChild('relatedCollections')
             ? {
                 relatedCollections: snapshot(
@@ -701,6 +708,7 @@ export class NativeEntryContentHost implements UiSurfaceContentContext<UiEntryLe
       path === 'data.history' ||
       path === 'data.references' ||
       path === 'data.imageVariants' ||
+      path === 'data.organizations' ||
       path === 'data.relatedCollections' ||
       path === 'data.referenceCatalogueStatus'
     ) {
@@ -738,6 +746,7 @@ export class NativeEntryContentHost implements UiSurfaceContentContext<UiEntryLe
       data.relatedCollections === undefined
         ? null
         : checkedObject(data.relatedCollections, 'related collections');
+    const organizations = checkedObject(data.organizations ?? {}, 'organizations');
     const nodes = this.#records.surface.nodes;
     // A previous asynchronous Step10 result must lose ownership BEFORE a
     // reload clears/replaces its typed Field; CTX2 has no transaction rollback.
@@ -753,6 +762,9 @@ export class NativeEntryContentHost implements UiSurfaceContentContext<UiEntryLe
         nodes.data.getChild('history')!.reconcile(history);
         if (catalogue) nodes.data.getChild('referenceCatalogueStatus')!.reconcile(catalogue);
         if (related) nodes.data.getChild('relatedCollections')!.reconcile(related);
+        (nodes.data.getChild('organizations') ?? nodes.data.addChild('organizations')).reconcile(
+          organizations,
+        );
         this.#entryCache = undefined;
         nodes.state.getChild('entry')!.reconcile(entry);
         nodes.state.getChild('fields')!.reconcile(fields);

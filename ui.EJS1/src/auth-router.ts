@@ -6,6 +6,7 @@ import {
   fetchAuthenticatedProviderDefinitions,
   requestAuthenticatedSysBOEntry,
   requestAuthenticatedRelatedCollection,
+  requestAuthenticatedOrganization,
   requestAuthenticatedSysBOEntryDraft,
   requestAuthenticatedSysBOEntrySave,
   requestAuthenticatedSysBOEntryAction,
@@ -34,9 +35,15 @@ import {
   AuthActionTokens,
   AuthApiFailure,
   AuthWorkflows,
+  TabAuthCookies,
+  requestAuthTab,
+  createEmailAuthTab,
   ProviderCredentialTests,
   createProtectedRecordSavingAuthority,
   resolveUiEmailOrigin,
+  checkUiRequestOrigin,
+  uiAuthCookieOptions,
+  resolveUiOAuthOrigin,
 } from '@manatos/shared-ui/node';
 
 import { Ejs1AuthApi } from './auth-api.js';
@@ -44,46 +51,7 @@ import { createEjs1OAuthRouter } from './oauth-router.js';
 import { createEjs1AdministrationRouter } from './administration-router.js';
 import type { Ejs1Config } from './config.js';
 
-const COOKIE = 'manatos_ejs1_auth';
-// The session is shared with public /auth/oauth callbacks.
-const COOKIE_PATH = '/';
-const LEGACY_COOKIE_PATH = '/_manatos/auth';
-
-function cookieValue(req: Request): string | null {
-  const cookie = req
-    .get('cookie')
-    ?.split(';')
-    .map((value) => value.trim())
-    .filter((value) => value.startsWith(`${COOKIE}=`))
-    .at(-1); // Prefer the new root-scoped cookie if a legacy cookie is also sent.
-
-  return cookie ? cookie.slice(COOKIE.length + 1) : null;
-}
-
-function cookieOptions(config: Ejs1Config) {
-  return {
-    httpOnly: true,
-    secure: config.nodeEnv === 'production',
-    sameSite: 'lax' as const,
-    path: COOKIE_PATH,
-  };
-}
-
-function checkOrigin(req: Request): boolean {
-  const origin = req.get('origin');
-  const host = req.get('host');
-
-  if (!origin || !host || req.get('sec-fetch-site') === 'cross-site') {
-    return false;
-  }
-
-  try {
-    const url = new URL(origin);
-    return url.host === host && (url.protocol === 'http:' || url.protocol === 'https:');
-  } catch {
-    return false;
-  }
-}
+const authCookies = new TabAuthCookies('manatos_ejs1_auth');
 
 function sameToken(actual: string, expected: string): boolean {
   const left = Buffer.from(actual);
@@ -122,7 +90,13 @@ function resourceOwnerMatches(
 ): boolean {
   const expectedUserId = req.get('x-manatos-expected-user-id');
   if (!expectedUserId || expectedUserId === userId) return true;
-  fail(res, 403, code, 'The signed-in account has changed.', 'rejected-before-dispatch');
+  fail(
+    res,
+    403,
+    code,
+    'The authenticated session could not be verified. Please sign in again.',
+    'rejected-before-dispatch',
+  );
   return false;
 }
 
@@ -130,8 +104,8 @@ function resourceOwnerMatches(
 export function createEjs1AuthRouter(
   config: Ejs1Config,
   registerPublicOAuth?: (router: Router) => void,
-): Router & { requireProtectedPage: RequestHandler } {
-  const router = Router() as Router & { requireProtectedPage: RequestHandler };
+): Router {
+  const router = Router();
   const saveJson = express.json({ limit: RECORD_SAVING_MAX_BYTES, strict: true });
   const parseSaveJson: RequestHandler = (req, res, next) => {
     saveJson(req, res, (error?: unknown) => {
@@ -153,24 +127,10 @@ export function createEjs1AuthRouter(
   );
   const workflows = new AuthWorkflows(api);
   const credentialTests = new ProviderCredentialTests();
-  /** EJS0-equivalent authenticated-route gate using this router's *same* session store. */
-  router.requireProtectedPage = async (req, res, next) => {
-    try {
-      const result = await workflows.restore(cookieValue(req), true);
-      if (result.status === 'authenticated') {
-        next();
-        return;
-      }
-      res.set('Cache-Control', 'no-store');
-      // `originalUrl` is a local /bo/... path, never a caller-supplied origin.
-      res.redirect(302, `/?auth=signin&next=${encodeURIComponent(req.originalUrl)}`);
-    } catch {
-      // An unverified host/API session is not an anonymous one. Fail closed,
-      // without prompting Sign In or reusing old grants during an outage.
-      res.set('Cache-Control', 'no-store');
-      res.sendStatus(503);
-    }
-  };
+  const tabScope = (req: Request) =>
+    requestAuthTab(req, req.path === '/photo' || /^\/resources\/pictures?\//.test(req.path));
+  const cookieValue = (req: Request) => authCookies.read(req, workflows.sessions, tabScope(req));
+  const cookieName = (req: Request) => authCookies.name(tabScope(req)!);
   const verificationTokens = new AuthActionTokens();
   const emailOriginFor = (req: Request) =>
     resolveUiEmailOrigin(req, config.uiPort, config.publicBaseUrl);
@@ -236,18 +196,19 @@ export function createEjs1AuthRouter(
     ),
   );
 
-  const cookieSettings = cookieOptions(config);
-  const clear = (res: Response) => res.clearCookie(COOKIE, cookieSettings);
+  const cookieSettings = (req: Request) =>
+    uiAuthCookieOptions(req, config.nodeEnv === 'production');
+  const clear = (req: Request, res: Response) =>
+    res.clearCookie(cookieName(req), cookieSettings(req));
 
-  router.use((_req, res, next) => {
+  router.use((req, res, next) => {
     res.set('Cache-Control', 'no-store');
+    if (req.path !== '/verify-email' && !tabScope(req)) {
+      fail(res, 400, 'AUTH_TAB_REQUIRED', 'Authentication tab is unavailable. Reload the page.');
+      return;
+    }
     next();
   });
-
-  /** Retire the path-specific pre-OAuth cookie after issuing the canonical cookie. */
-  const clearLegacyCookie = (res: Response) => {
-    res.clearCookie(COOKIE, { ...cookieSettings, path: LEGACY_COOKIE_PATH });
-  };
 
   /** Credential tests are trusted, session-bound, and NEVER persist a proposed pair. */
   async function adminTestSession(req: Request): Promise<{
@@ -276,13 +237,13 @@ export function createEjs1AuthRouter(
     express.json({ limit: '8kb', strict: true }),
     async (req, res) => {
       try {
-        if (!checkOrigin(req))
+        if (!checkUiRequestOrigin(req))
           return fail(res, 403, 'ORIGIN_REQUIRED', 'Request origin is not allowed.');
         const session = await adminTestSession(req);
         if (!session) return fail(res, 403, 'ADMIN_REQUIRED', 'Administrator session required.');
         if (!sameToken(req.get('x-manatos-csrf') ?? '', session.csrfToken))
           return fail(res, 403, 'CSRF_INVALID', 'Your session has changed. Please retry.');
-        if (!config.publicBaseUrl || !config.internalApiKey)
+        if (!resolveUiOAuthOrigin(req, config) || !config.internalApiKey)
           return fail(res, 503, 'OAUTH_NOT_CONFIGURED', 'Credential testing unavailable.');
         const provider = String(req.body?.provider ?? '')
           .trim()
@@ -393,7 +354,7 @@ export function createEjs1AuthRouter(
 
   router.post('/credential-tests/:testId/cancel', async (req, res) => {
     try {
-      if (!checkOrigin(req))
+      if (!checkUiRequestOrigin(req))
         return fail(res, 403, 'ORIGIN_REQUIRED', 'Request origin is not allowed.');
       const session = await adminTestSession(req);
       if (!session) return fail(res, 403, 'ADMIN_REQUIRED', 'Administrator session required.');
@@ -410,28 +371,27 @@ export function createEjs1AuthRouter(
   router.get('/csrf', (req, res) => {
     const existing = cookieValue(req);
     let session = existing ? workflows.sessions.read(existing) : null;
-
-    if (session && existing) {
-      // Move a pre-upgrade session cookie to the canonical shared path.
-      res.cookie(COOKIE, existing, {
-        ...cookieSettings,
-        maxAge: Math.max(1, session.expiresAt - Date.now()),
-      });
-    }
-
     if (!session) {
-      const issued = workflows.sessions.createAnonymous();
+      const tabId = requestAuthTab(req)!;
+      if (!authCookies.canIssue(req, workflows.sessions, tabId)) {
+        fail(
+          res,
+          429,
+          'AUTH_TAB_LIMIT',
+          'Too many active ManatOS tabs. Sign out of an unused tab.',
+        );
+        return;
+      }
+      const issued = workflows.sessions.createAnonymous(undefined, tabId);
       session = workflows.sessions.read(issued.cookieValue);
-
-      res.cookie(COOKIE, issued.cookieValue, {
-        ...cookieSettings,
+      res.cookie(cookieName(req), issued.cookieValue, {
+        ...cookieSettings(req),
         maxAge: Math.max(1, issued.expiresAt - Date.now()),
       });
     }
-
-    // Keep the active root-scoped cookie first in Set-Cookie. This also
-    // allows clients that read the first issued cookie to retain the CSRF session.
-    clearLegacyCookie(res);
+    // Old browser-wide cookies are never selected. Retire both historical paths.
+    res.clearCookie(authCookies.prefix, cookieSettings(req));
+    res.clearCookie(authCookies.prefix, { ...cookieSettings(req), path: '/_manatos/auth' });
     res.json({
       success: true,
       data: { csrfToken: session!.csrfToken },
@@ -445,10 +405,8 @@ export function createEjs1AuthRouter(
     try {
       const result = await workflows.restore(cookie, req.query.view === 'session');
 
-      if (result.status === 'anonymous' && cookie && !workflows.sessions.read(cookie)) {
-        clear(res);
-      }
-
+      // A late verification response must not clear a newly rotated cookie.
+      // Invalid credentials are already rejected by the server-side session store.
       res.json({
         success: true,
         data:
@@ -649,7 +607,7 @@ export function createEjs1AuthRouter(
   });
   router.post('/resources/entry-save/:entityKey', parseSaveJson, async (req, res) => {
     res.set('Cache-Control', 'no-store');
-    if (!checkOrigin(req)) {
+    if (!checkUiRequestOrigin(req)) {
       fail(
         res,
         403,
@@ -730,7 +688,7 @@ export function createEjs1AuthRouter(
     express.json({ limit: '4kb', strict: true }),
     async (req, res) => {
       res.set('Cache-Control', 'no-store');
-      if (!checkOrigin(req)) {
+      if (!checkUiRequestOrigin(req)) {
         fail(
           res,
           403,
@@ -824,7 +782,7 @@ export function createEjs1AuthRouter(
     express.json({ limit: '4kb', strict: true }),
     async (req, res) => {
       res.set('Cache-Control', 'no-store');
-      if (!checkOrigin(req)) {
+      if (!checkUiRequestOrigin(req)) {
         fail(res, 403, 'ORIGIN_REQUIRED', 'Request origin is not allowed.');
         return;
       }
@@ -861,6 +819,45 @@ export function createEjs1AuthRouter(
       }
     },
   );
+
+  /** Authenticated read of a metadata-declared Organization. */
+  router.get('/resources/organization/:entityKey/:recordId/:tabId', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const observe = createUiSurfaceResponseTrace(res.locals);
+    try {
+      const cookie = cookieValue(req);
+      const restored = await workflows.restore(cookie, true);
+      const session = cookie ? workflows.sessions.read(cookie) : null;
+      if (restored.status !== 'authenticated' || !session?.apiAccessToken) {
+        fail(res, 401, 'SESSION_EXPIRED', 'Please sign in again.', 'rejected-before-dispatch');
+        return;
+      }
+      observe.diagnosticsAllowed = restored.user.role === 'Admin';
+      if (!resourceOwnerMatches(req, res, session.userId)) return;
+      const data = await requestAuthenticatedOrganization(
+        config.apiBaseUrl,
+        session.apiAccessToken,
+        String(req.params.entityKey),
+        String(req.params.recordId),
+        String(req.params.tabId),
+        typeof req.query.view === 'string' ? req.query.view : '',
+        observe,
+        req.get('x-manatos-platform-id') || undefined,
+      );
+      res.json(uiSurfaceResponseEnvelope(res.locals, { success: true, data }));
+    } catch (error) {
+      if (error instanceof UiSysBOResourceFailure)
+        fail(
+          res,
+          error.status,
+          error.code === 'API_UNAVAILABLE' ? error.code : 'RESOURCE_UNAVAILABLE',
+          error.message,
+        );
+      else if (error instanceof AuthApiFailure)
+        fail(res, error.status >= 500 ? 503 : error.status, error.code, error.userMessage);
+      else fail(res, 503, 'RESOURCE_UNAVAILABLE', 'Organization unavailable.');
+    }
+  });
 
   /** Authenticated continuation for one metadata-declared related collection. */
   router.get('/resources/related/:entityKey/:recordId/:collectionKey', async (req, res) => {
@@ -948,7 +945,7 @@ export function createEjs1AuthRouter(
     express.json({ limit: '4kb', strict: true }),
     async (req, res) => {
       res.set('Cache-Control', 'no-store');
-      if (!checkOrigin(req)) {
+      if (!checkUiRequestOrigin(req)) {
         fail(res, 403, 'ORIGIN_REQUIRED', 'Request origin is not allowed.');
         return;
       }
@@ -1061,7 +1058,7 @@ export function createEjs1AuthRouter(
 
   /** Protect state-changing Auth operations. */
   const requireCsrf: RequestHandler = (req, res, next) => {
-    if (!checkOrigin(req)) {
+    if (!checkUiRequestOrigin(req)) {
       fail(res, 403, 'ORIGIN_REQUIRED', 'Request origin is not allowed.');
       return;
     }
@@ -1127,18 +1124,23 @@ export function createEjs1AuthRouter(
       }
 
       try {
-        const result = await workflows.signIn(cookieValue(req), identity, password, clientIp(req));
+        const result = await workflows.signIn(
+          cookieValue(req),
+          identity,
+          password,
+          clientIp(req),
+          requestAuthTab(req),
+        );
 
         reservation.finish('release');
 
         // Successful Sign In clears completed failures.
         loginLimits.clear(key);
 
-        res.cookie(COOKIE, result.issued.cookieValue, {
-          ...cookieSettings,
+        res.cookie(cookieName(req), result.issued.cookieValue, {
+          ...cookieSettings(req),
           maxAge: Math.max(1, result.issued.expiresAt - Date.now()),
         });
-        clearLegacyCookie(res);
 
         res.json({
           success: true,
@@ -1271,16 +1273,26 @@ export function createEjs1AuthRouter(
       committed = true;
       if (account.id !== verified.userId || account.email !== verified.email)
         throw new Error('Verification identity mismatch.');
+      if (!authCookies.canIssue(req, workflows.sessions)) {
+        res.redirect(303, '/?emailVerified=verified');
+        return;
+      }
       const login = await api.trustedSession(verified.userId);
       if (login.user.id !== verified.userId || login.user.email !== verified.email)
         throw new Error('Account identity mismatch.');
-      const issued = workflows.establishExternal(cookieValue(req), login);
-      res.cookie(COOKIE, issued.cookieValue, {
-        ...cookieSettings,
+      const handoff = createEmailAuthTab();
+      const issued = workflows.establishExternal(null, login, null, handoff.tabId);
+      res.cookie(authCookies.name(handoff.tabId), issued.cookieValue, {
+        ...cookieSettings(req),
         maxAge: Math.max(1, issued.expiresAt - Date.now()),
       });
-      clearLegacyCookie(res);
-      res.redirect(303, '/?emailVerified=success');
+      res.set(
+        'Content-Security-Policy',
+        "default-src 'none'; script-src 'nonce-" +
+          handoff.nonce +
+          "'; base-uri 'none'; frame-ancestors 'none'",
+      );
+      res.type('html').send(handoff.html);
     } catch (error) {
       // A stale delivery address is a definitive rejection. Transient errors
       // release the reservation. A session failure cannot undo verification.
@@ -1457,8 +1469,7 @@ export function createEjs1AuthRouter(
       await workflows.signOut(cookie);
     } finally {
       if (sessionId) credentialTests.revokeSession(sessionId);
-      clear(res);
-      clearLegacyCookie(res);
+      clear(req, res);
     }
 
     res.json({

@@ -1,3 +1,4 @@
+import { isAuthTabId } from '../../auth/tab-identity.js';
 import { randomBytes } from 'node:crypto';
 import type { UiAuthenticationMethod } from '@manatos/shared/modern';
 import { credentialId, makeCredential, matchesCredential } from './credential.js';
@@ -5,6 +6,7 @@ import { credentialId, makeCredential, matchesCredential } from './credential.js
 /** Server-only data: never serialize this type to a browser. */
 export interface BrowserAuthSession {
   readonly id: string;
+  readonly tabId: string | null;
   readonly csrfToken: string;
   readonly expiresAt: number;
   readonly userId: string | null;
@@ -30,8 +32,8 @@ export class BrowserAuthSessions {
 
   constructor(private readonly now: () => number = Date.now) {}
 
-  createAnonymous(lifetimeMs = 30 * 60_000): IssuedBrowserSession {
-    return this.create(null, null, lifetimeMs);
+  createAnonymous(lifetimeMs = 30 * 60_000, tabId: string | null = null): IssuedBrowserSession {
+    return this.create(null, null, lifetimeMs, null, tabId);
   }
 
   /** Login rotates the cookie and limits lifetime to the underlying API token. */
@@ -42,6 +44,7 @@ export class BrowserAuthSessions {
     apiExpiresAt: number,
     lifetimeMs = 30 * 60_000,
     authMethod: UiAuthenticationMethod | null = null,
+    tabId: string | null = null,
   ): IssuedBrowserSession {
     if (!userId || !apiAccessToken || apiExpiresAt <= this.now()) {
       throw new Error('A valid API session is required.');
@@ -52,6 +55,7 @@ export class BrowserAuthSessions {
       apiAccessToken,
       Math.min(lifetimeMs, apiExpiresAt - this.now()),
       authMethod,
+      tabId,
     );
 
     if (previousCookie) this.revoke(previousCookie);
@@ -69,6 +73,7 @@ export class BrowserAuthSessions {
 
     if (record.session.expiresAt <= this.now()) {
       this.sessions.delete(id);
+      this.listPageSizes.delete(id);
       return null;
     }
 
@@ -108,11 +113,13 @@ export class BrowserAuthSessions {
     token: string | null,
     lifetimeMs: number,
     authMethod: UiAuthenticationMethod | null = null,
+    tabId: string | null = null,
   ): IssuedBrowserSession {
     if (!Number.isSafeInteger(lifetimeMs) || lifetimeMs <= 0) {
       throw new Error('Invalid session lifetime.');
     }
 
+    if (tabId !== null && !isAuthTabId(tabId)) throw new Error('Invalid authentication tab.');
     this.prune();
 
     const credential = makeCredential();
@@ -122,6 +129,7 @@ export class BrowserAuthSessions {
       hash: credential.digest,
       session: {
         id: credential.id,
+        tabId,
         csrfToken: randomBytes(32).toString('base64url'),
         expiresAt,
         userId,

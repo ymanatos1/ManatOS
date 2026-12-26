@@ -69,7 +69,7 @@ export const PANOPTES_SS_TEXT = {
     EL: 'Προμηθευτής φυλάκων',
   },
   'platforms.panoptes.enum.CompanyRole.GuardSupplierAffiliate': {
-    EN: 'Guard Supplier Affiliate / Subordinate',
-    EL: 'Συνεργαζόμενη / θυγατρική εταιρεία προμηθευτή φυλάκων',
+    EN: 'Affiliate / Subordinate',
+    EL: 'Συνεργαζόμενη / θυγατρική',
   },
 } as const;

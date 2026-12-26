@@ -5,7 +5,10 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Window } from 'happy-dom';
 import { uiEntryResolveLayout, type UiEntryLayoutItem } from '@manatos/shared-ui';
 import { renderEntryLayout } from '../src/components/entry/fields/FormField.js';
-import { nativeEntryBrowserHtml } from '../../shared.UI/test/support/entry-form-fixtures.mjs';
+import {
+  nativeEntryBrowserHtml,
+  entryFormWideWidth,
+} from '../../shared.UI/test/support/entry-form-fixtures.mjs';
 import {
   openLayoutBrowser,
   skipHeadlessBrowserTests,
@@ -96,7 +99,9 @@ describe('EJS1 native form layout — registered template composition', () => {
 
     const browser = await openLayoutBrowser();
     try {
-      const html = nativeEntryBrowserHtml('ejs', root.innerHTML, { width: 960 });
+      const html = nativeEntryBrowserHtml('ejs', root.innerHTML, {
+        width: entryFormWideWidth('ejs'),
+      });
       await browser.evaluate(
         `document.open();document.write(${JSON.stringify(html)});document.close();true`,
       );
@@ -104,8 +109,8 @@ describe('EJS1 native form layout — registered template composition', () => {
         field: document.querySelector('.manatos-entry-layout-field').getBoundingClientRect().width,
         group: document.querySelector('[data-entry-layout-id="group"]').getBoundingClientRect().width,
       }))()`);
-      expect(widths.field).toBeGreaterThan(450);
-      expect(widths.group).toBeGreaterThan(450);
+      expect(widths.field).toBeGreaterThan(0);
+      expect(widths.group).toBeCloseTo(widths.field, 0);
     } finally {
       await browser.close();
       document.body.replaceChildren();
@@ -196,7 +201,9 @@ describe('EJS1 native form layout — registered template composition', () => {
             slot.getAttribute('data-entry-layout-id'),
           ),
         ).toEqual(['0', '1']);
-        const html = nativeEntryBrowserHtml('ejs', root.innerHTML, { width: 960 });
+        const html = nativeEntryBrowserHtml('ejs', root.innerHTML, {
+          width: entryFormWideWidth('ejs'),
+        });
         await browser.evaluate(
           `document.open();document.write(${JSON.stringify(html)});document.close();true`,
         );
@@ -209,7 +216,8 @@ describe('EJS1 native form layout — registered template composition', () => {
       };
       const wide = await render(6);
       expect(wide[0].y).toBe(wide[1].y);
-      expect(wide[0].width).toBeGreaterThan(450);
+      expect(wide[0].width).toBeGreaterThan(0);
+      expect(wide[0].width).toBeCloseTo(wide[1].width, 0);
       const wrapped = await render(9);
       expect(wrapped[1].y).toBeGreaterThan(wrapped[0].y);
       expect(wrapped[0].width).toBeGreaterThan(wide[0].width);

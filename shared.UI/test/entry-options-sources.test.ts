@@ -1,12 +1,23 @@
 import { describe, expect, it } from 'vitest';
+import { enumItemsForField, resolveMetadataText, sysBOUsersMetadata } from '@manatos/shared';
 import { entryFieldOptions, resolveEntryOptions, uiEntryFieldPresentation } from '../src/index.js';
 
 describe('canonical shared field option sources', () => {
   it('resolves the installed subsystem enum in EN/EL without Entry data copies', () => {
     const english = entryFieldOptions('sys-users', 'role', 'EN');
     const greek = entryFieldOptions('sys-users', 'role', 'EL');
-    expect(english.find((item) => item.value === 'Admin')?.label).toBe('Admin');
-    expect(greek.find((item) => item.value === 'User')?.label).toBe('Χρήστης');
+    const declared = enumItemsForField(sysBOUsersMetadata.fieldDefinition.role);
+    for (const [language, options] of [
+      ['EN', english],
+      ['EL', greek],
+    ] as const) {
+      expect(options.map((item) => [item.value, item.label])).toEqual(
+        declared.map((item) => [
+          String(item.value),
+          resolveMetadataText(item.label ?? String(item.value), language),
+        ]),
+      );
+    }
     expect(uiEntryFieldPresentation('sys-users', 'role', 'User', 'EL')?.options).toEqual(greek);
   });
 
@@ -48,12 +59,16 @@ describe('canonical shared field option sources', () => {
 
   it('retains canonical enum-option policy traits used by metadata field editability', () => {
     const options = entryFieldOptions('sys-principals', 'principalType', 'EN');
-    expect(options.map((option) => [option.value, Reflect.get(option, 'canHaveParent')])).toEqual([
-      ['Company', false],
-      ['Group', true],
-      ['Person', true],
-      ['System', true],
-    ]);
+    expect(
+      Object.fromEntries(
+        options.map((option) => [option.value, Reflect.get(option, 'canHaveParent')]),
+      ),
+    ).toEqual({
+      Company: false,
+      Group: true,
+      Person: true,
+      System: true,
+    });
     expect(
       resolveEntryOptions(
         {

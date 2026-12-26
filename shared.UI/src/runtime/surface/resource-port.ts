@@ -52,6 +52,13 @@ export type UiSurfaceResourceRequest =
       recordId: string;
       collectionKey: string;
     }>
+  | Readonly<{
+      kind: 'sysbo.organization';
+      entityKey: string;
+      recordId: string;
+      viewKey: string;
+      tabId: string;
+    }>
   | Readonly<{ kind: 'sysbo.entry-draft'; entityKey: string }>
   | Readonly<{
       kind: 'sysbo.entry-save';
@@ -97,13 +104,21 @@ export class UiSurfaceResourceFailure extends Error {
     super(message, options);
     this.name = 'UiSurfaceResourceFailure';
   }
+  get ownerMismatch(): boolean {
+    return (
+      this.status === 403 &&
+      (this.code === 'ENTRY_OWNER_CHANGED' || this.code === 'SAVE_OWNER_CHANGED') &&
+      this.execution === 'rejected-before-dispatch'
+    );
+  }
   get recoverableSessionExpiry(): boolean {
     return (
-      this.status === 401 &&
-      (this.code === 'SESSION_EXPIRED' ||
-        this.code === 'INVALID_ACCESS_TOKEN' ||
-        this.code === 'AUTHENTICATION_REQUIRED') &&
-      this.execution === 'rejected-before-dispatch'
+      this.ownerMismatch ||
+      (this.status === 401 &&
+        (this.code === 'SESSION_EXPIRED' ||
+          this.code === 'INVALID_ACCESS_TOKEN' ||
+          this.code === 'AUTHENTICATION_REQUIRED') &&
+        this.execution === 'rejected-before-dispatch')
     );
   }
 }

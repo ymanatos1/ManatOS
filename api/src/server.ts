@@ -187,15 +187,16 @@ try {
   logger.warn('API will continue running, but email delivery may fail');
 }
 
-createApp(store, services).listen(
-  config.API_PORT,
-
-  () => {
-    logger.info('ManatOS API listening', {
-      url: `http://localhost:${config.API_PORT}`,
-      apiRunId: API_RUN_ID,
-    });
-
-    logger.info('Swagger available', { url: `http://localhost:${config.API_PORT}/api-docs/` });
-  },
-);
+createApp(store, services)
+  .listen(config.API_PORT)
+  .on('error', (error) => {
+    logger.error('Cannot listen on API port', { port: config.API_PORT, error });
+    process.exit(1);
+  })
+  .on('listening', () => {
+    const url = `http://localhost:${config.API_PORT}`;
+    console.log(`ManatOS API: ${url}`);
+    console.log(`Swagger: ${url}/api-docs/`);
+    logger.info('ManatOS API listening', { url, apiRunId: API_RUN_ID });
+    logger.info('Swagger available', { url: `${url}/api-docs/` });
+  });

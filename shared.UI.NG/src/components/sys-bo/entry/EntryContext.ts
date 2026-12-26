@@ -429,6 +429,15 @@ export class EntryContext {
       'callerField' in source ? source : { callerCollection: source.callerCollection },
     );
   }
+  viewOrganizationNode(tabId: string, key: string): void {
+    const runtime = this.actionRuntime();
+    const target = runtime?.organizationTarget(tabId, key);
+    if (!runtime || !target || !this.surfaces?.canReadEntity(target.entityKey)) return;
+    this.surfaces.openEntryViewer(target.entityKey, runtime.levelPath, target.id, {});
+  }
+  retryOrganization(): void {
+    this.actionRuntime()?.retryOrganization();
+  }
   /** Use the ONE mounted Entry business runtime. Save policy remains unchanged. */
   save(handoff?: UiEntrySaveHandoff): Promise<Readonly<Record<string, unknown>> | null> {
     const runtime = this.actionRuntime();

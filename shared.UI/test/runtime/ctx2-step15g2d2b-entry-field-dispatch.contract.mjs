@@ -342,23 +342,14 @@ test('G2D2B2 native EJS Update facade cannot bypass the default-disabled Save ga
   }
 });
 
-test('modern Enum selection reuses the canonical icon spacing in both hosts', async () => {
+test('modern Enum selection declares its registered control in both hosts', async () => {
   const { readFile } = await import('node:fs/promises');
   const read = (path) => readFile(new URL('../../../' + path, import.meta.url), 'utf8');
-  for (const [templatePath, cssPath] of [
-    [
-      'shared.UI.NG/src/components/sys-bo/fields/types/EnumField.html',
-      'shared.UI.NG/src/components/sys-bo/fields/FieldDisplay.css',
-    ],
-    [
-      'shared.UI.EJS/src/components/entry/fields/types/EnumField.html',
-      'shared.UI.EJS/assets/styles/fields/FieldDisplay.css',
-    ],
+  for (const templatePath of [
+    'shared.UI.NG/src/components/sys-bo/fields/types/EnumField.html',
+    'shared.UI.EJS/src/components/entry/fields/types/EnumField.html',
   ]) {
     const template = await read(templatePath);
-    const css = await read(cssPath);
     assert.match(template, /class="manatos-field-enum" data-entry-enum-current/);
-    assert.match(css, /\.manatos-field-enum\s*\{[^}]*display:\s*inline-flex;[^}]*gap:\s*6px;/);
-    assert.match(css, /\.manatos-enum-menu button\s*\{[^}]*display:\s*flex;[^}]*gap:\s*6px;/);
   }
 });

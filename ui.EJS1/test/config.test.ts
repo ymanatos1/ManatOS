@@ -22,6 +22,7 @@ describe('EJS1 host configuration', () => {
       allowAdminEmailVerification: true,
       publicBaseUrl: 'http://localhost:3003',
       documentationRepositoryRoot: expect.any(String),
+      trustedProxies: ['loopback'],
     });
   });
 
@@ -66,6 +67,6 @@ describe('EJS1 host configuration', () => {
   });
 
   it('fails fast when required host configuration is missing', () => {
-    expect(() => readEjs1Config({ NODE_ENV: 'development' })).toThrow(/UI_PORT/);
+    expect(() => readEjs1Config({ NODE_ENV: 'development' })).toThrow(/AUTH_DELEGATION_SECRET/);
   });
 });

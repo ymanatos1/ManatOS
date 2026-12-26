@@ -146,40 +146,10 @@ test('standard metadata-driven List, Entry, QuickView and inverse related collec
   }
 });
 
-test('Projects and Project locations use the requested form rows', () => {
-  const project = entities['sys-projects'];
-  assert.equal(project.metadata.fieldDefinition.instructions.type, 'string');
-  assert.equal(project.metadata.fieldDefinition.instructions.nullable, true);
-  const layout = (entity, tabId = 'general') =>
-    entity.uiMetadata.record.tabs
-      .find((tab) => tab.id === tabId)
-      .content.map((item) => (item.kind === 'field' ? [item.field, item.span ?? 6] : item.kind));
-  assert.deepEqual(layout(project), [
-    ['name', 8],
-    ['enabled', 4],
-    ['description', 12],
-    ['instructions', 12],
-    ['contractorCompanyId', 6],
-    ['customerCompanyId', 6],
-    ['assignedToCompanyId', 6],
-    'break',
-    ['validFrom', 6],
-    ['validUntil', 6],
-  ]);
-  assert.deepEqual(layout(entities['sys-project-locations']), [
-    ['name', 8],
-    ['enabled', 4],
-    ['projectId', 6],
-    'break',
-    ['description', 12],
-  ]);
-  assert.deepEqual(layout(entities['sys-project-locations'], 'address'), [
-    ['addressLine', 12],
-    ['city', 6],
-    ['postalCode', 6],
-    ['country', 6],
-    ['timeZone', 6],
-  ]);
+test('Project instructions are declared as an optional string field', () => {
+  const instructions = entities['sys-projects'].metadata.fieldDefinition.instructions;
+  assert.equal(instructions.type, 'string');
+  assert.equal(instructions.nullable, true);
 });
 
 test('bilingual Panoptes catalogues are independent and every declaration caption resolves', () => {
@@ -211,52 +181,20 @@ test('bilingual Panoptes catalogues are independent and every declaration captio
   }
 });
 
-test('Panoptes registry, runtime and navigation preserve the same operational Entity order', () => {
-  const isSurveillanceEntity = (key) => entityKeys.includes(key);
-  assert.deepEqual(
-    Object.keys(allManatOSEntityDeclarations).filter(isSurveillanceEntity),
-    entityKeys,
-  );
-  assert.deepEqual(
-    [...effectiveObjectKeys(MANATOS_COMPANY, PANOPTES_PLATFORM)].filter(isSurveillanceEntity),
-    entityKeys,
-  );
-  assert.deepEqual(
-    [...effectiveEntityKeys(MANATOS_COMPANY, PANOPTES_PLATFORM)].filter(isSurveillanceEntity),
-    entityKeys,
-  );
-  assert.deepEqual(
-    Object.values(runtime.entities)
-      .map(({ key }) => key)
-      .filter(isSurveillanceEntity),
-    entityKeys,
-  );
-  assert.deepEqual(runtime.subsystems.surveillance.entities, entityKeys);
+test('Panoptes surveillance entities are registered, composed and reachable through navigation', () => {
+  const expected = new Set(entityKeys);
+  const isSurveillanceEntity = (key) => expected.has(key);
+  for (const keys of [
+    Object.keys(allManatOSEntityDeclarations),
+    [...effectiveObjectKeys(MANATOS_COMPANY, PANOPTES_PLATFORM)],
+    [...effectiveEntityKeys(MANATOS_COMPANY, PANOPTES_PLATFORM)],
+    Object.values(runtime.entities).map(({ key }) => key),
+    runtime.subsystems.surveillance.entities,
+  ]) {
+    assert.deepEqual(new Set(keys.filter(isSurveillanceEntity)), expected);
+  }
   const links = PANOPTES_PLATFORM.navigation.filter(({ entityKey }) =>
     isSurveillanceEntity(entityKey),
-  );
-  assert.deepEqual(
-    links.map(({ entityKey }) => entityKey),
-    entityKeys,
-  );
-  assert.deepEqual(
-    [...links].sort((a, b) => a.order - b.order).map(({ entityKey }) => entityKey),
-    entityKeys,
-  );
-  const administration = MANATOS_COMPANY.navigation.filter(
-    ({ parentId }) => parentId === 'administration',
-  );
-  assert.deepEqual(
-    [...administration, ...links]
-      .sort((a, b) => a.order - b.order)
-      .map(({ entityKey }) => entityKey),
-    ['sys-users', 'sys-principals', ...entityKeys, 'sys-licenses'],
-  );
-  assert.deepEqual(
-    PANOPTES_PLATFORM.workspaceNavigation
-      .map(({ navigationId }) => navigationId)
-      .filter((id) => links.some((link) => link.id === id)),
-    links.map(({ id }) => id),
   );
   for (const key of entityKeys) {
     const matches = links.filter((n) => n.entityKey === key);

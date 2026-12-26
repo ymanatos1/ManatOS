@@ -21,41 +21,36 @@ describe('SysBOPrincipal declarative enum metadata', () => {
       delete: {
         kind: 'delete',
         visible: { expression: "mode !== 'create' && permissions.delete === true" },
-        label: '@EN.common.label.DeleteEntry',
       },
-      save: { kind: 'save', label: '@EN.common.label.Save' },
+      save: { kind: 'save' },
     });
     expect(sysBOPrincipalsUIMetadata.record.entryActions?.save?.visible).toEqual({
       expression: "mode !== 'view' && (permissions.create === true || permissions.update === true)",
     });
   });
-  it('declares icon, containment and parentability traits for every principal type', () => {
+  it('declares containment and parentability traits for every principal type', () => {
     const items = enumItemsForField(sysBOPrincipalsMetadata.fieldDefinition.principalType);
     const byValue = new Map(items.map((item) => [item.value, item]));
 
     expect(byValue.get(SysBOPrincipalType.Person)).toMatchObject({
-      icon: 'person',
       isContainer: false,
       canHaveParent: true,
       canBeOrganizationRoot: false,
       canStandAloneOrganization: true,
     });
     expect(byValue.get(SysBOPrincipalType.Company)).toMatchObject({
-      icon: 'building',
       isContainer: true,
       canHaveParent: false,
       canBeOrganizationRoot: true,
       canStandAloneOrganization: false,
     });
     expect(byValue.get(SysBOPrincipalType.Group)).toMatchObject({
-      icon: 'people',
       isContainer: true,
       canHaveParent: true,
       canBeOrganizationRoot: true,
       canStandAloneOrganization: false,
     });
     expect(byValue.get(SysBOPrincipalType.System)).toMatchObject({
-      icon: 'gear',
       isContainer: false,
       canHaveParent: true,
       canBeOrganizationRoot: false,
@@ -63,10 +58,9 @@ describe('SysBOPrincipal declarative enum metadata', () => {
     });
   });
 
-  it('keeps canonical name as Full name and materializes Person names from first/last components', async () => {
+  it('requires canonical name and materializes Person names from first/last components', async () => {
     expect(sysBOPrincipalsMetadata.fieldDefinition.name).toMatchObject({
       key: 'name',
-      label: '@EN.manatos.auth.users.label.FullName',
       required: true,
     });
     expect(sysBOPrincipalsMetadata.fieldDefinition.name?.calculation).toMatchObject({

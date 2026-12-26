@@ -1,16 +1,23 @@
 import { describe, expect, it } from 'vitest';
 
-import { readNg1RuntimeConfig } from '../src/runtime-config';
+import { readNg1HostConfig } from '../src/host/config.js';
 
-describe('NG1 public runtime configuration', () => {
+describe('NG1 host configuration', () => {
   it('normalizes the configured API origin', () => {
-    expect(readNg1RuntimeConfig({ apiBaseUrl: 'https://api.manatos.info/' })).toEqual({
-      apiBaseUrl: 'https://api.manatos.info',
-    });
+    expect(
+      readNg1HostConfig({
+        API_BASE_URL: 'https://api.manatos.info/',
+        AUTH_DELEGATION_SECRET: 'test-secret',
+      }).apiBaseUrl,
+    ).toBe('https://api.manatos.info');
   });
 
-  it('rejects missing and non-HTTP API origins', () => {
-    expect(() => readNg1RuntimeConfig({})).toThrow(/apiBaseUrl/);
-    expect(() => readNg1RuntimeConfig({ apiBaseUrl: 'file:///tmp/api' })).toThrow(/http or https/);
+  it('defaults an omitted API origin and rejects non-HTTP origins', () => {
+    expect(readNg1HostConfig({ AUTH_DELEGATION_SECRET: 'test-secret' }).apiBaseUrl).toBe(
+      'http://127.0.0.1:3000',
+    );
+    expect(() =>
+      readNg1HostConfig({ API_BASE_URL: 'file:///tmp/api', AUTH_DELEGATION_SECRET: 'test-secret' }),
+    ).toThrow(/HTTP\(S\)/);
   });
 });

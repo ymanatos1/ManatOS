@@ -34,6 +34,7 @@ import {
   activeWorkspaceNavigationItemId,
   Ctx2ApplicationState,
   Ctx2UiEntryPageRuntime,
+  uiEntryOpeningPurpose,
   createUiBrowserSurfaceResourcePort,
   ctx2ApplicationContextPathExists as uiApplicationContextPathExists,
   ctx2ApplicationUserRole as uiApplicationUserRole,
@@ -1027,7 +1028,12 @@ function ensureReSignInPopup(): void {
 }
 
 const unregisterSessionRecovery = registerUiBrowserSessionRecovery(
-  (intent) => {
+  async (intent) => {
+    if (intent === 'owner-mismatch') {
+      await accountSession.restore();
+      if (accountSession.authenticated && state.hasVerifiedSession) return true;
+      return awaitReSignIn();
+    }
     if (intent !== 'interrupted-operation') accountSession.interrupt();
     return intent === 'passive-expiry' ? Promise.resolve(false) : awaitReSignIn();
   },
@@ -1896,8 +1902,10 @@ async function refreshPagePresentation(
   if (nextEntry && !mountedEntryPage) {
     const permissions = state.entityCapabilitiesFor(nextEntry.entityKey);
     // Existing Entry requests edit; Shared.UI resolves authorization after record GET.
-    const mode =
-      nextEntry.path === '/account' ? 'view' : nextEntry.recordId === 'new' ? 'create' : 'edit';
+    const mode = uiEntryOpeningPurpose(
+      nextEntry.recordId,
+      nextEntry.path === '/account' ? 'view' : undefined,
+    );
     // A retained List is the actual physical parent. Never resolve it by
     // path alone or install an Entry on a different root/session generation.
     const parent = keepParentList ? (mountedListPage?.nativeSurface ?? undefined) : undefined;
@@ -2731,6 +2739,10 @@ if (emailVerified) {
     success: [
       'Your email has been verified. You are now signed in.',
       'Το email σας επιβεβαιώθηκε. Έχετε πλέον συνδεθεί.',
+    ],
+    verified: [
+      'Your email has been verified. Please sign in.',
+      'Το email σας επιβεβαιώθηκε. Παρακαλώ συνδεθείτε.',
     ],
     already: ['This email has already been verified.', 'Αυτό το email έχει ήδη επιβεβαιωθεί.'],
     invalid: [

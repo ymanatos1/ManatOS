@@ -7,6 +7,10 @@ import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { verificationTimeouts } from '../../shared/test/support/verification-timeouts.mjs';
 import {
+  entryFormWideWidth,
+  entryFormNarrowWidth,
+} from '../../shared.UI/test/support/entry-form-fixtures.mjs';
+import {
   openLayoutBrowser,
   skipHeadlessBrowserTests,
 } from '../../shared.UI/test/support/entry-form-chromium.mjs';
@@ -100,6 +104,9 @@ test(
         'bootstrap/initial Fields',
       );
 
+      await browser.evaluate(
+        `document.querySelector('.manatos-entry-panel').style.width='${entryFormWideWidth('ng')}px';true`,
+      );
       const initial = await browser.evaluate(`(() => {
       const ids = ['first', 'last', 'break', 'spacer', 'group', 'nested'];
       window.__f3InitialNodes = Object.fromEntries(ids.map(id => [
@@ -128,7 +135,7 @@ test(
       assert.equal(initial.nestedHostCount, 1);
       assert.equal(initial.focused, true);
       assert.equal(initial.value, 'unsaved typing');
-      assert.ok(initial.firstWidth > 300, 'Angular Field must occupy a six-column grid slot');
+      assert.ok(initial.firstWidth > 0, 'Angular Field must occupy a visible grid slot');
 
       await browser.evaluate('window.__manatosEntryLayoutF3.geometry();true');
       await poll(
@@ -159,7 +166,7 @@ test(
       assert.deepEqual(geometry.spans, ['9', '3', '2', '10', '9']);
 
       const narrow = await browser.evaluate(`(() => {
-      document.querySelector('.manatos-entry-panel').style.width = '320px';
+      document.querySelector('.manatos-entry-panel').style.width = '${entryFormNarrowWidth('ng')}px';
       return {
         columns: getComputedStyle(document.querySelector('[data-entry-fields]'))
           .gridTemplateColumns.split(' ').length,

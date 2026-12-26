@@ -66,7 +66,9 @@ export function updateEntryTabGeometry(element: HTMLElement, tabs: readonly UiEn
       const expected =
         item.kind === 'component' && item.component.key === 'collection-editor'
           ? 'manatos-entry-collection-editor'
-          : kindClass[item.kind];
+          : item.kind === 'component' && item.component.key === 'org'
+            ? 'manatos-org'
+            : kindClass[item.kind];
       if (!child?.classList.contains(expected)) return false;
       if ('content' in item && !visit(child.firstElementChild, item.content)) return false;
       if (item.kind !== 'break') updates.push({ element: child, span: item.span });

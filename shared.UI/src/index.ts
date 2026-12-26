@@ -185,3 +185,5 @@ export {
 
 export * from './browser/workspace-recovery-opening.js';
 export * from './browser/workspace-recovery-browser.js';
+
+export * from './components/complex/org/Org.js';

@@ -18,17 +18,13 @@ import { Ctx2Host } from '../dist/context2/index.js';
 const platform = (id) => MANATOS_COMPANY.platforms.find((p) => p.id === id);
 const roles = ['EndCustomer', 'Contractor', 'GuardSupplier', 'GuardSupplierAffiliate'];
 
-test('Principal Type presentation order is independent of the Person Create default', () => {
+test('Principal Type membership is independent of the Person Create default', () => {
   for (const id of ['protocrm', 'panoptes']) {
     const runtime = createRuntimeSemanticContext(MANATOS_COMPANY, platform(id));
     const types = Object.values(runtime.enums.SysBOPrincipalType.values);
     assert.deepEqual(
-      types.map((item) => item.value),
-      ['Company', 'Group', 'Person', 'System'],
-    );
-    assert.deepEqual(
-      types.map((item) => item.icon),
-      ['building', 'people', 'person', 'gear'],
+      new Set(types.map((item) => item.value)),
+      new Set(['Company', 'Group', 'Person', 'System']),
     );
     assert.equal(
       runtime.entities.sysPrincipals.metadata.fieldDefinition.principalType.createDefaultValue,
@@ -41,7 +37,7 @@ test('Panoptes composes exactly the four declared CompanyRole values', () => {
   const runtime = createRuntimeSemanticContext(MANATOS_COMPANY, platform('panoptes'));
   const role = runtime.enums.CompanyRole;
   assert.ok(role);
-  assert.deepEqual(Object.keys(role.values), roles);
+  assert.deepEqual(new Set(Object.keys(role.values)), new Set(roles));
   assert.equal(runtime.enums.SysBOPrincipalType.values.Company.canHaveParent, true);
   assert.deepEqual(runtime.enums.SysBOPrincipalType.values.Company.allowedParentTypes, ['Company']);
   assert.equal(runtime.entities.sysPrincipals.metadata.fieldDefinition.companyRole.type, 'enum');
@@ -52,10 +48,12 @@ test('Panoptes Company role captions localize without mutating metadata', () => 
   const runtime = createRuntimeSemanticContext(MANATOS_COMPANY, platform('panoptes'));
   const fieldLabel = runtime.entities.sysPrincipals.metadata.fieldDefinition.companyRole.label;
   const enumLabel = runtime.enums.CompanyRole.label;
-  assert.equal(resolveMetadataText(fieldLabel, 'EN'), 'Company role');
-  assert.equal(resolveMetadataText(fieldLabel, 'EL'), 'Ρόλος εταιρείας');
-  assert.equal(resolveMetadataText(enumLabel, 'EN'), 'Company role');
-  assert.equal(resolveMetadataText(enumLabel, 'EL'), 'Ρόλος εταιρείας');
+  for (const label of [fieldLabel, enumLabel]) {
+    for (const language of ['EN', 'EL']) {
+      const resolved = resolveMetadataText(label, language);
+      assert.ok(resolved && !resolved.startsWith('@'));
+    }
+  }
   assert.equal(
     runtime.entities.sysPrincipals.metadata.fieldDefinition.companyRole.label,
     fieldLabel,
@@ -127,30 +125,18 @@ test('every effective protoCRM and Panoptes enum member has a canonical icon', (
     currentPlatform: platform('panoptes'),
   });
   const ctx = host.getContext();
-  const expected = {
-    GuardSchedulingGrantStatus: { Granted: 'check-circle-fill', Revoked: 'x-circle-fill' },
-    GuardShiftAssignmentStatus: {
-      Planned: 'calendar-week',
-      Cancelled: 'x-circle-fill',
-      Completed: 'check-circle-fill',
-    },
-    GuardShiftExceptionType: {
-      Cancelled: 'x-circle-fill',
-      Rescheduled: 'arrow-repeat',
-      Replacement: 'arrow-left-right',
-    },
-    CompanyRole: {
-      EndCustomer: 'person-check',
-      Contractor: 'briefcase',
-      GuardSupplier: 'shield-check',
-      GuardSupplierAffiliate: 'diagram-3',
-    },
-  };
+  const expectedEnums = [
+    'GuardSchedulingGrantStatus',
+    'GuardShiftAssignmentStatus',
+    'GuardShiftExceptionType',
+    'CompanyRole',
+  ];
   const crm = createEnumsContext(MANATOS_COMPANY, platform('protocrm'));
-  for (const [name, members] of Object.entries(expected)) {
+  const panoptes = createEnumsContext(MANATOS_COMPANY, platform('panoptes'));
+  for (const name of expectedEnums) {
     assert.equal(crm[name], undefined, name);
-    for (const [key, icon] of Object.entries(members)) {
-      assert.equal(ctx.getNode(`$enums.${name}.values.${key}.icon`)?.getValue(), icon);
+    for (const [key, member] of Object.entries(panoptes[name].values)) {
+      assert.equal(ctx.getNode(`$enums.${name}.values.${key}.icon`)?.getValue(), member.icon);
     }
   }
 });

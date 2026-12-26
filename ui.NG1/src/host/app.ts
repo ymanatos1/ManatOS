@@ -5,7 +5,11 @@ import express, { type Express } from 'express';
 
 import { resolveUiPageRoute, isUiEntityPageRoute } from '@manatos/shared-ui';
 
-import { NodeUiPageContentSource, RepositoryDocumentationSource } from '@manatos/shared-ui/node';
+import {
+  NodeUiPageContentSource,
+  RepositoryDocumentationSource,
+  proxyUiApiRequest,
+} from '@manatos/shared-ui/node';
 
 import type { Ng1HostConfig } from './config.js';
 
@@ -56,6 +60,13 @@ export function createNg1HostApp(config: Ng1HostConfig): Express {
   const documentationSource = new RepositoryDocumentationSource(config.documentationRepositoryRoot);
 
   app.disable('x-powered-by');
+  app.set('trust proxy', [...(config.trustedProxies ?? [])]);
+
+  app.all(
+    ['/api/*path', '/health'],
+    express.raw({ type: () => true, limit: '2mb', inflate: false }),
+    (request, response) => proxyUiApiRequest(request, response, config.apiBaseUrl),
+  );
 
   app.get('/_manatos/runtime-config.js', (_request, response) => {
     response
@@ -70,12 +81,9 @@ export function createNg1HostApp(config: Ng1HostConfig): Express {
     app.use('/auth/oauth', oauthRouter);
   });
   app.use('/_manatos/auth', authRouter);
-  // All /bo entity pages require an authenticated host session, as in EJS0.
-  app.use('/bo', authRouter.requireProtectedPage);
-  app.use('/account', authRouter.requireProtectedPage);
+  // Native page navigation cannot send a tab selector. Serve the anonymous shell;
+  // the browser verifies its tab before mounting a protected surface.
   app.use('/_manatos/rich-text', express.static(richTextAssets));
-  app.use('/configuration', authRouter.requireProtectedPage);
-  app.use('/system-settings', authRouter.requireProtectedPage);
 
   app.use('/_manatos/pages', async (request, response, next) => {
     if (request.method !== 'GET' && request.method !== 'HEAD') {
@@ -129,13 +137,17 @@ export function createNg1HostApp(config: Ng1HostConfig): Express {
     }
   });
 
-  if (config.nodeEnv !== 'production') {
-    app.use((_request, response) => response.sendStatus(404));
-
-    return app;
-  }
-
-  app.use(express.static(config.angularDistRoot));
+  app.use(
+    express.static(config.angularDistRoot, {
+      ...(config.nodeEnv !== 'production'
+        ? {
+            etag: false,
+            lastModified: false,
+            setHeaders: (response) => response.setHeader('Cache-Control', 'no-store'),
+          }
+        : {}),
+    }),
+  );
 
   const indexFile = resolve(config.angularDistRoot, 'index.html');
 
@@ -148,6 +160,7 @@ export function createNg1HostApp(config: Ng1HostConfig): Express {
       return next();
     }
 
+    response.set('Cache-Control', 'no-store');
     const route = resolveUiPageRoute(request.path);
 
     if (!route) {

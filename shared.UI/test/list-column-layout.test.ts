@@ -8,14 +8,16 @@ const columns = [
 ];
 
 describe('shared List column layout policy', () => {
-  it('gives content-bearing columns more room than status and action columns', () => {
+  it('allocates flexible space to content and bounded tracks to compact/action columns', () => {
     const layout = uiListColumnLayout(columns, [
       { name: 'A longer descriptive person or organization name', status: 'Active' },
       { name: 'Another relatively long descriptive name', status: 'Disabled' },
     ]);
     expect(layout.tracks).toContain('fr');
-    expect(layout.tracks).toContain('96px');
-    expect(layout.tracks).toContain('94px');
+    const tracks = layout.tracks.split(/(?<=\)) (?=minmax\()/);
+    expect(tracks).toHaveLength(columns.length);
+    expect(tracks[0]).toContain('fr');
+    expect(tracks.slice(1).every((track) => !track.includes('fr'))).toBe(true);
     expect(layout.minimumWidth).toMatch(/px$/);
   });
 

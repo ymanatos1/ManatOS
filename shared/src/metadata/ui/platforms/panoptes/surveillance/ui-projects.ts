@@ -1,3 +1,4 @@
+import { panoptesOrganizationTab } from './organization.js';
 import type { SysBOUIMetadata } from '../../../types.js';
 import {
   generalTab,
@@ -39,13 +40,19 @@ export const sysBOProjectsUIMetadata: SysBOUIMetadata = {
     common: {
       visibleFields: [
         'name',
-        'contractorCompanyId',
         'customerCompanyId',
+        'contractorCompanyId',
         'assignedToCompanyId',
         'enabled',
       ],
-      filterFields: ['name'],
-      sortableFields: ['name', 'contractorCompanyId', 'customerCompanyId', 'assignedToCompanyId'],
+      filterFields: [
+        'name',
+        'description',
+        'customerCompanyId',
+        'contractorCompanyId',
+        'assignedToCompanyId',
+      ],
+      sortableFields: ['name', 'customerCompanyId', 'contractorCompanyId', 'assignedToCompanyId'],
       addAction: standardAddAction(),
       rowActions: { quickView: standardQuickViewAction('sys-projects') },
     },
@@ -59,8 +66,8 @@ export const sysBOProjectsUIMetadata: SysBOUIMetadata = {
         { kind: 'field', field: 'enabled', span: 4 },
         { kind: 'field', field: 'description', span: 12 },
         { kind: 'field', field: 'instructions', span: 12 },
-        { kind: 'field', field: 'contractorCompanyId' },
         { kind: 'field', field: 'customerCompanyId' },
+        { kind: 'field', field: 'contractorCompanyId' },
         { kind: 'field', field: 'assignedToCompanyId', span: 6 },
         { kind: 'break' },
         { kind: 'field', field: 'validFrom' },
@@ -83,13 +90,14 @@ export const sysBOProjectsUIMetadata: SysBOUIMetadata = {
         visible: { expression: "mode !== 'create'" },
         content: [{ kind: 'collection', collection: 'posts' }],
       }),
+      panoptesOrganizationTab(),
       systemTab(),
     ],
     entryActions: standardEntryActions,
     relatedCollections: {
       locations: {
         label: '@EN.platforms.panoptes.projectLocations.pluralLabel.ProjectLocations',
-        icon: 'geo-alt',
+        icon: 'geo-alt-fill',
         entityKey: 'sys-project-locations',
         source: {
           ...relatedCollectionSource(sysBOProjectLocationsMetadata, 'project'),
@@ -102,7 +110,7 @@ export const sysBOProjectsUIMetadata: SysBOUIMetadata = {
       },
       posts: {
         label: '@EN.platforms.panoptes.posts.pluralLabel.Posts',
-        icon: 'geo-alt',
+        icon: 'pin-map-fill',
         entityKey: 'sys-posts',
         source: {
           ...relatedCollectionSource(sysBOPostsMetadata, 'project'),

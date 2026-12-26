@@ -12,6 +12,7 @@ import {
   Ctx2ApplicationState,
   Ctx2UiListRuntime,
   Ctx2UiEntryPageRuntime,
+  uiEntryOpeningPurpose,
   createMemoryUiStateRuntime,
   runtimeUserWithoutPlatform,
 } from '@manatos/shared-ui';
@@ -115,12 +116,13 @@ test('real native app owns List -> edit Entry physical children; no raw CTX mirr
 
 test('edit and Create route modes use native fields; Save remains governed by existing CTX2 business', async () => {
   for (const mode of ['edit', 'create']) {
+    const recordId = mode === 'create' ? 'new' : ID;
     const state = app();
     let entry;
     try {
       entry = new Ctx2UiEntryPageRuntime(state.nativeRoot, 'sys-applications', undefined, {
         host: 'page',
-        invocation: { purpose: mode, recordId: mode === 'create' ? 'new' : ID },
+        invocation: { purpose: uiEntryOpeningPurpose(recordId), recordId },
         resourcePort: port,
         permissions: { read: true, create: true, update: true },
         enableCreate: true,
@@ -135,9 +137,11 @@ test('edit and Create route modes use native fields; Save remains governed by ex
       state.destroy();
     }
   }
+  assert.equal(uiEntryOpeningPurpose(ID, 'view'), 'view');
   assert.match(
     browser,
-    /const mode =\s*nextEntry\.path === '\/account' \? 'view' : nextEntry\.recordId === 'new' \? 'create' : 'edit';/,
+    /\buiEntryOpeningPurpose\s*\(/,
+    'browser delegates Entry opening intent to the shared policy',
   );
   assert.match(
     browser,

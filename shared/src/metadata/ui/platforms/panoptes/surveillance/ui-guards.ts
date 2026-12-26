@@ -37,7 +37,7 @@ export const sysBOGuardsUIMetadata: SysBOUIMetadata = {
   list: {
     common: {
       visibleFields: ['name', 'principalId', 'employerCompanyId', 'enabled'],
-      filterFields: ['name'],
+      filterFields: ['name', 'description', 'personnelCode', 'employerCompanyId'],
       sortableFields: ['name', 'principalId', 'employerCompanyId'],
       addAction: standardAddAction(),
       rowActions: { quickView: standardQuickViewAction('sys-guards') },

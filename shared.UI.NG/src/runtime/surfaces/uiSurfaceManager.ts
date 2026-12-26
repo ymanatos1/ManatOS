@@ -16,7 +16,8 @@ import {
   observeCtx2PopupExpressionErrors,
   createUiBrowserSurfaceResourcePort,
   observeUiPopupTrigger,
-  uiRelatedEntryPopupPurpose,
+  uiEntryOpeningPurpose,
+  type UiRelatedEntryOpening,
   type Ctx2UiRoot,
   type Ctx2UiSurfaceRuntime,
   type UiEntityInvocationOpening,
@@ -809,12 +810,13 @@ export class NgUiSurfaceManager implements UiSurfaceManager {
     entityKey: string,
     parentLevelPath: string,
     recordId: string,
-    source: Pick<UiEntityInvocationOpening, 'callerField' | 'callerCollection'> = {},
+    source: UiRelatedEntryOpening = {},
   ) {
+    if (recordId === 'new') throw new Error('Invalid related Entry id.');
     return this.openEntry(
       entityKey,
       parentLevelPath,
-      uiRelatedEntryPopupPurpose(source),
+      uiEntryOpeningPurpose(recordId, source.purpose),
       recordId,
       undefined,
       source,

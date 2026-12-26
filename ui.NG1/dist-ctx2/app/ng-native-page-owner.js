@@ -3,7 +3,7 @@
  * Angular List/Entry hosts only present the exact already-mounted runtimes.
  * Never construct a fallback legacy CTX or identify a retired node by path.
  */
-import { Ctx2UiSurfaceRuntime, Ctx2UiListRuntime, Ctx2UiEntryPageRuntime, createUiBrowserSurfaceResourcePort, } from '@manatos/shared-ui';
+import { Ctx2UiSurfaceRuntime, Ctx2UiListRuntime, Ctx2UiEntryPageRuntime, uiEntryOpeningPurpose, createUiBrowserSurfaceResourcePort, } from '@manatos/shared-ui';
 export class NgNativePageOwner {
     root;
     hooks;
@@ -44,7 +44,7 @@ export class NgNativePageOwner {
         // record. The API's record authorization remains authoritative, even when
         // there is no platform and therefore no collection capability projection.
         const ownAccount = route.kind === 'entry' &&
-            route.viewKey === 'quickView' &&
+            route.account === true &&
             !route.retainList &&
             route.entityKey === 'sys-users' &&
             route.recordId !== 'new' &&
@@ -52,10 +52,14 @@ export class NgNativePageOwner {
         if ((route.kind === 'list' && grants?.read !== true) ||
             (route.kind === 'entry' &&
                 !ownAccount &&
-                ((route.recordId === 'new' ? grants?.create !== true : grants?.read !== true) ||
+                (route.account === true ||
+                    (route.recordId === 'new' ? grants?.create !== true : grants?.read !== true) ||
                     (route.retainList && grants?.read !== true)))) {
             throw new Error('Native NG1 Page route is not authorized');
         }
+        const entryIdentity = route.kind === 'entry'
+            ? `${route.entityKey}/${route.recordId}/${route.account ? 'account' : (route.viewKey ?? 'default')}`
+            : null;
         const generation = this.root.sessionGeneration;
         if (this.generation !== generation)
             this.closeAll();
@@ -69,7 +73,7 @@ export class NgNativePageOwner {
         if (this.entry &&
             (!this.entry.isActive ||
                 route.kind !== 'entry' ||
-                this.entryRecord !== `${route.entityKey}/${route.recordId}/${route.viewKey ?? 'default'}` ||
+                this.entryRecord !== entryIdentity ||
                 Boolean(this.list) !== route.retainList))
             this.closeEntry();
         if (route.kind === 'ordinary') {
@@ -116,7 +120,8 @@ export class NgNativePageOwner {
             const permissions = this.root.entityCapabilitiesFor(route.entityKey);
             // Existing Entry requests edit as an opening intent, as before CTX2.
             // Shared.UI resolves the actual mode from this record's API grants after GET.
-            const mode = route.viewKey ? 'view' : route.recordId === 'new' ? 'create' : 'edit';
+            const mode = uiEntryOpeningPurpose(route.recordId, ownAccount ? 'view' : undefined);
+            const viewKey = ownAccount ? 'quickView' : route.viewKey;
             const parent = this.list?.surface;
             const entry = new Ctx2UiEntryPageRuntime(this.root, route.entityKey, undefined, {
                 ...(parent ? { parent } : {}),
@@ -125,7 +130,7 @@ export class NgNativePageOwner {
                     recordId: route.recordId,
                     purpose: mode,
                     presentation: {
-                        ...(route.viewKey ? { view: route.viewKey } : {}),
+                        ...(viewKey ? { view: viewKey } : {}),
                         ...(ownAccount ? { fieldToolsVisible: false, entryLinkTarget: 'page' } : {}),
                     },
                 },
@@ -135,10 +140,10 @@ export class NgNativePageOwner {
                 resourcePort: createUiBrowserSurfaceResourcePort(fetch, () => this.root.currentPlatformId),
                 enableCreate: !ownAccount && permissions.create === true,
                 enableUpdate: mode !== 'view',
-                enableUIViewTransitions: !route.viewKey,
+                enableUIViewTransitions: !viewKey,
             });
             this.entry = entry;
-            this.entryRecord = `${route.entityKey}/${route.recordId}/${route.viewKey ?? 'default'}`;
+            this.entryRecord = entryIdentity;
             // EntryContext registers the physical Entry only when its Angular host
             // has actually mounted. No temporary registration or ancestor fallback.
         }
