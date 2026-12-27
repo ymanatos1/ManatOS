@@ -9,7 +9,7 @@
  * The production UIS still uses the legacy host until the coordinated cutover.
  */
 import { type Ctx2Node, type CtxValue } from '@manatos/shared/context2';
-import { resolveSysBOUIListView } from '@manatos/shared/modern';
+import { isCanonicalGuidFieldValue, resolveSysBOUIListView } from '@manatos/shared/modern';
 import { Ctx2UiRoot } from '../../runtime/ctx2-ui-root.js';
 import { Ctx2UiSurfaceRuntime } from '../../runtime/surface/ctx2-surface-runtime.js';
 import { Ctx2UiEmbeddedRuntime } from '../../runtime/surface/ctx2-embedded-runtime.js';
@@ -39,9 +39,20 @@ import {
   type UiListPageLevel,
 } from './ListContentRuntime.js';
 import { uiListSuperFilterGroups } from './ListSuperFilters.js';
-import { uiListResolvedColumns } from './ListMetadata.js';
+import { uiListFilterFields, uiListResolvedColumns } from './ListMetadata.js';
 import { createUiFieldBehavior } from '../fields/registry.js';
 import type { UiFieldBehavior } from '../fields/field-types.js';
+import { uiEntryFieldPresentation, type UiEntryFieldPresentation } from '../entry/EntryMetadata.js';
+import {
+  referenceCandidateFilter,
+  referenceSelectionRules,
+} from '../entry/reference-selection-rules.js';
+import type { MetadataLanguage } from '@manatos/shared/modern';
+
+export interface UiListReferenceQuickPicker {
+  readonly candidates: NonNullable<UiEntryFieldPresentation['relatedCandidates']>;
+  choose(id: string): boolean;
+}
 
 const ID_KEY = 'id';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -164,6 +175,16 @@ class NativeListContentHost implements UiSurfaceContentContext<UiListPageLevel> 
   readonly #embedded: Ctx2UiEmbeddedRuntime;
   #publishing = false;
   readonly #pendingListeners = new Set<() => void>();
+  // The chosen record may be absent from the source List results after filtering.
+  // Retain one authorized display record per field for this List's lifetime.
+  readonly #filterReferences = new Map<
+    string,
+    {
+      entityKey: string;
+      authorization: number;
+      row: Readonly<Record<string, unknown>>;
+    }
+  >();
   constructor(
     root: Ctx2UiRoot,
     surface: Ctx2UiSurfaceRuntime,
@@ -186,6 +207,8 @@ class NativeListContentHost implements UiSurfaceContentContext<UiListPageLevel> 
   }
   get level(): UiListPageLevel {
     const nodes = this.#surface.nodes;
+    const filterReferences = this.#filterReferences;
+    const authorization = this.#root.authorizationGeneration;
     // List content usually needs only State or Control. A Page with many
     // mounted Cell nodes must not allocate a full layout/row projection just
     // because the query runtime checks a page number or panel flag.
@@ -200,9 +223,31 @@ class NativeListContentHost implements UiSurfaceContentContext<UiListPageLevel> 
         return read(nodes.layout) as UiListPageLevel['layout'];
       },
       get data() {
-        return read(nodes.data) as UiListPageLevel['data'];
+        const data = read(nodes.data) as UiListPageLevel['data'];
+        if (!filterReferences.size) return data;
+        const references = { ...data.references };
+        for (const [field, { entityKey, authorization: granted, row }] of filterReferences) {
+          if (authorization !== granted || data.filters[field] !== row.id) continue;
+          const current = references[entityKey] ?? [];
+          if (!current.some((record) => record.id === row.id))
+            references[entityKey] = [...current, row];
+        }
+        return { ...data, references };
       },
     };
+  }
+  rememberFilterReference(
+    field: string,
+    entityKey: string,
+    row?: Readonly<Record<string, unknown>>,
+  ): void {
+    if (row)
+      this.#filterReferences.set(field, {
+        entityKey,
+        authorization: this.#root.authorizationGeneration,
+        row,
+      });
+    else this.#filterReferences.delete(field);
   }
   subscribe(listener: (level: UiListPageLevel) => void, label: string): () => void {
     if (!this.isActive) return () => {};
@@ -229,6 +274,14 @@ class NativeListContentHost implements UiSurfaceContentContext<UiListPageLevel> 
       );
     } else if (relativePath === 'data.listModel') {
       this.#surface.set(relativePath, value as CtxValue);
+    } else if (relativePath === 'data.filters') {
+      const filters = this.#surface.nodes.data.getChild('filters')!;
+      this.#filterReferences.clear();
+      this.#root.context.mutate('consolidated', () => {
+        for (const child of filters.getChildren()) {
+          if (child.getName() !== 'search') child.delete();
+        }
+      });
     } else if (/^data\.filters\.[A-Za-z][A-Za-z0-9]*$/.test(relativePath)) {
       const key = relativePath.slice('data.filters.'.length);
       const node = this.#surface.nodes.data.getChild('filters')!;
@@ -302,6 +355,13 @@ export interface Ctx2UiListOptions {
   readonly onCreateRequested?: () => void;
 }
 
+export type UiListFilterSelectorOpener = (
+  entityKey: string,
+  parentLevelPath: string,
+  select: (ids: readonly string[]) => Promise<boolean>,
+  invocation: UiEntityInvocationOpening,
+) => void;
+
 export class Ctx2UiListRuntime {
   readonly surface: Ctx2UiSurfaceRuntime;
   readonly content: UiListContentRuntime;
@@ -317,7 +377,7 @@ export class Ctx2UiListRuntime {
   constructor(
     root: Ctx2UiRoot,
     entityKey: string,
-    resourcePort?: UiSurfaceResourcePort,
+    private readonly resourcePort?: UiSurfaceResourcePort,
     options: Ctx2UiListOptions = {},
   ) {
     const metadata = /^[a-z][a-z0-9-]*$/.test(entityKey) ? root.entityUIMetadata(entityKey) : null;
@@ -366,7 +426,11 @@ export class Ctx2UiListRuntime {
           view,
         );
         const list = nodes.state.addChild('list', undefined, null, 'ui-list-state');
-        assignLeaves(list, { ...initial.state.list, selectionMode: selection });
+        assignLeaves(list, {
+          ...initial.state.list,
+          selectionMode: selection,
+          filtersDocked: root.listFiltersDocked,
+        });
         const errors = nodes.state.addChild('embeddedErrors', {});
         const rows = nodes.data.addChild('list', undefined, null, 'ui-list-rows');
         rows.populate([], false, undefined, ID_KEY);
@@ -425,7 +489,9 @@ export class Ctx2UiListRuntime {
       this.embedded = embedded;
       this.embedded.attach(surface);
       this.#host = new NativeListContentHost(root, surface, this.embedded, entityKey);
-      this.content = new UiListContentRuntime(this.#host, resourcePort, root);
+      this.content = new UiListContentRuntime(this.#host, resourcePort, root, (docked) =>
+        root.rememberListFiltersDocked(docked),
+      );
       content = this.content;
       if (surface.recoveryPolicy === 'recoverable' && resourcePort)
         surface.registerRecoveryCapability({
@@ -513,6 +579,9 @@ export class Ctx2UiListRuntime {
   setViewsOpen(value: boolean): void {
     if (this.isActive) this.content.setViewsOpen(value);
   }
+  setSuperFiltersOpen(value: boolean): void {
+    if (this.isActive) this.content.setSuperFiltersOpen(value);
+  }
   selectRow(id: string): boolean {
     if (!this.isActive || !UUID.test(id)) return false;
     const level = this.level;
@@ -595,6 +664,145 @@ export class Ctx2UiListRuntime {
       { type: 'control-input', control: 'text', value, ...(field ? { field } : {}) },
       field,
     );
+  }
+  browseFilterReference(field: string, open: UiListFilterSelectorOpener): void {
+    const scope = this.filterReferenceScope(field);
+    if (!scope || this.surface.hasChild()) return;
+    const { target, filter, active } = scope;
+    const value = this.level.data.filters[field];
+    open(
+      target,
+      this.levelPath,
+      async (ids) => {
+        if (!active() || ids.length > 1) return false;
+        const rows = this.surface.nodes.level.getChild('level')?.getChild('data')?.getChild('list');
+        const row = ids[0] ? rows?.getChild(ids[0]) : undefined;
+        if (ids.length && (!isCanonicalGuidFieldValue(ids[0]) || !row)) return false;
+        return this.commitFilterReference(
+          field,
+          target,
+          ids[0] ?? '',
+          row ? (read(row) as Readonly<Record<string, unknown>>) : undefined,
+        );
+      },
+      {
+        purpose: 'select',
+        callerField: field,
+        behavior: { selection: 'single', allowClear: true, autofocus: true },
+        ...(filter ? { rules: { query: { filter } } } : {}),
+        initialSelection: value ? [value] : [],
+      },
+    );
+  }
+  private filterReferenceDefinition(field: string) {
+    if (!this.isActive) return;
+    const definition = uiListFilterFields(
+      this.#fieldEntityKey,
+      'EN',
+      this.level.state.list.view,
+      this.#root,
+    ).find((filter) => filter.field === field && filter.type === 'reference');
+    if (!definition) return;
+    const behavior = createUiFieldBehavior(this.#fieldEntityKey, field, this.#root);
+    const target = 'targetEntityKey' in behavior ? behavior.targetEntityKey : undefined;
+    if (typeof target !== 'string' || this.#root.entityCapabilitiesFor(target).read !== true)
+      return;
+    const rulesFrom = definition.referenceRulesFrom ?? field;
+    if (rulesFrom !== field) {
+      const ruleField = this.#root.entityMetadata(this.#fieldEntityKey)?.fieldDefinition[rulesFrom];
+      if (ruleField?.type !== 'reference' || ruleField.sensitive) return;
+      const source = createUiFieldBehavior(this.#fieldEntityKey, rulesFrom, this.#root);
+      if (!('targetEntityKey' in source) || source.targetEntityKey !== target) return;
+    }
+    return { target, rulesFrom };
+  }
+  private filterReferenceScope(field: string) {
+    const definition = this.filterReferenceDefinition(field);
+    if (!definition) return;
+    const { target, rulesFrom } = definition;
+    const sourceMetadata = this.#root.entityMetadata(this.#fieldEntityKey);
+    const targetMetadata = this.#root.entityMetadata(target);
+    if (!sourceMetadata || !targetMetadata) return;
+    // A List filter has no edited source record. Resolve the relationship's target rules.
+    const rules = referenceSelectionRules(
+      sourceMetadata,
+      rulesFrom,
+      targetMetadata,
+      {},
+      this.#root,
+    );
+    const filter = referenceCandidateFilter(target, this.#root, rules.predicates);
+    const authorization = this.#root.authorizationGeneration;
+    const active = () => {
+      if (this.#root.authorizationGeneration !== authorization) return false;
+      const current = this.filterReferenceDefinition(field);
+      return current?.target === target && current.rulesFrom === rulesFrom;
+    };
+    return { target, filter, active };
+  }
+  async loadFilterReference(
+    field: string,
+    language: MetadataLanguage,
+  ): Promise<UiListReferenceQuickPicker | undefined> {
+    const scope = this.filterReferenceScope(field);
+    if (!scope || !this.resourcePort) return;
+    const { target, filter, active } = scope;
+    const result = await this.resourcePort.request<{ items: readonly Record<string, unknown>[] }>(
+      {
+        kind: 'sysbo.list',
+        entityKey: target,
+        query: { page: '1', pageSize: '10', ...(filter ? { listExceptions: `!(${filter})` } : {}) },
+      },
+      { shouldContinue: active, expectedUserId: this.#host.savingUserId ?? undefined },
+    );
+    if (!active()) return;
+    const candidates =
+      uiEntryFieldPresentation(
+        this.#fieldEntityKey,
+        field,
+        null,
+        language,
+        undefined,
+        undefined,
+        { [target]: result.items },
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        this.#root,
+        false,
+        true,
+      )?.relatedCandidates ?? [];
+    return {
+      candidates,
+      choose: (id) => {
+        if (!active() || !candidates.some((candidate) => candidate.id === id)) return false;
+        return this.commitFilterReference(
+          field,
+          target,
+          id,
+          result.items.find((row) => row.id === id),
+        );
+      },
+    };
+  }
+  private commitFilterReference(
+    field: string,
+    target: string,
+    value: string,
+    row?: Readonly<Record<string, unknown>>,
+  ): boolean {
+    this.#host.rememberFilterReference(field, target, row);
+    return this.dispatchInteraction(
+      'list-filter-field',
+      {
+        type: 'control-input',
+        control: 'select',
+        field,
+        value,
+      },
+      field,
+    ).handled;
   }
   requestCreate(): void {
     if (this.isActive) this.#effectDispatcher.dispatch([{ type: 'request-create' }]);

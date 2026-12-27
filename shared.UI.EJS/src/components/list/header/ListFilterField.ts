@@ -2,40 +2,51 @@ import { resolveMetadataText } from '@manatos/shared/modern';
 import type { ListNativeRoute } from '../ListNativeInteractions.js';
 import type { MetadataLanguage } from '@manatos/shared/modern';
 import { renderNativeComponent } from '../../native-template.js';
+import {
+  uiListFilterNativeKind,
+  uiListFilterSizing,
+  uiListFilterPresentation,
+  type UiListFilterField,
+  type UiListPageLevel,
+  type UiRuntimeCatalogue,
+} from '@manatos/shared-ui';
+import {
+  mountEntryFieldControls,
+  updateEntryFieldControl,
+} from '../../entry/fields/FieldComponents.js';
 
 /** Concrete List Filter Field: renders its label and native select/input.
  * List native interactions dispatch control changes to ListFilterFieldEmbedded.
  * UIS ownership: one named filter input/selection and its validated field-change intent.
  */
 export function renderListFilterField(
-  filter: {
-    readonly field: string;
-    readonly caption: string;
-    readonly options: readonly { readonly value: string; readonly label: string }[];
-  },
+  filter: UiListFilterField,
   language: MetadataLanguage,
 ): string {
   // Concrete Field chooses its native option/text child; their HTML lives in
   // dedicated templates, not concatenated markup inside this renderer.
-  const control = filter.options.length
-    ? renderNativeComponent(
-        'ListFilterSelect',
-        { Field: filter.field, All: resolveMetadataText('@UIS.ListAll', language) },
-        {
-          Options: filter.options
-            .map((option) =>
-              renderNativeComponent('ListFilterOption', {
-                Value: option.value,
-                Label: option.label,
-              }),
-            )
-            .join(''),
-        },
-      )
-    : renderNativeComponent('ListFilterText', { Field: filter.field });
+  const kind = uiListFilterNativeKind(filter);
+  const control = kind
+    ? ''
+    : filter.options.length
+      ? renderNativeComponent(
+          'ListFilterSelect',
+          { Field: filter.field, All: resolveMetadataText('@UIS.ListAll', language) },
+          {
+            Options: filter.options
+              .map((option) =>
+                renderNativeComponent('ListFilterOption', {
+                  Value: option.value,
+                  Label: option.label,
+                }),
+              )
+              .join(''),
+          },
+        )
+      : renderNativeComponent('ListFilterText', { Field: filter.field });
   return renderNativeComponent(
     'ListFilterField',
-    { Field: filter.field, Caption: filter.caption },
+    { Field: filter.field, Caption: filter.caption, Size: uiListFilterSizing(filter) },
     { Control: control },
   );
 }
@@ -52,45 +63,51 @@ export const listFilterFieldValueRoutes: readonly ListNativeRoute[] = [
   },
 ];
 
-/** Reconcile this filter's native input/select without replacing the focused
- * control. Filter collection/docking remain ListFilter responsibilities; this
- * leaf alone owns its displayed value. Debug here for value/focus drift after
- * canonical #data.filters changes. */
-export function updateListFilterField(panel: HTMLElement, field: string, value: string): void {
-  const node = Array.from(
-    panel.querySelectorAll<HTMLElement>('[data-list-layout="ListFilterField"]'),
-  ).find((candidate) => candidate.dataset['listFilterField'] === field);
-  const control = node?.querySelector<HTMLInputElement | HTMLSelectElement>(
-    '[data-list-filter-name]',
-  );
-  if (control && control !== control.ownerDocument.activeElement && control.value !== value)
-    control.value = value;
-}
-
-/** Localized Field caption/choices are text-only projections of the same controls. */
+/** Reconcile the caption and current value without replacing the native control. */
 export function updateListFilterFieldPresentation(
   panel: HTMLElement,
-  filter: {
-    readonly field: string;
-    readonly caption: string;
-    readonly options: readonly { readonly value: string; readonly label: string }[];
-  },
+  filter: UiListFilterField,
+  entityKey: string,
+  level: UiListPageLevel,
   language: MetadataLanguage,
+  runtime?: UiRuntimeCatalogue,
 ): void {
   const node = Array.from(
     panel.querySelectorAll<HTMLElement>('[data-list-layout="ListFilterField"]'),
   ).find((item) => item.dataset['listFilterField'] === filter.field);
   if (!node) return;
-  if (node.firstChild?.nodeType === 3 && node.firstChild.textContent !== filter.caption)
-    node.firstChild.textContent = filter.caption;
+  const caption = node.querySelector('[data-list-filter-caption]');
+  if (caption && caption.textContent !== `${filter.caption}:`)
+    caption.textContent = `${filter.caption}:`;
+  node.toggleAttribute('data-filter-active', Boolean(level.data.filters[filter.field]?.trim()));
+  const presentation = uiListFilterPresentation(entityKey, filter, level, language, runtime);
+  if (presentation) {
+    if (!node.querySelector('[data-entry-typed-field]')) {
+      const slot = node.ownerDocument.createElement('div');
+      slot.dataset['entryTypedField'] = presentation.type;
+      node.append(slot);
+      mountEntryFieldControls(node);
+      slot
+        .querySelector('[data-entry-control]')
+        ?.setAttribute('data-list-filter-name', filter.field);
+    }
+    updateEntryFieldControl(node, presentation, undefined, runtime);
+    return;
+  }
+  const control = node.querySelector<HTMLInputElement | HTMLSelectElement>(
+    '[data-list-filter-name]',
+  );
+  control?.setAttribute('aria-label', filter.caption);
   const select = node.querySelector<HTMLSelectElement>('select');
-  if (!select) return;
   const labels = new Map(filter.options.map((option) => [option.value, option.label]));
-  for (const option of select.options) {
+  for (const option of select?.options ?? []) {
     const text =
       option.value === ''
         ? resolveMetadataText('@UIS.ListAll', language)
         : labels.get(option.value);
     if (text !== undefined && option.textContent !== text) option.textContent = text;
   }
+  const value = level.data.filters[filter.field] ?? '';
+  if (control && control !== control.ownerDocument.activeElement && control.value !== value)
+    control.value = value;
 }

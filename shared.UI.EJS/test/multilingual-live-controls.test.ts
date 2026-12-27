@@ -10,10 +10,7 @@ import {
 import type { MetadataLanguage } from '@manatos/shared/modern';
 import { EntryContextualHelp } from '../src/components/entry/EntryContextualHelp.js';
 import { updateListAdd } from '../src/components/list/header/ListAdd.js';
-import {
-  updateListFilterField,
-  updateListFilterFieldPresentation,
-} from '../src/components/list/header/ListFilterField.js';
+import { updateListFilterFieldPresentation } from '../src/components/list/header/ListFilterField.js';
 import { updateListPagination } from '../src/components/list/pagination/ListPagination.js';
 import { updateEntryTabs } from '../src/components/entry/EntryTabs.js';
 import {
@@ -113,7 +110,7 @@ describe('EJS1 language-only reconciliation', () => {
       <button data-list-add title="Create new entry"><i></i> Add new</button>
       <div data-list-filter-panel>
         <label data-list-layout="ListFilterField" data-list-filter-field="name">
-          Name<input data-list-filter-name="name" value="draft" />
+          <span data-list-filter-caption>Name</span><input data-list-filter-name="name" value="draft" />
         </label>
       </div>`;
     const add = root.querySelector<HTMLButtonElement>('[data-list-add]')!;
@@ -127,10 +124,11 @@ describe('EJS1 language-only reconciliation', () => {
     const panel = root.querySelector<HTMLElement>('[data-list-filter-panel]')!;
     updateListFilterFieldPresentation(
       panel,
-      { field: 'name', caption: 'Όνομα', options: [] },
+      { field: 'name', caption: 'Όνομα', type: 'email', options: [] },
+      'sys-users',
+      { data: { filters: { name: 'canonical' } } } as unknown as UiListPageLevel,
       'EL',
     );
-    updateListFilterField(panel, 'name', 'canonical');
     expect(root.querySelector('[data-list-add]')).toBe(add);
     expect(add.textContent).toContain('Νέα εγγραφή');
     expect(root.querySelector('[data-list-filter-name]')).toBe(input);

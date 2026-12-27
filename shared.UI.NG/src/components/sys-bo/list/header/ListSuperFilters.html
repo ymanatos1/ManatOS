@@ -1,28 +1,57 @@
 <div
-  class="manatos-list-super-filters"
+  class="manatos-list-super-filter-tool"
   data-list-layout="ListSuperFilters"
   [hidden]="!groups().length"
 >
-  @for (group of groups(); track group.id) {
-  <div
-    class="manatos-list-super-filter-group"
-    role="group"
-    [attr.aria-label]="group.label"
-    [attr.data-list-super-filter-group]="group.id"
+  <button
+    #anchor
+    type="button"
+    class="manatos-list-btn"
+    data-list-toggle-super-filters
+    [attr.title]="label()"
+    [attr.aria-label]="label()"
+    [attr.aria-expanded]="open()"
+    [attr.data-super-filters-active]="active() ? '' : null"
+    (click)="toggle('toggle-panel')"
   >
-    @for (option of group.options; track option.action) {
-    <button
-      type="button"
-      class="manatos-list-btn manatos-list-super-filter"
-      [attr.aria-pressed]="option.selected"
-      [disabled]="option.disabled"
-      [attr.title]="option.label"
-      [attr.aria-label]="option.label"
-      [attr.data-list-super-filter-action]="option.action"
-      (click)="toggle(option.action)"
+    <i class="bi bi-sliders" aria-hidden="true"></i>
+  </button>
+  @if (open() && groups().length) {
+  <div
+    class="manatos-list-super-filters"
+    data-list-super-filter-panel
+    [manatosTransientMenu]="anchor"
+    [onTransientDismiss]="dismiss"
+    role="group"
+    [attr.aria-label]="label()"
+  >
+    <p class="manatos-list-panel-help">{{ help() }}</p>
+    @for (group of groups(); track group.id) {
+    <div
+      class="manatos-list-super-filter-group"
+      role="group"
+      [attr.aria-label]="group.label"
+      [attr.data-list-super-filter-group]="group.id"
     >
-      <i [class]="option.icon" aria-hidden="true"></i>
-    </button>
+      <span class="manatos-list-super-filter-label">{{ group.label }}</span>
+      @for (option of group.options; track option.action) {
+      <button
+        type="button"
+        class="manatos-list-btn manatos-list-super-filter"
+        [attr.aria-pressed]="option.selected"
+        [disabled]="option.disabled"
+        [attr.title]="option.label"
+        [attr.aria-label]="option.label"
+        [attr.data-list-super-filter-action]="option.action"
+        (click)="toggle(option.action)"
+      >
+        <i [class]="option.icon" aria-hidden="true"></i>
+        @if (group.showOptionLabels) {
+        <span>{{ option.label }}</span>
+        }
+      </button>
+      }
+    </div>
     }
   </div>
   }

@@ -118,6 +118,8 @@ export const UIS_TEXT = {
   EntryViewRelatedEntry: { EN: 'View related entry', EL: 'Προβολή σχετικής εγγραφής' },
   ListAddNew: CM_TEXT.AddNew,
   ListAll: { EN: 'All', EL: 'Όλα' },
+  ListClearFilter: { EN: 'Clear filter', EL: 'Εκκαθάριση φίλτρου' },
+  ListClearFilters: { EN: 'Clear all filters', EL: 'Εκκαθάριση όλων των φίλτρων' },
   ListCreateNewEntry: { EN: 'Create new entry', EL: 'Νέα εγγραφή' },
   ListEntries: { EN: 'entries', EL: 'εγγραφές' },
   ListEntryNotEligibleSelection: {
@@ -128,6 +130,20 @@ export const UIS_TEXT = {
   ListUndockFilters: { EN: 'Undock filters', EL: 'Αποδέσμευση φίλτρων' },
   ListOpenFloatingFilters: { EN: 'Open floating filters', EL: 'Άνοιγμα αιωρούμενων φίλτρων' },
   ListFilters: { EN: 'Filters', EL: 'Φίλτρα' },
+  ListFiltersHelp: {
+    EN: 'Filter the list by field values. Use the eraser to clear these filters.',
+    EL: 'Φιλτράρετε τη λίστα με βάση τις τιμές των πεδίων. Χρησιμοποιήστε τη γόμα για εκκαθάριση.',
+  },
+  ListSuperFilters: { EN: 'Super-filters', EL: 'Υπερφίλτρα' },
+  ListSuperFiltersHelp: {
+    EN: 'Choose which categories of entries to show.',
+    EL: 'Επιλέξτε ποιες κατηγορίες εγγραφών θα εμφανίζονται.',
+  },
+  ListSuperFiltersHelpWithPlatforms: {
+    EN: 'Choose which platforms or categories of entries to show.',
+    EL: 'Επιλέξτε από ποιες πλατφόρμες ή κατηγορίες θα εμφανίζονται εγγραφές.',
+  },
+  ListSuperFilterPlatform: { EN: 'Platform', EL: 'Πλατφόρμα' },
   ListFirstPage: { EN: 'First page', EL: 'Πρώτη σελίδα' },
   ListLastPage: { EN: 'Last page', EL: 'Τελευταία σελίδα' },
   ListLoading: { EN: 'Loading…', EL: 'Φόρτωση…' },

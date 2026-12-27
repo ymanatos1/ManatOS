@@ -9,19 +9,47 @@
   >
     <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>
   </button>
-  <button class="manatos-list-btn" type="button" data-list-toggle-filters aria-expanded="false">
-    <i class="bi bi-funnel" aria-hidden="true"></i> __UIS_Label__
-  </button>
-  <div class="manatos-list-filters" hidden data-list-filter-panel>
-    <!-- The dock action is owned by ListFilter, not fabricated by List on updates. -->
+  <div class="manatos-list-filter-toggles">
+    <!-- UIS:SuperFilters -->
     <button
+      class="manatos-list-btn position-relative"
       type="button"
-      class="manatos-list-filter-dock"
-      data-list-filter-dock
-      aria-label="__UIS_Label__"
+      data-list-toggle-filters
+      aria-expanded="false"
     >
-      <i class="bi bi-layout-sidebar-inset" aria-hidden="true"></i>
+      <i class="bi bi-funnel" aria-hidden="true"></i>
+      <span data-list-filter-label>__UIS_Label__</span>
+      <span
+        class="badge rounded-pill bg-primary position-absolute top-0 start-100 translate-middle"
+        data-list-filter-count
+        aria-hidden="true"
+        hidden
+      ></span>
     </button>
+  </div>
+  <div class="manatos-list-filters" hidden data-list-filter-panel>
+    <div class="manatos-list-filter-actions">
+      <button
+        class="manatos-list-filter-dock"
+        type="button"
+        data-list-filter-clear
+        title="__UIS_Clear__"
+        aria-label="__UIS_Clear__"
+        disabled
+      >
+        <i class="bi bi-eraser-fill" aria-hidden="true"></i>
+      </button>
+      <!-- The dock action is owned by ListFilter, not fabricated by List on updates. -->
+      <button
+        type="button"
+        class="manatos-list-filter-dock"
+        data-list-filter-dock
+        aria-label="__UIS_Label__"
+      >
+        <i class="bi bi-layout-sidebar-inset" aria-hidden="true"></i>
+      </button>
+    </div>
+    <p class="manatos-list-panel-help" data-list-filter-help>__UIS_Help__</p>
     <!-- UIS: one ListFilterField child per declared canonical filter -->
   </div>
 </div>

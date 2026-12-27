@@ -65,6 +65,7 @@ describe('registered Field policy contract', () => {
           const ui = root.entityUIMetadata(key)!;
           return {
             ...ui,
+            superFilters: [],
             list: {
               common: { ...ui.list.common, filterFields: fields },
               views: { main: { label: 'Fixture' } },

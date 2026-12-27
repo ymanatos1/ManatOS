@@ -16,15 +16,16 @@ import { FieldToolsMenu } from './FieldToolsMenu';
   templateUrl: './FieldControlShell.html',
 })
 export class FieldControlShell {
-  private readonly catalogueOwner = inject(EntryContext);
+  private readonly catalogueOwner = inject(EntryContext, { optional: true });
   readonly field = input.required<UiEntryFieldPresentation>();
   protected readonly hasTools = computed(
     () =>
+      !this.field().filterUsage &&
       this.field().presentation?.toolsPlacement !== 'label-end' &&
       createUiFieldBehavior(
         this.field().entityKey,
         this.field().field,
-        this.catalogueOwner.runtimeCatalogue(),
+        this.catalogueOwner?.runtimeCatalogue(),
       ).control.tools.length > 0,
   );
 }

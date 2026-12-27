@@ -58,7 +58,7 @@ export abstract class EntryFieldComponent {
               '.manatos-form-field-heading [data-entry-field-tools-slot]',
             )
         : this.root.querySelector<HTMLElement>('[data-entry-field-tools-slot]');
-    if (slot) mountFieldToolsMenu(slot, field, runtime);
+    if (slot && !field.filterUsage) mountFieldToolsMenu(slot, field, runtime);
     const key = `${field.entityKey}.${field.field}`;
     if (this.behaviorKey !== key) {
       this.behavior = createUiFieldBehavior(field.entityKey, field.field, runtime);
@@ -95,6 +95,13 @@ export abstract class EntryFieldComponent {
       if (this.localEdits.get(input)?.recovered) this.localEdits.delete(input);
       return;
     }
+    if (
+      field.filterUsage &&
+      input === input.ownerDocument.activeElement &&
+      this.hasProjection &&
+      Object.is(field.value, this.projectedValue)
+    )
+      return;
     const edit = this.localEdits.get(input);
     if (!field.readOnly && this.composing === input) {
       if (

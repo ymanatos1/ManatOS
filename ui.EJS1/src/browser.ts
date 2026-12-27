@@ -2093,6 +2093,7 @@ async function refreshPagePresentation(
   }
   if (nextEntityKey && !mountedListPage) {
     const candidate = mountCtx2ListPageHost(document, state.nativeRoot, nextEntityKey, language, {
+      openFilterSelector: (...args) => authSurfaceHost.openListSelector(...args),
       canCreate: () =>
         state.entityCapabilitiesFor(nextEntityKey).create === true && accountSession.authenticated,
       onCreateRequested: () => {

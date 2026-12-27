@@ -45,7 +45,10 @@ export interface UiListSuperFilterGroup {
   readonly restrictToOptions: boolean;
   readonly visible: boolean;
   readonly activeWhen?: SysBOUISuperFilterCondition;
-  readonly options: readonly (UiListSuperFilterOption & { readonly selected: boolean })[];
+  readonly options: readonly (UiListSuperFilterOption & {
+    readonly selected: boolean;
+    readonly initialSelected?: boolean;
+  })[];
 }
 
 const platformDefinitions: readonly UiListSuperFilterDefinition[] = [
@@ -231,7 +234,15 @@ export function uiListSuperFilterGroups(
       },
     ];
   });
-  return updateDependentGroups(groups.map((group) => applyInvocationFilter(group, filter)));
+  return updateDependentGroups(
+    groups.map((group) => {
+      const scoped = applyInvocationFilter(group, filter);
+      return {
+        ...scoped,
+        options: scoped.options.map((option) => ({ ...option, initialSelected: option.selected })),
+      };
+    }),
+  );
 }
 
 /** Only user selections are persisted. Recalculate visibility and predicates
@@ -249,15 +260,15 @@ export function restoreUiListSuperFilterSelections(
 ): readonly UiListSuperFilterGroup[] {
   if (
     !Array.isArray(selections) ||
-    groups.length !== selections.length ||
-    new Set(selections.map((item) => item.id)).size !== selections.length
+    new Set(selections.map((item) => item.id)).size !== selections.length ||
+    selections.some((item) => !groups.some((group) => group.id === item.id))
   )
     throw new Error('List recovery filter metadata changed');
   return updateDependentGroups(
     groups.map((group) => {
       const saved = selections.find((item) => item.id === group.id);
+      if (!saved) return group;
       if (
-        !saved ||
         !Array.isArray(saved.selected) ||
         new Set(saved.selected).size !== saved.selected.length ||
         saved.selected.some(
@@ -381,7 +392,14 @@ export function uiListSuperFilterPresentation(
     .filter((group) => group.visible)
     .map((group) => ({
       id: group.id,
-      label: resolveMetadataText(group.label, language),
+      label: resolveMetadataText(
+        group.id === 'platform' ? '@UIS.ListSuperFilterPlatform' : group.label,
+        language,
+      ),
+      showOptionLabels:
+        group.id === 'platform' ||
+        group.options.some((option) => !option.icon || !/^[a-z][a-z0-9-]*$/.test(option.icon)) ||
+        new Set(group.options.map((option) => option.icon)).size < group.options.length,
       options: group.options.map((option, index) => ({
         action: `${group.id}:${index}`,
         label: resolveMetadataText(option.label, language),
@@ -390,7 +408,29 @@ export function uiListSuperFilterPresentation(
             ? `bi bi-${option.icon}`
             : 'bi bi-funnel',
         selected: option.selected,
-        disabled: option.disabled === true,
+        disabled: !group.visible || option.disabled === true,
       })),
     }));
+}
+
+export function uiListSuperFiltersHelp(
+  visibleGroups: readonly Pick<UiListSuperFilterGroup, 'id'>[],
+  language: MetadataLanguage,
+): string {
+  return resolveMetadataText(
+    visibleGroups.some((group) => group.id === 'platform')
+      ? '@UIS.ListSuperFiltersHelpWithPlatforms'
+      : '@UIS.ListSuperFiltersHelp',
+    language,
+  );
+}
+
+export function uiListHasActiveSuperFilters(groups: readonly UiListSuperFilterGroup[]): boolean {
+  return groups.some(
+    (group) =>
+      group.visible &&
+      group.options.some(
+        (option) => !option.disabled && option.selected !== (option.initialSelected ?? true),
+      ),
+  );
 }

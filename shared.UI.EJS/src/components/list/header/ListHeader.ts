@@ -14,8 +14,7 @@ export function renderListHeader(language: MetadataLanguage = 'EN'): string {
       CountLabel: uiListCountLabel(0, language),
     },
     {
-      SuperFilters: renderListSuperFilters(),
-      Filter: renderListFilter(language),
+      Filter: renderListFilter(language, renderListSuperFilters()),
       Views: renderListViews(language),
       Search: renderListSearch(language),
       Add: renderListAdd(language),

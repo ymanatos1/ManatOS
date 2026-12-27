@@ -10,6 +10,7 @@ import {
 
 export const sysBOLicensesUIMetadata: SysBOUIMetadata = {
   key: 'sys-licenses',
+  superFilters: ['licensedPlatformId', 'status'],
 
   // ---------------------------------------------------------------------------
   // UI VIEWS — full editor plus the standard declarative read-only Quick View.

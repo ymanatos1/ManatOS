@@ -15,31 +15,60 @@
   >
     <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>
   </button>
-  <button
-    type="button"
-    class="manatos-list-btn"
-    #filterToggle
-    data-list-toggle-filters
-    [attr.aria-expanded]="context.level()?.state?.list?.filtersVisible ?? false"
-    (click)="toggle()"
-  >
-    <i class="bi bi-funnel" aria-hidden="true"></i> {{ uiText('ListFilters', context.language()) }}
-  </button>
-  @if (context.level()?.state?.list?.filtersVisible) {
-  <div #filterPanel class="manatos-list-filters" data-list-filter-panel>
+  <div class="manatos-list-filter-toggles">
+    <ng-content select="manatos-list-super-filters" />
+    @if (context.filterFields().length || filterCount()) {
     <button
       type="button"
-      class="manatos-list-filter-dock"
-      data-list-filter-dock
-      [attr.aria-label]="context.level()?.state?.list?.filtersDocked ? 'Undock filters' : 'Dock filters'"
-      [attr.title]="context.level()?.state?.list?.filtersDocked ? 'Open floating filters' : 'Dock filters'"
-      (click)="changeDock()"
+      class="manatos-list-btn position-relative"
+      #filterToggle
+      data-list-toggle-filters
+      [attr.data-filters-active]="filterCount() ? '' : null"
+      [attr.aria-label]="filterCount() ? uiText('ListFilters', context.language()) + ' (' + filterCount() + ')' : null"
+      [attr.aria-expanded]="context.level()?.state?.list?.filtersVisible ?? false"
+      (click)="toggle()"
     >
-      <i
-        [class]="context.level()?.state?.list?.filtersDocked ? 'bi bi-arrows-angle-contract' : 'bi bi-layout-sidebar-inset'"
+      <i class="bi bi-funnel" aria-hidden="true"></i> {{ uiText('ListFilters', context.language())
+      }} @if (filterCount(); as count) {
+      <span
+        class="badge rounded-pill bg-primary position-absolute top-0 start-100 translate-middle"
         aria-hidden="true"
-      ></i>
+        >{{ count }}</span
+      >
+      }
     </button>
+    }
+  </div>
+  @if (context.level()?.state?.list?.filtersVisible && (context.filterFields().length ||
+  filterCount())) {
+  <div #filterPanel class="manatos-list-filters" data-list-filter-panel>
+    <div class="manatos-list-filter-actions">
+      <button
+        class="manatos-list-filter-dock"
+        type="button"
+        data-list-filter-clear
+        [attr.title]="uiText('ListClearFilters', context.language())"
+        [attr.aria-label]="uiText('ListClearFilters', context.language())"
+        [disabled]="!filterCount()"
+        (click)="clearFilters()"
+      >
+        <i class="bi bi-eraser-fill" aria-hidden="true"></i>
+      </button>
+      <button
+        type="button"
+        class="manatos-list-filter-dock"
+        data-list-filter-dock
+        [attr.aria-label]="uiText(context.level()?.state?.list?.filtersDocked ? 'ListUndockFilters' : 'ListDockFilters', context.language())"
+        [attr.title]="uiText(context.level()?.state?.list?.filtersDocked ? 'ListOpenFloatingFilters' : 'ListDockFilters', context.language())"
+        (click)="changeDock()"
+      >
+        <i
+          [class]="context.level()?.state?.list?.filtersDocked ? 'bi bi-x' : 'bi bi-layout-sidebar-inset'"
+          aria-hidden="true"
+        ></i>
+      </button>
+    </div>
+    <p class="manatos-list-panel-help">{{ uiText('ListFiltersHelp', context.language()) }}</p>
     @for (filter of context.filterFields(); track filter.field) {
     <manatos-list-filter-field [filter]="filter" />
     }

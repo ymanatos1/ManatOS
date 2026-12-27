@@ -3,7 +3,8 @@ import type {
   UiEmbeddedLayoutWriter,
   UiSemanticLayoutNode,
 } from '../../../runtime/component.js';
-import { uiListFilterFields } from '../ListMetadata.js';
+import { uiListFilterFields, uiListFilterNativeKind } from '../ListMetadata.js';
+import { isCanonicalGuidFieldValue } from '@manatos/shared/modern';
 import { ListEmbeddedBase, type UiListEffect } from './base.js';
 
 /** One metadata Field owns its filter control and allowed input interpretation.
@@ -16,15 +17,22 @@ export class ListFilterFieldEmbedded extends ListEmbeddedBase {
 
   handleControl(event: UiEmbeddedControlEvent): UiListEffect | null {
     const field = this.definition.field;
-    if (!field || event.field !== field || event.value.length > 512) return null;
+    if (!field || event.field !== field) return null;
     const view = this.context().readStatus<{ view?: string }>()?.view ?? 'main';
+    const definition = uiListFilterFields(
+      this.definition.entityKey,
+      'EN' /* Language-neutral identities; only display labels are localized by adapters. */,
+      view,
+      this.runtimeCatalogue(),
+    ).find((candidate) => candidate.field === field);
+    if (!definition || event.value.length > (definition.maxLength ?? 512)) return null;
+    if (event.value && definition.type === 'reference' && !isCanonicalGuidFieldValue(event.value))
+      return null;
     if (
-      !uiListFilterFields(
-        this.definition.entityKey,
-        'EN' /* Language-neutral identities; only display labels are localized by adapters. */,
-        view,
-        this.runtimeCatalogue(),
-      ).some((candidate) => candidate.field === field)
+      event.value &&
+      definition.options.length &&
+      uiListFilterNativeKind(definition) === 'enum' &&
+      !definition.options.some((option) => option.value === event.value)
     )
       return null;
     return { type: 'set-filter', field, value: event.value };

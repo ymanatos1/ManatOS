@@ -5,6 +5,7 @@ import {
   type UiEntryFieldPresentation,
 } from '@manatos/shared-ui';
 import { EntryContext } from '../entry/EntryContext';
+import { FILTER_FIELD_OWNER } from './FilterFieldOwner';
 
 /**
  * Generic native -> UIS event TRANSPORT, deliberately opt-in on an actual
@@ -19,6 +20,7 @@ import { EntryContext } from '../entry/EntryContext';
   selector: '[manatosNativeFieldInteraction]',
   standalone: true,
   host: {
+    '[attr.data-list-filter-name]': 'filterName()',
     '(input)': 'forward($event)',
     '(change)': 'forward($event)',
     '(keydown)': 'forward($event)',
@@ -32,18 +34,36 @@ import { EntryContext } from '../entry/EntryContext';
 })
 export class NativeFieldInteraction {
   readonly manatosNativeFieldInteraction = input.required<UiEntryFieldPresentation>();
-  private readonly entry = inject(EntryContext);
+  private readonly entry = inject(EntryContext, { optional: true });
+  private readonly filterOwner = inject(FILTER_FIELD_OWNER, { optional: true });
   private readonly element = inject<ElementRef<HTMLElement>>(ElementRef);
 
+  protected filterName(): string | null {
+    const field = this.manatosNativeFieldInteraction();
+    return field.filterUsage && field.type !== 'reference' ? field.field : null;
+  }
+
   protected forward(native: Event): void {
+    const field = this.manatosNativeFieldInteraction();
+    if (field.filterUsage) {
+      const control = native.target;
+      if (
+        native.type === 'change' &&
+        !field.readOnly &&
+        (control instanceof HTMLInputElement || control instanceof HTMLSelectElement)
+      )
+        this.filterOwner?.change(field.field, control.value);
+      return;
+    }
     const facts = uiNativeFieldInteraction(native);
     if (!facts) return;
-    const field = this.manatosNativeFieldInteraction();
+    const entry = this.entry;
+    if (!entry) return;
     if (facts.type === 'control-input' && field.readOnly) return;
     const tab = this.element.nativeElement.closest<HTMLElement>('[data-entry-tab-index]');
     const index = tab ? Number(tab.dataset['entryTabIndex']) : NaN;
     dispatchUiNativeComponentEvent(native, field.field, facts, (_target, interaction) =>
-      this.entry.dispatchFieldInteraction(
+      entry.dispatchFieldInteraction(
         field.field,
         interaction,
         field.layoutId,

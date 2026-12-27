@@ -13,6 +13,7 @@ import {
   multilingual,
   type UiListPageLevel,
   type UiFieldBehavior,
+  type UiListFilterSelectorOpener,
   uiListHideEmptyToolbarActions,
   uiListHasActiveFilters,
 } from '@manatos/shared-ui';
@@ -150,11 +151,20 @@ export class ListContext {
   dispatchControl(kind: string, value: string, field?: string): void {
     this.runtime?.dispatchControl(kind, value, field);
   }
+  async loadFilterReference(field: string, language: MetadataLanguage) {
+    return this.runtime?.loadFilterReference(field, language);
+  }
+  browseFilterReference(field: string, open: UiListFilterSelectorOpener): void {
+    this.runtime?.browseFilterReference(field, open);
+  }
   setFiltersVisible(value: boolean): void {
     this.runtime?.setFiltersVisible(value);
   }
   setViewsOpen(value: boolean): void {
     this.runtime?.setViewsOpen(value);
+  }
+  setSuperFiltersOpen(value: boolean): void {
+    this.runtime?.setSuperFiltersOpen(value);
   }
   setFiltersDocked(value: boolean): void {
     this.runtime?.setFiltersDocked(value);

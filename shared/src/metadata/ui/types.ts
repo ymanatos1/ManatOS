@@ -78,6 +78,8 @@ export interface SysBOUIListMetadata {
   label?: string;
   visibleFields: readonly string[];
   filterFields: readonly string[];
+  /** Reuse another reference field's candidate rules for a List filter with the same target. */
+  referenceFilterRulesFrom?: Readonly<Record<string, string>>;
   sortableFields: readonly string[];
   addAction: SysBOUIAddActionMetadata;
 

@@ -1,10 +1,19 @@
 <!-- ListFilterField template: one named filter input/selection and its validated field-change intent. -->
-<label data-list-layout="ListFilterField" [attr.data-list-filter-field]="filter().field">
-  {{ filter().caption }} @if (filter().options.length > 0) {
+<div
+  data-list-layout="ListFilterField"
+  [attr.data-list-filter-field]="filter().field"
+  [attr.data-filter-size]="sizing()"
+  [attr.data-filter-active]="context.level()?.data?.filters?.[filter().field]?.trim() ? '' : null"
+>
+  <span data-list-filter-caption>{{ filter().caption }}:</span>
+  @if (presentation(); as field) {
+  <ng-container *ngComponentOutlet="controlType(); inputs: { field: field }" />
+  } @else if (filter().options.length > 0) {
   <select
     [attr.data-list-filter-name]="filter().field"
     [value]="context.level()?.data?.filters?.[filter().field] ?? ''"
-    (change)="change($event)"
+    [attr.aria-label]="filter().caption"
+    (change)="changeNative($event)"
   >
     <option value="">{{ uiText('ListAll', context.language()) }}</option>
     @for (option of filter().options; track option.value) {
@@ -16,7 +25,8 @@
     type="text"
     [attr.data-list-filter-name]="filter().field"
     [value]="context.level()?.data?.filters?.[filter().field] ?? ''"
-    (change)="change($event)"
+    [attr.aria-label]="filter().caption"
+    (change)="changeNative($event)"
   />
   }
-</label>
+</div>

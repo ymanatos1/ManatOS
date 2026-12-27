@@ -19,10 +19,12 @@ import type {
 export type UiListEffect = UiEmbeddedEffect &
   (
     | { readonly type: 'refresh-list' }
+    | { readonly type: 'clear-filters' }
     | { readonly type: 'request-create' }
     | { readonly type: 'filters-visible'; readonly value: boolean }
     | { readonly type: 'filters-docked'; readonly value: boolean }
     | { readonly type: 'views-open'; readonly value: boolean }
+    | { readonly type: 'super-filters-open'; readonly value: boolean }
     | { readonly type: 'toggle-super-filter'; readonly groupId: string; readonly index: number }
     | { readonly type: 'set-filter'; readonly field: string; readonly value: string }
     | { readonly type: 'set-search'; readonly value: string }

@@ -325,6 +325,7 @@ export class EjsUiSurfaceManager implements UiSurfaceManager {
       this.initialFontScalePercent,
       nativeParent ?? undefined,
       invocation,
+      (...args) => this.openListSelector(...args),
     );
     const close = (): void => {
       const index = this.listSelectors.indexOf(popup);

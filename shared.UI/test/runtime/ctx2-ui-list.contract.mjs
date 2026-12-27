@@ -543,6 +543,7 @@ test('15D sort/filter/view validation comes from legacy List policy, not a secon
     if (!ui || key !== 'sys-users') return ui;
     return {
       ...ui,
+      superFilters: [],
       list: {
         common: { ...ui.list.common, sortableFields: ['name'], filterFields: ['role'] },
         views: {
@@ -897,6 +898,61 @@ function superFilterUser(platforms) {
     ),
   );
 }
+
+test('List reference filters use an authorized selector and submit the selected ID', async () => {
+  const root = owner();
+  const source = pending();
+  const candidates = pending();
+  root.selectPlatform(MANATOS_COMPANY.platforms.find((platform) => platform.id === 'panoptes'));
+  root.setUser(superFilterUser(['panoptes']));
+  const list = new Ctx2UiListRuntime(root, 'sys-principals', source.port);
+  let picker;
+  let select;
+  try {
+    list.browseFilterReference('parentId', (key, path, onSelected, invocation) => {
+      assert.equal(path, list.levelPath);
+      assert.equal(key, 'sys-principals');
+      assert.equal(invocation.behavior.allowClear, true);
+      select = onSelected;
+      picker = new Ctx2UiListRuntime(root, key, candidates.port, {
+        host: 'popup',
+        parent: list.surface,
+        invocation,
+      });
+    });
+    assert.ok(picker);
+    candidates.requests[0].resolve(page([row(A, 'Parent')]));
+    await tick();
+    assert.equal(await select([B]), false);
+    assert.equal(await select([A]), true);
+    assert.equal(source.requests.at(-1).request.query['filter.parentId'], A);
+    assert.equal(list.level.data.references['sys-principals'][0].id, A);
+    assert.equal(await select([]), true);
+    assert.equal(list.level.data.filters.parentId, '');
+    assert.equal(source.requests.at(-1).request.query['filter.parentId'], undefined);
+  } finally {
+    close(root, list, ...[picker].filter(Boolean));
+  }
+});
+
+test('List docking preference survives navigation and resets with the principal', () => {
+  const root = owner();
+  root.selectPlatform(MANATOS_COMPANY.platforms.find((platform) => platform.id === 'panoptes'));
+  root.setUser(superFilterUser(['panoptes']));
+  const first = new Ctx2UiListRuntime(root, 'sys-users');
+  first.setFiltersDocked(true);
+  first.dispose();
+  const second = new Ctx2UiListRuntime(root, 'sys-principals');
+  try {
+    assert.equal(second.level.state.list.filtersDocked, true);
+    assert.equal(second.level.state.list.filtersVisible, false);
+    root.setUser(null);
+    assert.equal(root.listFiltersDocked, false);
+  } finally {
+    close(root, second);
+  }
+});
+
 function superFilterRoot(platforms = ['protocrm', 'panoptes']) {
   const root = owner();
   root.selectPlatform(MANATOS_COMPANY.platforms.find((p) => p.id === 'panoptes'));

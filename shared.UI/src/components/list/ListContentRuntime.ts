@@ -13,7 +13,12 @@ import {
   standardListRefreshViewVisible,
   type CompiledExpression,
 } from '@manatos/shared/modern';
-import { uiListAvailableViews, uiListResolvedColumns, uiListFilterFields } from './ListMetadata.js';
+import {
+  uiListAvailableViews,
+  uiListResolvedColumns,
+  uiListFilterFields,
+  uiListSupersededFilterFields,
+} from './ListMetadata.js';
 import { EntityListRuntime } from './data/entity-list-runtime.js';
 import { entityListQueryParams } from './data/entity-list-query.js';
 import type {
@@ -61,6 +66,7 @@ export interface UiListPageLevel {
       superFilters?: readonly UiListSuperFilterGroup[];
       filtersVisible: boolean;
       filtersDocked: boolean;
+      superFiltersOpen?: boolean;
       viewsOpen: boolean;
       view: string;
       page: number;
@@ -107,6 +113,7 @@ export function initializeList(
         superFilters,
         filtersVisible: false,
         filtersDocked: false,
+        superFiltersOpen: false,
         viewsOpen: false,
         view,
         page: 1,
@@ -202,6 +209,7 @@ export class UiListContentRuntime {
     private readonly host: UiSurfaceContentContext<UiListPageLevel>,
     private readonly resourcePort?: UiSurfaceResourcePort,
     private readonly runtime?: UiRuntimeCatalogue,
+    private readonly rememberFiltersDocked?: (docked: boolean) => void,
   ) {
     const invocation = host.level.control.invocation;
     const entityKey = uiInvocationEntityKey(invocation.entityName);
@@ -302,13 +310,36 @@ export class UiListContentRuntime {
   }
   /** One atomic state update keeps floating List panels mutually exclusive. */
   setFiltersVisible(value: boolean): void {
-    this.publishListState({ filtersVisible: value, ...(value ? { viewsOpen: false } : {}) });
+    this.publishListState({
+      filtersVisible: value,
+      ...(value ? { viewsOpen: false, superFiltersOpen: false } : {}),
+    });
   }
   setViewsOpen(value: boolean): void {
-    this.publishListState({ viewsOpen: value, ...(value ? { filtersVisible: false } : {}) });
+    this.publishListState({
+      viewsOpen: value,
+      ...(value ? { filtersVisible: false, superFiltersOpen: false } : {}),
+    });
+  }
+  setSuperFiltersOpen(value: boolean): void {
+    this.publishListState({
+      superFiltersOpen: value,
+      ...(value
+        ? {
+            viewsOpen: false,
+            ...(!this.level.state.list.filtersDocked ? { filtersVisible: false } : {}),
+          }
+        : {}),
+    });
   }
   setFiltersDocked(value: boolean): void {
-    this.publishListState({ filtersDocked: value, filtersVisible: true, viewsOpen: false });
+    this.rememberFiltersDocked?.(value);
+    this.publishListState({
+      filtersDocked: value,
+      filtersVisible: true,
+      viewsOpen: false,
+      superFiltersOpen: false,
+    });
   }
   /** One request owns the entire query result. Never publish stale rows or paging. */
   private async loadQuery(
@@ -602,7 +633,7 @@ export class UiListContentRuntime {
       superFilters,
       filtersVisible,
       filtersDocked,
-    } = state;
+    } = this.currentRecoveryFilters(state);
     if (
       typeof view !== 'string' ||
       !uiListAvailableViews(entity, 'EN', this.runtime).some((item) => item.key === view) ||
@@ -702,8 +733,32 @@ export class UiListContentRuntime {
       !this.initialSelectionPending &&
       this.level.state.list.loadSucceeded &&
       !this.level.state.list.loading &&
-      equivalentCalculatedValue(this.recoveryState(), state)
+      equivalentCalculatedValue(this.recoveryState(), this.currentRecoveryFilters(state))
     );
+  }
+
+  /** Older Lists can contain an ordinary enum filter now owned by Super-filters. */
+  private currentRecoveryFilters(state: UiRecoveryRecord): UiRecoveryRecord {
+    const filters = state.filters;
+    if (
+      !filters ||
+      typeof filters !== 'object' ||
+      Array.isArray(filters) ||
+      filters instanceof Blob
+    )
+      return state;
+    const entityKey = uiInvocationEntityKey(this.level.control.invocation.entityName);
+    if (!entityKey) return state;
+    const superseded = uiListSupersededFilterFields(entityKey, this.runtime);
+    return {
+      ...state,
+      filters: Object.fromEntries(
+        Object.entries(filters).filter(
+          ([field, value]) =>
+            !superseded.has(field) || typeof value !== 'string' || value.length > 512,
+        ),
+      ),
+    };
   }
 
   private publishListState(change: Partial<UiListPageLevel['state']['list']>): void {
@@ -782,6 +837,12 @@ export class UiListContentRuntime {
       if (this.queryRuntime) void this.loadQuery((engine) => engine.setFilter(name, value, true));
     }
   }
+  clearFilters(): void {
+    if (this.disposed || !uiListHasPanelFilters(this.level)) return;
+    this.host.set('data.filters', { search: this.level.data.filters['search'] ?? '' });
+    if (this.queryRuntime)
+      void this.loadQuery((engine) => engine.setQuery({ page: 1, filters: {} }, true));
+  }
   dispose(): void {
     this.disposed = true;
     this.requestVersion++;
@@ -800,6 +861,7 @@ export function createUiListEffectDispatcher(
 ): UiEmbeddedEffectDispatcher<UiListEffect> {
   return new UiEmbeddedEffectDispatcher<UiListEffect>()
     .register('refresh-list', () => content.refresh())
+    .register('clear-filters', () => content.clearFilters())
     .register('request-create', () => {
       if (hostKind === 'page' && selectionMode === 'none' && canCreate?.() === true)
         onCreateRequested?.();
@@ -807,6 +869,7 @@ export function createUiListEffectDispatcher(
     .register('filters-visible', (effect) => content.setFiltersVisible(effect.value))
     .register('filters-docked', (effect) => content.setFiltersDocked(effect.value))
     .register('views-open', (effect) => content.setViewsOpen(effect.value))
+    .register('super-filters-open', (effect) => content.setSuperFiltersOpen(effect.value))
     .register('toggle-super-filter', (effect) =>
       content.toggleSuperFilter(effect.groupId, effect.index),
     )
@@ -842,11 +905,21 @@ export function uiListHideEmptyToolbarActions(level: UiListPageLevel | null): bo
 export function uiListHasActiveFilters(level: UiListPageLevel | null): boolean {
   return (
     !!level &&
-    (Object.entries(level.data.filters).some(
-      ([key, value]) => key !== 'search' && Boolean(value),
-    ) ||
+    (uiListHasPanelFilters(level) ||
       (level.state.list.superFilters ?? []).some(
         (group) => group.visible && group.options.some((option) => !option.selected),
       ))
   );
+}
+
+export function uiListHasPanelFilters(level: UiListPageLevel | null): boolean {
+  return uiListPanelFilterCount(level) > 0;
+}
+
+export function uiListPanelFilterCount(level: UiListPageLevel | null): number {
+  return level
+    ? Object.entries(level.data.filters).filter(
+        ([key, value]) => key !== 'search' && Boolean(value.trim()),
+      ).length
+    : 0;
 }

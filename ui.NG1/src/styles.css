@@ -1,3 +1,5 @@
+@import '../../shared.UI/src/pages/entities/ListFilters.css';
+
 :root {
   font-family: var(
     --bs-font-sans-serif,

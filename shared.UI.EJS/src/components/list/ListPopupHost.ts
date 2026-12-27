@@ -34,6 +34,7 @@ export class ListPopupHost {
     private readonly initialFontScalePercent: () => number,
     private readonly nativeParent: Ctx2UiSurfaceRuntime,
     private readonly invocation: UiEntityInvocationOpening,
+    private readonly openFilterSelector?: import('@manatos/shared-ui').UiListFilterSelectorOpener,
   ) {
     this.language = language;
     this.levelPath = `${parentLevelPath}.level`;
@@ -80,6 +81,7 @@ export class ListPopupHost {
       this.mounted = mountCtx2ListPageHost(dialog, this.tree, this.entityKey, this.language, {
         ...callbacks,
         parent: this.nativeParent,
+        openFilterSelector: this.openFilterSelector,
       });
       if (this.mounted.nativeSurface?.levelPath !== this.levelPath)
         throw new Error('Native List Popup physical owner path mismatch.');

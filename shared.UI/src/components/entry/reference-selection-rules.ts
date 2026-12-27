@@ -5,6 +5,25 @@ import {
   type SysBOFieldMetadata,
 } from '@manatos/shared/modern';
 import type { UiRuntimeCatalogue } from '../../runtime/ctx2-ui-root.js';
+import { uiReferencePlatformExceptions } from '../list/ListSuperFilters.js';
+
+/** Use the same candidate scope for the shortlist query and the List invocation. */
+export function referenceCandidateFilter(
+  targetKey: string,
+  runtime: UiRuntimeCatalogue | undefined,
+  relationshipPredicates: readonly string[],
+  fieldPredicates: readonly string[] = [],
+): string | undefined {
+  const platform = uiReferencePlatformExceptions(targetKey, runtime);
+  const predicates = [
+    ...relationshipPredicates,
+    ...(platform ? [`!(${platform.source})`] : []),
+    ...fieldPredicates,
+  ];
+  return predicates.length > 1
+    ? predicates.map((predicate) => `(${predicate})`).join(' && ')
+    : predicates[0];
+}
 
 /** Resolve the existing relationship selection metadata in either direction. */
 export function referenceSelectionRules(

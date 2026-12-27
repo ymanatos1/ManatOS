@@ -645,6 +645,17 @@ export class Ctx2UiRoot {
     return this.#userSessionGeneration;
   }
 
+  get listFiltersDocked(): boolean {
+    return this.context.getNode('ctx.ui.listFiltersDocked')?.getValue() === true;
+  }
+
+  rememberListFiltersDocked(value: boolean): void {
+    const ui = required(this.context.getNode('ctx.ui'), 'ctx.ui');
+    const preference = ui.getChild('listFiltersDocked');
+    if (preference) preference.setValue(value);
+    else ui.addChild('listFiltersDocked', value);
+  }
+
   /** Physical Page/Popup ownership changes only with principal or platform, not grant refresh. */
   get sessionGeneration(): number {
     return this.#sessionGeneration;
@@ -1299,6 +1310,8 @@ export class Ctx2UiRoot {
         status,
         formattedExpiry,
       );
+      if (previousPrincipal !== nextPrincipal)
+        this.context.getNode('ctx.ui.listFiltersDocked')?.delete();
       this.#sessionExpiresAt = expiry;
     });
     // Every authorization response expires older async requests. A different
@@ -1497,4 +1510,9 @@ export type UiRuntimeCatalogue = Pick<
   Ctx2UiRoot,
   'entityMetadata' | 'entityUIMetadata' | 'enumItems'
 > &
-  Partial<Pick<Ctx2UiRoot, 'entryPolicySubject' | 'allowedPlatformIds' | 'currentPlatformId'>>;
+  Partial<
+    Pick<
+      Ctx2UiRoot,
+      'entryPolicySubject' | 'allowedPlatformIds' | 'currentPlatformId' | 'entityCapabilitiesFor'
+    >
+  >;

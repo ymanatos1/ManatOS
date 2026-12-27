@@ -65,8 +65,10 @@
   color: #fff;
 }
 .manatos-list-search input,
-.manatos-list-filters input,
-.manatos-list-filters select {
+.manatos-list-filters input[data-list-filter-name],
+.manatos-list-filters input[data-entry-control],
+.manatos-list-filters select[data-list-filter-name]:not([data-entry-control]),
+.manatos-list-filters .manatos-enum-trigger {
   min-height: max(36px, calc(36px * var(--manatos-font-scale, 1)));
   border-radius: 6px;
   border: 1px solid #d2dbe7;
@@ -79,7 +81,8 @@
 .manatos-list-search input:focus-visible,
 .manatos-list-btn:focus-visible,
 .manatos-list-filters input:focus-visible,
-.manatos-list-filters select:focus-visible {
+.manatos-list-filters select:focus-visible,
+.manatos-list-filters .manatos-enum-trigger:focus-visible {
   outline: 2px solid #4386f7;
   outline-offset: 2px;
 }
@@ -97,14 +100,33 @@
 .manatos-list-filters[hidden] {
   display: none !important;
 }
-.manatos-list-filters label {
+.manatos-list-filters [data-list-layout='ListFilterField'] {
   display: flex;
   flex-direction: column;
   gap: 5px;
+  min-width: 0;
   font-size: calc(12px * var(--manatos-font-scale, 1));
   color: #4a5c73;
 }
-.manatos-list-filters select {
+.manatos-list-filters .manatos-enum-trigger {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 145px;
+}
+.manatos-list-filters .manatos-enum-menu {
+  max-height: 12rem;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+.manatos-list-filters .manatos-enum-menu button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.manatos-list-filters [data-entry-typed-field='reference'],
+.manatos-list-filters manatos-reference-field {
+  min-width: min(210px, 100%);
+}
+.manatos-list-filters select[data-list-filter-name]:not([data-entry-control]) {
   min-width: 145px;
 }
 .manatos-list-filters small {
@@ -577,6 +599,7 @@
   min-width: 0;
   box-sizing: border-box;
   margin-top: 0;
+  padding-inline-end: 2rem;
   box-shadow: none;
   z-index: 19;
 }
@@ -585,6 +608,11 @@
 }
 .manatos-list-filter:not(.is-docked) .manatos-list-filter-dock {
   transform: translateX(-7px);
+}
+.manatos-list-filter.is-docked .manatos-list-filter-dock {
+  position: absolute;
+  inset-block-start: 0.25rem;
+  inset-inline-end: 0.25rem;
 }
 
 .manatos-entry-photo-thumbnail {

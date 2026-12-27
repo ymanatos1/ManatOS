@@ -18,6 +18,7 @@ export class TextField extends EntryFieldComponent {
     const text = this.displayText(field);
     const display = text || '—';
     if (control instanceof HTMLInputElement) {
+      if (field.maxLength !== undefined) control.maxLength = field.maxLength;
       const type = field.inputType ?? 'text';
       if (control.type !== type) control.type = type;
       this.reconcileInput(control, text, field);

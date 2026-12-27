@@ -6,9 +6,8 @@
       countLabel(context.level()?.state?.list?.total ?? 0, context.language()) }}</span
     >
     @if (context.level()?.control?.invocation?.presentation?.showControls !== false) {
-    <manatos-list-super-filters />
     <div class="manatos-list-controls" data-list-controls>
-      <manatos-list-filter />
+      <manatos-list-filter><manatos-list-super-filters /></manatos-list-filter>
       <manatos-list-views />
       <manatos-list-search />
       @if (context.level()?.state?.list?.selectionMode === 'none') { <manatos-list-add /> }

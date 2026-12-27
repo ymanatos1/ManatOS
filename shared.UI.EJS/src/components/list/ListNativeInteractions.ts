@@ -64,7 +64,11 @@ export function bindListNativeRoutes(
   handlers: ListNativeBindingHandlers,
 ): () => void {
   const belongs = handlers.belongs ?? ((node: Node) => host.contains(node));
+  const dispatched = new WeakSet<Event>();
   const dispatch = (event: Event, target: HTMLElement, route: ListNativeRoute): void => {
+    // Docking can reparent the target between the host and Document listeners.
+    if (dispatched.has(event)) return;
+    dispatched.add(event);
     handlers.onRoute(event, {
       route,
       target,

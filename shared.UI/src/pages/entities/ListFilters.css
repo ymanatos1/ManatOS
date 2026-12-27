@@ -1,0 +1,173 @@
+.manatos-list-filters[data-list-filter-panel] {
+  display: flow-root;
+  container-type: inline-size;
+  overflow-x: hidden;
+  padding-block-end: 0;
+  padding-inline-end: 14px;
+  font-size: 0;
+}
+
+.manatos-list-filters[data-list-filter-panel] .manatos-list-filter-actions {
+  /* Keep the actions beside the help row so the fields can use the full width. */
+  float: inline-end;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin-inline-start: 0.25rem;
+  margin-block-end: 0.25rem;
+}
+
+.manatos-list-filters[data-list-filter-panel]
+  .manatos-list-filter-actions
+  .manatos-list-filter-dock {
+  position: static;
+  transform: none;
+  display: grid;
+  place-items: center;
+  inline-size: 1.625rem;
+  block-size: 1.625rem;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  font-size: 13px;
+}
+
+.manatos-list-filter-actions .manatos-list-filter-dock:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.manatos-list-filters[data-list-filter-panel] [data-list-filter-clear] {
+  color: #1554a0;
+  background: #e6effc;
+  font-size: 15px;
+}
+
+.manatos-list-filters[data-list-filter-panel] [data-list-filter-clear]:disabled {
+  background: transparent;
+  color: #63758e;
+  opacity: 1;
+}
+
+.manatos-list-filters[data-list-filter-panel] [data-list-filter-clear],
+.manatos-list-filters[data-list-filter-panel] [data-list-filter-clear] i {
+  cursor: pointer;
+}
+
+.manatos-list-panel-help {
+  margin: 0;
+  padding: 0.375rem 0.5rem;
+  border-radius: 4px;
+  background: #e9edf2;
+  color: #4a5c73;
+  font-size: calc(12px * var(--manatos-font-scale, 1));
+  line-height: 1.35;
+}
+
+.manatos-list-filters > .manatos-list-panel-help {
+  display: flow-root;
+  margin-block-end: 0.625rem;
+}
+
+[data-list-toggle-filters] [data-list-filter-count][hidden] {
+  display: none;
+}
+
+button.manatos-list-btn[data-list-toggle-filters][hidden] {
+  display: none;
+}
+
+.manatos-list-filter-actions .manatos-list-filter-dock:focus-visible {
+  outline: 2px solid #4386f7;
+  outline-offset: 1px;
+}
+
+.manatos-list-filters[data-list-filter-panel] [data-filter-size] {
+  --filter-min: 11rem;
+  --filter-max: 20rem;
+  --filter-preferred: 17cqi;
+  display: inline-flex;
+  flex-direction: column;
+  gap: 5px;
+  inline-size: min(
+    calc(100% - 0.75rem),
+    clamp(var(--filter-min), var(--filter-preferred), var(--filter-max))
+  );
+  margin: 0 0.75rem 0.75rem 0;
+  vertical-align: top;
+  font-size: calc(12px * var(--manatos-font-scale, 1));
+  color: #4a5c73;
+}
+
+.manatos-list-filters[data-list-filter-panel] [data-filter-size='enum'] {
+  --filter-min: 9rem;
+  --filter-max: 14rem;
+}
+
+.manatos-list-filters[data-list-filter-panel] [data-filter-size='reference'] {
+  --filter-min: 13rem;
+  --filter-max: 22rem;
+}
+
+.manatos-list-filters[data-list-filter-panel] [data-filter-size='long-text'] {
+  --filter-min: 14rem;
+  --filter-max: 28rem;
+  --filter-preferred: 22cqi;
+}
+
+.manatos-list-filters[data-manatos-transient-overlay] [data-filter-size='long-text'] {
+  --filter-preferred: 55cqi;
+}
+
+.manatos-list-filters [data-filter-active] > [data-list-filter-caption] {
+  font-weight: 700;
+}
+
+.manatos-list-filters[data-list-filter-panel]
+  [data-filter-size]
+  :is(
+    input[data-entry-control],
+    input[data-list-filter-name],
+    select[data-list-filter-name]:not([data-entry-control]),
+    .manatos-enum-trigger,
+    .manatos-reference-selection-line
+  ) {
+  box-sizing: border-box;
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-height: max(36px, calc(36px * var(--manatos-font-scale, 1)));
+  border: 1px solid #d2dbe7;
+  border-radius: 6px;
+  background: #fff;
+  color: #243044;
+  font-size: calc(13px * var(--manatos-font-scale, 1));
+}
+
+.manatos-list-filters[data-list-filter-panel] [data-filter-size] .manatos-enum-trigger {
+  padding: 7px 10px;
+}
+
+.manatos-list-filters[data-list-filter-panel] [data-filter-size] .manatos-reference-trigger {
+  min-width: 0;
+  border: 0;
+}
+
+.manatos-list-filters
+  [data-filter-size]
+  :is([data-entry-enum-current], [data-entry-reference-name]) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.manatos-list-filter[data-list-layout='ListFilter'],
+.manatos-list-filter-toggles {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.manatos-list-filter-toggles {
+  gap: 3px;
+}

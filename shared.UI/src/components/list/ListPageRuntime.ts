@@ -267,6 +267,9 @@ export class UiListPageRuntime {
   setViewsOpen(value: boolean): void {
     this.content.setViewsOpen(value);
   }
+  setSuperFiltersOpen(value: boolean): void {
+    this.content.setSuperFiltersOpen(value);
+  }
   setFiltersDocked(value: boolean): void {
     this.content.setFiltersDocked(value);
   }

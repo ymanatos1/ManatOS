@@ -1,5 +1,5 @@
 import { resolveMetadataText } from '@manatos/shared/modern';
-import { uiEntryReferenceCanClear } from '@manatos/shared-ui';
+import { uiEntryReferenceCanClear, type UiListReferenceQuickPicker } from '@manatos/shared-ui';
 import { EntryFieldRendererBase } from '../EntryFieldRendererBase';
 import { FieldControlShell } from '../FieldControlShell';
 import { NativeFieldInteraction } from '../NativeFieldInteraction';
@@ -37,9 +37,11 @@ const REFERENCE_TEXT_KEYS = {
   templateUrl: './ReferenceField.html',
 })
 export class ReferenceField extends EntryFieldRendererBase {
-  private readonly entry = inject(EntryContext);
+  private readonly entry = inject(EntryContext, { optional: true });
   protected readonly dismissMenu = (): void => this.close();
   protected readonly search = signal('');
+  private readonly filterOpen = signal(false);
+  private readonly quick = signal<UiListReferenceQuickPicker | undefined>(undefined);
   protected readonly selecting = signal(false);
   private selectionGeneration = 0;
   private browseGeneration = 0;
@@ -115,12 +117,15 @@ export class ReferenceField extends EntryFieldRendererBase {
 
   protected clear(): void {
     if (!this.canClear() || this.selecting()) return;
-    void this.entry.performFieldTool(this.field().field, 'clear');
+    const field = this.field();
+    if (field.filterUsage) this.filterOwner?.change(field.field, '');
+    else void this.entry?.performFieldTool(field.field, 'clear');
     this.close(true);
   }
 
   protected opened(): boolean {
-    return this.entry.openReferenceField() === this.field().field;
+    if (this.field().filterUsage) return this.filterOpen();
+    return this.entry?.openReferenceField() === this.field().field;
   }
 
   protected canSelect(): boolean {
@@ -128,7 +133,7 @@ export class ReferenceField extends EntryFieldRendererBase {
   }
 
   protected canClear(): boolean {
-    return uiEntryReferenceCanClear(this.field(), this.entry.runtimeCatalogue());
+    return uiEntryReferenceCanClear(this.field(), this.entry?.runtimeCatalogue());
   }
 
   private checkBrowsable(field: string, entityKey: string): void {
@@ -136,7 +141,7 @@ export class ReferenceField extends EntryFieldRendererBase {
     this.browseReady.set(false);
     this.browseChecking.set(true);
     void this.entry
-      .hasBrowsableReferences(field, entityKey)
+      ?.hasBrowsableReferences(field, entityKey)
       .then((ready) => {
         if (generation === this.browseGeneration && this.opened() && this.canSelect())
           this.browseReady.set(ready);
@@ -150,23 +155,23 @@ export class ReferenceField extends EntryFieldRendererBase {
   }
 
   protected historyVisible(): boolean {
-    return !!this.entry.fieldHistory(this.field().field)?.changes.length;
+    return !!this.entry?.fieldHistory(this.field().field)?.changes.length;
   }
   protected undoReady(): boolean {
-    return this.entry.canUndo(this.field().field);
+    return this.entry?.canUndo(this.field().field) ?? false;
   }
   protected redoReady(): boolean {
-    return this.entry.canRedo(this.field().field);
+    return this.entry?.canRedo(this.field().field) ?? false;
   }
   protected undo(event: MouseEvent): void {
     event.stopPropagation();
     this.close();
-    void this.entry.undoField(this.field().field);
+    void this.entry?.undoField(this.field().field);
   }
   protected redo(event: MouseEvent): void {
     event.stopPropagation();
     this.close();
-    void this.entry.redoField(this.field().field);
+    void this.entry?.redoField(this.field().field);
   }
   protected relatedIcons(): readonly string[] {
     return this.field().relatedIcons ?? [];
@@ -181,8 +186,23 @@ export class ReferenceField extends EntryFieldRendererBase {
     this.search.set('');
     this.selectionError.set('');
     const field = this.field();
-    this.entry.openReferenceSelector(field.field);
-    if (field.relatedEntityKey) this.checkBrowsable(field.field, field.relatedEntityKey);
+    if (field.filterUsage) {
+      this.filterOpen.set(true);
+      this.browseReady.set(true);
+      const generation = this.browseGeneration;
+      void this.filterOwner
+        ?.load(field.field, field.language)
+        .then((quick) => {
+          if (generation === this.browseGeneration) this.quick.set(quick);
+        })
+        .catch(() => {
+          if (generation === this.browseGeneration)
+            this.selectionError.set(this.label('ReferenceSelectionFailed'));
+        });
+    } else {
+      this.entry?.openReferenceSelector(field.field);
+      if (field.relatedEntityKey) this.checkBrowsable(field.field, field.relatedEntityKey);
+    }
   }
 
   /** View only: do not open the selection dropdown or mutate the parent Field. */
@@ -191,7 +211,7 @@ export class ReferenceField extends EntryFieldRendererBase {
     const value = this.field().value;
     const entityKey = this.field().relatedEntityKey;
     if (typeof value === 'string' && value && entityKey && this.field().canViewRelated === true) {
-      this.entry.viewRelatedEntry(entityKey, value, { callerField: this.field().field });
+      this.entry?.viewRelatedEntry(entityKey, value, { callerField: this.field().field });
     }
   }
 
@@ -199,12 +219,17 @@ export class ReferenceField extends EntryFieldRendererBase {
     if (this.selecting() || !this.browseReady()) return;
     const field = this.field();
     if (!this.canSelect() || !field.relatedEntityKey) return;
+    if (field.filterUsage) {
+      this.close();
+      this.filterOwner?.browse(field.field);
+      return;
+    }
     const generation = ++this.selectionGeneration;
     const canCommit = () => generation === this.selectionGeneration && this.opened();
     this.selecting.set(true);
     this.selectionError.set('');
     try {
-      const opened = await this.entry.browseReferences(
+      const opened = await this.entry?.browseReferences(
         field.field,
         field.relatedEntityKey,
         canCommit,
@@ -222,7 +247,7 @@ export class ReferenceField extends EntryFieldRendererBase {
     const field = this.field();
     if (!this.canSelect() || !field.relatedEntityKey) return;
     this.close();
-    this.entry.createReference(field.field, field.relatedEntityKey);
+    this.entry?.createReference(field.field, field.relatedEntityKey);
   }
 
   protected close(restoreFocus = false): void {
@@ -232,7 +257,9 @@ export class ReferenceField extends EntryFieldRendererBase {
     this.browseReady.set(false);
     this.browseChecking.set(false);
     this.selecting.set(false);
-    this.entry.dismissReferenceSelector();
+    this.filterOpen.set(false);
+    this.quick.set(undefined);
+    this.entry?.dismissReferenceSelector();
     if (restoreFocus) this.trigger()?.nativeElement.focus();
   }
 
@@ -243,14 +270,19 @@ export class ReferenceField extends EntryFieldRendererBase {
 
   protected candidates() {
     const term = this.search().trim().toLocaleLowerCase();
-    return (this.field().relatedCandidates ?? []).filter(
-      (candidate) => !term || candidate.name.toLocaleLowerCase().includes(term),
-    );
+    return (
+      (this.field().filterUsage ? this.quick()?.candidates : this.field().relatedCandidates) ?? []
+    ).filter((candidate) => !term || candidate.name.toLocaleLowerCase().includes(term));
   }
 
   protected async choose(id: string): Promise<void> {
     if (!this.canSelect() || this.selecting()) return;
     const field = this.field();
+    if (field.filterUsage) {
+      if (this.quick()?.choose(id)) this.close(true);
+      else this.selectionError.set(this.label('ReferenceNotEligible'));
+      return;
+    }
     if (
       !field.relatedEntityKey ||
       !field.relatedCandidates?.some((candidate) => candidate.id === id && !candidate.unavailable)
@@ -260,7 +292,7 @@ export class ReferenceField extends EntryFieldRendererBase {
     this.selecting.set(true);
     this.selectionError.set('');
     try {
-      const accepted = await this.entry.selectReference(
+      const accepted = await this.entry?.selectReference(
         field.field,
         field.relatedEntityKey,
         id,

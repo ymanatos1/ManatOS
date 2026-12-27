@@ -1,5 +1,5 @@
 import { entryFieldOptionAllowed } from './EntryEditState.js';
-import { referenceSelectionRules } from './reference-selection-rules.js';
+import { referenceCandidateFilter, referenceSelectionRules } from './reference-selection-rules.js';
 import type { UiEntityInvocationOpening } from '../../runtime/surface/invocation.js';
 import {
   composeUiEntryCallerRules,
@@ -12,10 +12,7 @@ import {
  */
 import { allSysBOMetadata, relationshipForField } from '@manatos/shared/modern';
 import { entryPolicyReferenceMatches } from '../../policies/platform-entry-policy.js';
-import {
-  uiReferencePlatformExceptions,
-  uiReferencePlatformMatches,
-} from '../list/ListSuperFilters.js';
+import { uiReferencePlatformMatches } from '../list/ListSuperFilters.js';
 import type { UiSurfaceResourcePort } from '../../runtime/surface/resource-port.js';
 import type { UiEntryContentRuntime, UiEntryLevel } from './EntryContentRuntime.js';
 import { sortReferenceRecords } from './sort-reference-records.js';
@@ -87,9 +84,7 @@ export class UiEntryReferenceSelection {
         ? 'new'
         : String(baseline?.id ?? level.control.invocation.recordId ?? '');
     const rules = referenceSelectionRules(entity, field, target, current, this.owner.runtime);
-    const predicates = [...rules.predicates];
-    const scope = uiReferencePlatformExceptions(relatedEntityKey, this.owner.runtime);
-    if (scope) predicates.push(`!(${scope.source})`);
+    const predicates: string[] = [];
     const fieldState = level.state.fields[field];
     if (fieldState?.allowedValues)
       predicates.push(
@@ -106,8 +101,12 @@ export class UiEntryReferenceSelection {
           ? `${restriction.field} IN ${JSON.stringify(restriction.values)}`
           : 'false',
       );
-    const filter =
-      predicates.length > 1 ? predicates.map((item) => `(${item})`).join(' && ') : predicates[0];
+    const filter = referenceCandidateFilter(
+      relatedEntityKey,
+      this.owner.runtime,
+      rules.predicates,
+      predicates,
+    );
     return { current, sourceId, rules, filter, active, port };
   }
 

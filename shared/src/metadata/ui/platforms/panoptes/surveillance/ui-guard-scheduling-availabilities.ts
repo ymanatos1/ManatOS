@@ -11,6 +11,7 @@ import {
 /** Standard metadata-driven List, Entry, Quick View and inverse relationships. */
 export const sysBOGuardSchedulingAvailabilitiesUIMetadata: SysBOUIMetadata = {
   key: 'sys-guard-scheduling-availabilities',
+  superFilters: ['status'],
   defaultUIView: 'main',
   uiViews: {
     main: { viewType: 'full', label: '@EN.manatos.auth.extAuthProviders.label.Standard' },

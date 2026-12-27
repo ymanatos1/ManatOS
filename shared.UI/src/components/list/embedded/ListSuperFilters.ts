@@ -16,6 +16,11 @@ export class ListSuperFiltersEmbedded extends ListEmbeddedBase {
     );
   }
   handleAction(event: UiEmbeddedActionEvent): UiListEffect | null {
+    if (event.action === 'toggle-panel')
+      return {
+        type: 'super-filters-open',
+        value: !this.context().readStatus<{ superFiltersOpen?: boolean }>()?.superFiltersOpen,
+      };
     const group = this.groups().find(
       (item) => item.visible && event.action.startsWith(`${item.id}:`),
     );
@@ -45,6 +50,7 @@ export class ListSuperFiltersEmbedded extends ListEmbeddedBase {
     writer: UiEmbeddedLayoutWriter,
     groups: readonly UiListSuperFilterGroup[],
   ): void {
+    writer.add(target, 'toggle', 'action', '[data-list-toggle-super-filters]');
     for (const group of groups) {
       const region = writer.add(
         target,

@@ -50,7 +50,7 @@
   cursor: not-allowed;
 }
 
-/* Independent super-filter groups share the List tools row, including narrow popups. */
+/* Super-filter groups share the floating List panel, including narrow popups. */
 .manatos-list-super-filters,
 .manatos-list-super-filter-group {
   display: flex;
@@ -63,6 +63,40 @@
 }
 .manatos-list-super-filters[hidden] {
   display: none;
+}
+[data-list-layout='ListSuperFilters'][hidden] {
+  display: none;
+}
+.manatos-list-super-filters[data-list-super-filter-panel] {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid #d2dbe7;
+  border-radius: 8px;
+  background: #f8fafd;
+  box-shadow: 0 4px 12px rgb(25 52 80 / 12%);
+}
+[data-list-super-filter-panel] .manatos-list-super-filter-group {
+  gap: 6px;
+}
+[data-list-super-filter-panel] button.manatos-list-super-filter:disabled {
+  opacity: 0.55;
+}
+[data-list-super-filter-panel] .manatos-list-super-filter-label {
+  flex: 0 0 min(7rem, 100%);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+[data-list-super-filter-group='platform']:has(+ .manatos-list-super-filter-group) {
+  border-block-end: 1px solid #d2dbe7;
+  padding-block-end: 10px;
+}
+button.manatos-list-btn[data-list-toggle-super-filters][data-super-filters-active],
+button.manatos-list-btn[data-list-toggle-filters][data-filters-active] {
+  background: #e3edf8;
+  border-color: #7295be;
+  color: #244e7a;
 }
 /* Keep the selected state distinct even while the pointer remains over a clicked button. */
 button.manatos-list-btn.manatos-list-super-filter[aria-pressed='true']:not(:disabled),

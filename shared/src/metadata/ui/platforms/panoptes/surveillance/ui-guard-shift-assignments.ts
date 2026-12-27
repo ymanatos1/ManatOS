@@ -14,6 +14,7 @@ import { sysBOGuardShiftExceptionsMetadata } from '../../../../bo/platforms/pano
 /** Standard metadata-driven List, Entry, Quick View and inverse relationships. */
 export const sysBOGuardShiftAssignmentsUIMetadata: SysBOUIMetadata = {
   key: 'sys-guard-shift-assignments',
+  superFilters: ['status'],
   defaultUIView: 'main',
   uiViews: {
     main: { viewType: 'full', label: '@EN.manatos.auth.extAuthProviders.label.Standard' },

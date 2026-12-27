@@ -17,12 +17,21 @@ type ActiveMenu = {
   readonly originalStyle: string | null;
 };
 
-/** A single, clipping-safe transient overlay per UI document (including nested popups). */
+/** Clipping-safe overlays, including a field menu over floating Filters. */
 @Injectable({ providedIn: 'root' })
 export class UiTransientMenuCoordinator {
   private active: ActiveMenu | null = null;
+  private filterParent: ActiveMenu | null = null;
   owns(owner: HTMLElement, node: Node): boolean {
-    return !!this.active && owner.contains(this.active.anchor) && this.active.menu.contains(node);
+    const active = this.active;
+    const parent = this.filterParent;
+    return (
+      (!!active &&
+        (owner.contains(active.anchor) ||
+          (!!parent && owner.contains(parent.anchor) && parent.menu.contains(active.anchor))) &&
+        active.menu.contains(node)) ||
+      (!!parent && owner.contains(parent.anchor) && parent.menu.contains(node))
+    );
   }
   private readonly outside = (event: PointerEvent): void => {
     const active = this.active;
@@ -30,7 +39,9 @@ export class UiTransientMenuCoordinator {
     const target = event.target;
     if (target instanceof Node && (active.menu.contains(target) || active.anchor.contains(target)))
       return;
-    this.dismiss(); // Do not consume the click: the next control must still work.
+    const parent = this.filterParent;
+    this.dismiss();
+    if (parent && this.active === parent) this.outside(event);
   };
   private readonly keyboard = (event: KeyboardEvent): void => {
     if (event.key !== 'Escape' || !this.active) return;
@@ -40,7 +51,9 @@ export class UiTransientMenuCoordinator {
     this.dismiss();
     if (anchor.isConnected) anchor.focus({ preventScroll: true });
   };
-  private readonly navigationOpened = (): void => this.dismiss();
+  private readonly navigationOpened = (): void => {
+    while (this.active) this.dismiss();
+  };
   private readonly reposition = (): void => {
     const active = this.active;
     if (!active) return;
@@ -65,7 +78,9 @@ export class UiTransientMenuCoordinator {
     const viewportHeight = Math.max(0, window.innerHeight - margin * 2);
     const isTools = menu.classList.contains('manatos-field-tool-menu');
     const isReference = menu.classList.contains('manatos-reference-quick-panel');
-    const isFilters = menu.classList.contains('manatos-list-filters');
+    const isFilters =
+      menu.classList.contains('manatos-list-filters') ||
+      menu.hasAttribute('data-list-super-filter-panel');
     const isEnum = menu.classList.contains('manatos-enum-menu');
     const illustratedChoices = isEnum && menu.querySelector('.manatos-field-option-image');
     const desiredWidth = isTools
@@ -104,7 +119,11 @@ export class UiTransientMenuCoordinator {
     const available = Math.max(0, flip ? above : below);
     const height = Math.min(desiredHeight, available, viewportHeight);
     menu.style.maxHeight = `${Math.min(heightCap, available, viewportHeight)}px`;
-    menu.style.overflowY = isReference ? 'hidden' : desiredHeight > available ? 'auto' : 'visible';
+    menu.style.overflowY = isReference
+      ? 'hidden'
+      : isFilters || desiredHeight > available
+        ? 'auto'
+        : 'visible';
     menu.style.left = `${left}px`;
     menu.style.insetInlineStart = `${left}px`;
     const preferredTop = flip ? rect.top - height - 4 : rect.bottom + 4;
@@ -118,8 +137,9 @@ export class UiTransientMenuCoordinator {
     if (!active) return;
     // Clear ownership immediately; no transient can block a second menu while
     // Angular is still reconciling the previous menu's @if template.
-    this.active = null;
-    this.stopListeners();
+    this.active = this.filterParent;
+    this.filterParent = null;
+    if (!this.active) this.stopListeners();
     active.menu.style.display = 'none';
     active.dismiss();
   }
@@ -131,9 +151,12 @@ export class UiTransientMenuCoordinator {
     window.removeEventListener('manatos:navigation-menu-open', this.navigationOpened);
   }
   mount(menu: HTMLElement, anchor: HTMLElement, dismiss: () => void): (restore?: boolean) => void {
-    if (this.active && this.active.menu !== menu) this.dismiss();
     const origin = menu.parentElement;
     if (!origin) return () => {};
+    if (this.filterParent) this.dismiss();
+    if (this.active?.menu.matches('[data-list-filter-panel]') && this.active.menu.contains(anchor))
+      this.filterParent = this.active;
+    else if (this.active && this.active.menu !== menu) this.dismiss();
     const entry: ActiveMenu = {
       menu,
       anchor,
@@ -165,7 +188,7 @@ export class UiTransientMenuCoordinator {
     menu.style.color = anchorStyle.color;
     document.body.appendChild(menu);
     menu.style.position = 'fixed';
-    menu.style.zIndex = '2147483000';
+    menu.style.zIndex = this.filterParent ? '2147483001' : '2147483000';
     this.reposition();
     if (this.active !== entry) {
       // The anchor was already outside the viewport; do not register orphan listeners.
@@ -181,9 +204,11 @@ export class UiTransientMenuCoordinator {
     window.addEventListener('scroll', this.reposition, true);
     window.addEventListener('manatos:navigation-menu-open', this.navigationOpened);
     return (restore = true) => {
+      if (this.filterParent === entry) this.dismiss();
       if (this.active === entry) {
-        this.active = null;
-        this.stopListeners();
+        this.active = this.filterParent;
+        this.filterParent = null;
+        if (!this.active) this.stopListeners();
       }
       delete menu.dataset['manatosTransientOverlay'];
       delete menu.dataset['uiOverlayField'];
@@ -206,13 +231,15 @@ export class UiTransientMenuCoordinator {
 /** Native templates retain semantic ownership; the directive owns only placement/dismissal. */
 @Directive({ selector: '[manatosTransientMenu]', standalone: true })
 export class TransientMenuDirective implements AfterViewInit, OnDestroy {
-  readonly anchor = input.required<HTMLElement>({ alias: 'manatosTransientMenu' });
+  readonly anchor = input.required<HTMLElement | null>({ alias: 'manatosTransientMenu' });
   readonly onDismiss = input.required<() => void>({ alias: 'onTransientDismiss' });
   private readonly coordinator = inject(UiTransientMenuCoordinator);
   private readonly element = inject(ElementRef<HTMLElement>);
   private release: ((restore?: boolean) => void) | null = null;
   ngAfterViewInit(): void {
-    this.release = this.coordinator.mount(this.element.nativeElement, this.anchor(), () =>
+    const anchor = this.anchor();
+    if (!anchor) return;
+    this.release = this.coordinator.mount(this.element.nativeElement, anchor, () =>
       this.onDismiss()(),
     );
   }

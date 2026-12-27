@@ -110,7 +110,9 @@ export class EnumField extends EntryFieldComponent {
     if (!menu || !field) return;
     reconcileChoiceItems(
       menu,
-      field.options ?? [],
+      field.filterUsage
+        ? [{ value: '', label: field.placeholder ?? '' }, ...(field.options ?? [])]
+        : (field.options ?? []),
       (item) => item.value,
       (item, previous) => {
         const button =

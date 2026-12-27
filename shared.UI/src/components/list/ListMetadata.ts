@@ -1,6 +1,9 @@
 import { createUiFieldBehavior } from '../fields/registry.js';
 import type { UiRuntimeCatalogue } from '../../runtime/ctx2-ui-root.js';
 import type { UiFieldOption } from '../fields/field-types.js';
+import { uiEntryFieldPresentation, type UiEntryFieldPresentation } from '../entry/EntryMetadata.js';
+import type { UiListPageLevel } from './ListContentRuntime.js';
+import { uiListSuperFilterGroups } from './ListSuperFilters.js';
 import {
   allSysBOMetadata,
   allSysBOUIMetadata,
@@ -32,6 +35,7 @@ export interface UiListColumn {
 interface FieldSpec {
   readonly label: string;
   readonly type: string;
+  readonly maxLength?: number;
 }
 interface EntitySpec {
   readonly pluralLabel?: string;
@@ -95,6 +99,9 @@ export interface UiListFilterField {
   readonly caption: string;
   readonly type: string;
   readonly options: readonly UiFieldOption[];
+  readonly referenceRulesFrom?: string;
+  readonly maxLength?: number;
+  readonly longText?: boolean;
 }
 export function uiListFilterFields(
   entityKey: string,
@@ -112,19 +119,91 @@ export function uiListFilterFields(
     : (allSysBOUIMetadata as unknown as Readonly<Record<string, UiEntitySpec>>)[entityKey];
   if (!entity || !ui) return [];
   const viewMetadata = resolveSysBOUIListView(ui as unknown as SysBOUIMetadata, view).metadata;
+  const superFilterFields = uiListSupersededFilterFields(entityKey, runtime);
   return viewMetadata.filterFields
-    .filter((field) => !!entity.fieldDefinition[field])
+    .filter((field) => !!entity.fieldDefinition[field] && !superFilterFields.has(field))
     .map((field) => {
       const spec = entity.fieldDefinition[field]!;
       // Preserve every declared option capability (including icons), not only native select labels.
       const options = createUiFieldBehavior(entityKey, field, runtime).filterOptions(language);
+      const referenceRulesFrom =
+        spec.type === 'reference' ? viewMetadata.referenceFilterRulesFrom?.[field] : undefined;
       return {
         field,
         caption: resolveMetadataText(spec.label, language),
         type: spec.type,
         options,
+        ...(referenceRulesFrom ? { referenceRulesFrom } : {}),
+        ...(spec.type === 'string' && !options.length
+          ? {
+              maxLength: Math.min(spec.maxLength ?? 512, 512),
+              longText: (spec.maxLength ?? 0) >= 512,
+            }
+          : {}),
       };
     });
+}
+
+export function uiListSupersededFilterFields(entityKey: string, runtime?: UiRuntimeCatalogue) {
+  return new Set(
+    uiListSuperFilterGroups(entityKey, runtime)
+      .filter((group) => group.id !== 'platform')
+      .map((group) => group.field),
+  );
+}
+
+export function uiListFilterNativeKind(
+  filter: UiListFilterField,
+): 'string' | 'enum' | 'reference' | null {
+  if (filter.type === 'string') return filter.options.length ? 'enum' : 'string';
+  return filter.type === 'enum' || filter.type === 'reference' ? filter.type : null;
+}
+
+export function uiListFilterSizing(filter: UiListFilterField): string {
+  const kind = uiListFilterNativeKind(filter);
+  if (kind === 'enum' || kind === 'reference') return kind;
+  return filter.longText ? 'long-text' : 'text';
+}
+
+/** Project a List-owned value into the existing typed Field renderers. */
+export function uiListFilterPresentation(
+  entityKey: string,
+  filter: UiListFilterField,
+  level: UiListPageLevel,
+  language: MetadataLanguage,
+  runtime?: UiRuntimeCatalogue,
+): UiEntryFieldPresentation | null {
+  const type = uiListFilterNativeKind(filter);
+  if (!type) return null;
+  const value = level.data.filters[filter.field] || null;
+  const field = uiEntryFieldPresentation(
+    entityKey,
+    filter.field,
+    value,
+    language,
+    filter.caption,
+    undefined,
+    level.data.references,
+    undefined,
+    filter.options,
+    undefined,
+    undefined,
+    runtime,
+    false,
+  );
+  if (!field) return null;
+  return {
+    ...field,
+    type,
+    filterUsage: true,
+    required: false,
+    readOnly:
+      !!field.relatedEntityKey &&
+      runtime?.entityCapabilitiesFor?.(field.relatedEntityKey).read !== true,
+    maxLength: filter.maxLength,
+    placeholder: type === 'string' ? undefined : resolveMetadataText('@UIS.ListAll', language),
+    relatedName: field.relatedName || (type === 'reference' ? (value ?? undefined) : undefined),
+  };
 }
 
 /** Present all resolved fields: no demonstration column limit. */

@@ -1,6 +1,7 @@
 import { resolveMetadataText } from '@manatos/shared/modern';
 import { Directive, inject, input, type OnChanges } from '@angular/core';
 import { EntryContext } from '../entry/EntryContext';
+import { FILTER_FIELD_OWNER } from './FilterFieldOwner';
 import {
   createUiFieldBehavior,
   type UiFieldBehavior,
@@ -19,7 +20,8 @@ import {
 export abstract class EntryFieldRendererBase implements OnChanges {
   readonly field = input.required<UiEntryFieldPresentation>();
   protected behavior: UiFieldBehavior | null = null;
-  protected readonly catalogueOwner = inject(EntryContext);
+  protected readonly filterOwner = inject(FILTER_FIELD_OWNER, { optional: true });
+  protected readonly catalogueOwner = this.filterOwner ?? inject(EntryContext);
   private behaviorKey = '';
 
   ngOnChanges(): void {

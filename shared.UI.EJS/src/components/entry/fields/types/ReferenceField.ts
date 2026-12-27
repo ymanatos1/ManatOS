@@ -9,6 +9,7 @@ import {
   uiEntryReferenceCanClear,
   type UiEntryFieldHistory,
   type UiEntryFieldPresentation,
+  type UiListReferenceQuickPicker,
 } from '@manatos/shared-ui';
 
 /** Native selector displays authenticated Entry candidates and emits one canonical
@@ -21,6 +22,7 @@ export class ReferenceField extends EntryFieldComponent {
   private presentation: UiEntryFieldPresentation | null = null;
   private browseGeneration = 0;
   private browseReady = false;
+  private quick: UiListReferenceQuickPicker | undefined;
   private canEditHistory = false;
   private readonly onPortalClick = (event: MouseEvent): void => {
     if (!this.root.contains(event.target as Node)) this.onClick(event);
@@ -110,7 +112,9 @@ export class ReferenceField extends EntryFieldComponent {
         this.invalidateSelection(panel);
         ++this.browseGeneration;
         this.browseReady = false;
+        this.quick = undefined;
       });
+      if (!coordinator.isOpen(panel)) return;
       this.browseReady = false;
       const generation = ++this.browseGeneration;
       const entityKey = this.root.querySelector<HTMLElement>('[data-entry-related-entity]')
@@ -118,7 +122,26 @@ export class ReferenceField extends EntryFieldComponent {
       const field = this.root.closest<HTMLElement>('[data-entry-field]')?.dataset['entryField'];
       const browse = panel.querySelector<HTMLButtonElement>('[data-entry-reference-browse]');
       if (browse) browse.disabled = true;
-      if (entityKey && field)
+      const presentation = this.presentation;
+      if (presentation?.filterUsage) {
+        this.browseReady = true;
+        if (browse) browse.disabled = false;
+        this.root.dispatchEvent(
+          new CustomEvent('manatos:filter-reference-load', {
+            bubbles: true,
+            detail: {
+              field: presentation.field,
+              language: presentation.language,
+              resolve: (quick?: UiListReferenceQuickPicker) => {
+                if (generation !== this.browseGeneration || !coordinator.isOpen(panel)) return;
+                this.quick = quick;
+                if (this.presentation) this.paintSelector(this.presentation);
+                if (!quick) this.showFilterSelectionError();
+              },
+            },
+          }),
+        );
+      } else if (entityKey && field)
         this.root.dispatchEvent(
           new CustomEvent('manatos:reference-browse-check', {
             bubbles: true,
@@ -216,6 +239,19 @@ export class ReferenceField extends EntryFieldComponent {
       this.toggleSelector(false);
       return;
     }
+    if (
+      this.presentation?.filterUsage &&
+      target.closest('[data-entry-reference-view], [data-entry-reference-clear]')
+    ) {
+      if (!uiEntryReferenceCanClear(this.presentation)) return;
+      this.toggleSelector(false);
+      const select = this.root.querySelector<HTMLSelectElement>('select[data-entry-control]');
+      if (select) {
+        select.value = '';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      return;
+    }
     if (target.closest('[data-entry-reference-view]')) {
       const id = this.root.querySelector<HTMLSelectElement>('select[data-entry-control]')?.value;
       const entityKey = this.root.querySelector<HTMLElement>('[data-entry-related-entity]')
@@ -261,7 +297,9 @@ export class ReferenceField extends EntryFieldComponent {
         new CustomEvent('manatos:reference-browse', {
           bubbles: true,
           detail: {
-            field: this.root.closest<HTMLElement>('[data-entry-field]')?.dataset['entryField'],
+            field: this.presentation?.filterUsage
+              ? this.presentation.field
+              : this.root.closest<HTMLElement>('[data-entry-field]')?.dataset['entryField'],
           },
         }),
       );
@@ -276,6 +314,11 @@ export class ReferenceField extends EntryFieldComponent {
     const choice = target.closest<HTMLButtonElement>('[data-entry-reference-choice]');
     if (!choice || choice.disabled || !this.canSelect) return;
     const id = choice.dataset['entryReferenceChoice'] ?? '';
+    if (this.presentation?.filterUsage) {
+      if (this.quick?.choose(id)) this.toggleSelector(false);
+      else this.showFilterSelectionError();
+      return;
+    }
     const select = this.root.querySelector<HTMLSelectElement>('select[data-entry-control]');
     if (
       !select ||
@@ -295,6 +338,16 @@ export class ReferenceField extends EntryFieldComponent {
       }),
     );
   };
+
+  private showFilterSelectionError(): void {
+    const error = this.selector?.querySelector<HTMLElement>('[data-entry-reference-error]');
+    if (!error || !this.presentation) return;
+    error.hidden = false;
+    error.textContent = resolveMetadataText(
+      '@UIS.ReferenceSelectionFailedPleaseRetry',
+      this.presentation.language,
+    );
+  }
 
   override updateHistory(history: UiEntryFieldHistory | undefined): void {
     const visible = this.canEditHistory && !!history?.changes.length;
@@ -327,6 +380,7 @@ export class ReferenceField extends EntryFieldComponent {
               field.required ? '@UIS.ReferenceChoiceRequired' : '@UIS.ReferenceNoSelection',
               field.language,
             ));
+      if (!field.value && field.placeholder) name.textContent = field.placeholder;
     }
     const icons = this.root.querySelector<HTMLElement>('[data-entry-reference-icons]');
     const iconSignature = JSON.stringify(field.relatedIcons ?? []);
@@ -361,8 +415,15 @@ export class ReferenceField extends EntryFieldComponent {
     }
     const view = this.root.querySelector<HTMLButtonElement>('[data-entry-reference-view]');
     if (view) {
-      view.disabled = !field.value || field.canViewRelated !== true;
-      view.title = resolveMetadataText('@UIS.ReferenceViewSelectedEntry', field.language);
+      view.disabled = field.filterUsage
+        ? !uiEntryReferenceCanClear(field)
+        : !field.value || field.canViewRelated !== true;
+      view.title = resolveMetadataText(
+        field.filterUsage ? '@UIS.ListClearFilter' : '@UIS.ReferenceViewSelectedEntry',
+        field.language,
+      );
+      const icon = view.querySelector('i');
+      if (icon && field.filterUsage) icon.className = 'bi bi-x';
       view.setAttribute('aria-label', view.title);
     }
     for (const [selector, reference] of [
@@ -464,7 +525,9 @@ export class ReferenceField extends EntryFieldComponent {
     const browse = this.selector?.querySelector<HTMLButtonElement>('[data-entry-reference-browse]');
     if (browse) browse.disabled = !this.browseReady;
     const list = this.selector?.querySelector<HTMLElement>('[data-entry-reference-candidate-list]');
-    const candidates = field.relatedCandidates ?? [];
+    const create = this.selector?.querySelector<HTMLButtonElement>('[data-entry-reference-create]');
+    if (create) create.hidden = field.filterUsage === true;
+    const candidates = (field.filterUsage ? this.quick?.candidates : field.relatedCandidates) ?? [];
     if (list) {
       reconcileChoiceItems(
         list,

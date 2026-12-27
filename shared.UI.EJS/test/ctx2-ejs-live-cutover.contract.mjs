@@ -322,7 +322,7 @@ test('retired List presentation ignores queued renders, observer and native even
     }
   }
   const target = new ElementFixture();
-  const panel = { closest: () => ({}) };
+  const panel = { closest: () => ({}), querySelectorAll: () => [] };
   const element = {
     dataset: {},
     ownerDocument: doc,

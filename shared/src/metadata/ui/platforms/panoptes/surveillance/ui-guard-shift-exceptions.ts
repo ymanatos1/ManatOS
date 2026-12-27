@@ -11,6 +11,7 @@ import {
 /** Standard metadata-driven List, Entry, Quick View and inverse relationships. */
 export const sysBOGuardShiftExceptionsUIMetadata: SysBOUIMetadata = {
   key: 'sys-guard-shift-exceptions',
+  superFilters: ['exceptionType'],
   defaultUIView: 'main',
   uiViews: {
     main: { viewType: 'full', label: '@EN.manatos.auth.extAuthProviders.label.Standard' },

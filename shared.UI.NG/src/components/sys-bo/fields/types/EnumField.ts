@@ -29,12 +29,23 @@ export class EnumField extends EntryFieldRendererBase {
       this.expanded.update((value) => !value);
   }
   protected choose(value: string, select: HTMLSelectElement): void {
-    if (this.field().readOnly || !this.field().options?.some((option) => option.value === value))
+    if (
+      this.field().readOnly ||
+      (!(this.field().filterUsage && value === '') &&
+        !this.field().options?.some((option) => option.value === value))
+    )
       return;
     this.expanded.set(false);
     if (select.value === value) return;
     select.value = value;
     select.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  protected choices() {
+    const field = this.field();
+    const options = field.options ?? [];
+    return field.filterUsage
+      ? [{ value: '', label: field.placeholder ?? '' }, ...options]
+      : options;
   }
   protected close(): void {
     this.expanded.set(false);

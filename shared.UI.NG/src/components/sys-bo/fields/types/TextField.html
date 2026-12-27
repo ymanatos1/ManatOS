@@ -6,6 +6,7 @@
     class="manatos-form-input"
     [type]="field().inputType ?? nativeInputType"
     [attr.placeholder]="field().placeholder ?? null"
+    [attr.maxlength]="field().maxLength ?? null"
     [value]="displayText()"
     [readOnly]="field().readOnly"
     [attr.aria-label]="field().label"

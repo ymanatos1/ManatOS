@@ -10,6 +10,7 @@ import {
 
 export const sysBOExtAuthProvidersUIMetadata: SysBOUIMetadata = {
   key: 'sys-ext-auth-providers',
+  superFilters: ['provider'],
 
   // ---------------------------------------------------------------------------
   // UI VIEWS — full editor plus the standard declarative read-only Quick View.

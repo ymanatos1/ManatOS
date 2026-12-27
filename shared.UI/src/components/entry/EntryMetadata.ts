@@ -266,6 +266,8 @@ export interface UiEntryFieldPresentation {
   readonly valid: boolean;
   readonly issues: readonly string[];
   readonly fieldToolsVisible?: boolean;
+  readonly filterUsage?: boolean;
+  readonly maxLength?: number;
   readonly options?: readonly Readonly<{
     value: string;
     label: string;
@@ -1138,6 +1140,7 @@ export function uiEntryFieldPresentation(
   viewKey?: string,
   runtime?: UiRuntimeCatalogue,
   fieldToolsVisible = true,
+  filterUsage = false,
 ): UiEntryFieldPresentation | null {
   const entity = runtime
     ? runtime.entityMetadata(entityKey)
@@ -1188,16 +1191,17 @@ export function uiEntryFieldPresentation(
     relatedEntity && metadata.type === 'reference'
       ? sortReferenceRecords(references?.[relatedEntity] ?? []).flatMap((record) => {
           if (
-            !uiReferencePlatformMatches(relatedEntity, record, runtime) ||
+            (!filterUsage && !uiReferencePlatformMatches(relatedEntity, record, runtime)) ||
             !entryPolicyReferenceMatches(state?.referenceRestriction, record)
           )
             return [];
           const availability = record.__referenceFieldAvailability;
           if (
-            !availability ||
-            typeof availability !== 'object' ||
-            Array.isArray(availability) ||
-            !Object.hasOwn(availability, field)
+            !filterUsage &&
+            (!availability ||
+              typeof availability !== 'object' ||
+              Array.isArray(availability) ||
+              !Object.hasOwn(availability, field))
           )
             return [];
           const id = String(record.id ?? '');
@@ -1243,7 +1247,8 @@ export function uiEntryFieldPresentation(
               name,
               icons,
               ...(photoUrl ? { photoUrl } : {}),
-              unavailable: (availability as Record<string, unknown>)[field] !== true,
+              unavailable:
+                !filterUsage && (availability as Record<string, unknown>)[field] !== true,
               ...((record.__referenceFieldDisabledReason as Record<string, unknown> | undefined)?.[
                 field
               ] === 'current-record'
@@ -1698,6 +1703,7 @@ export function uiEntryReferenceCanClear(
   field: UiEntryFieldPresentation,
   runtime?: UiRuntimeCatalogue,
 ): boolean {
+  if (field.filterUsage) return !field.readOnly && Boolean(field.value);
   return (
     field.type === 'reference' &&
     !!field.relatedEntityKey &&

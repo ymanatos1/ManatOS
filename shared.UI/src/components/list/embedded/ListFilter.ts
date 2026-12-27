@@ -19,6 +19,7 @@ export class ListFilterEmbedded extends ListEmbeddedBase {
       filtersDocked?: boolean;
     }>();
     if (event.action === 'refresh') return { type: 'refresh-list' };
+    if (event.action === 'clear') return { type: 'clear-filters' };
     if (event.action === 'toggle')
       return { type: 'filters-visible', value: !status?.filtersVisible };
     if (event.action === 'dock') return { type: 'filters-docked', value: !status?.filtersDocked };
@@ -48,6 +49,7 @@ export class ListFilterEmbedded extends ListEmbeddedBase {
     view: string,
   ): void {
     writer.add(panel, 'dock', 'action', '[data-list-filter-dock]');
+    writer.add(panel, 'clear', 'action', '[data-list-filter-clear]');
     for (const filter of uiListFilterFields(
       this.definition.entityKey,
       'EN' /* Language-neutral identities; only display labels are localized by adapters. */,

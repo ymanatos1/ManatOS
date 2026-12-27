@@ -1,9 +1,11 @@
 import { resolveMetadataText } from '@manatos/shared/modern';
+import { uiListPanelFilterCount } from '@manatos/shared-ui';
 import {
   AfterViewChecked,
   Component,
   ElementRef,
   OnDestroy,
+  computed,
   inject,
   viewChild,
 } from '@angular/core';
@@ -99,5 +101,9 @@ export class ListFilter implements AfterViewChecked, OnDestroy {
   }
   protected changeDock(): void {
     this.context.dispatchAction('list-filter', 'dock');
+  }
+  protected readonly filterCount = computed(() => uiListPanelFilterCount(this.context.level()));
+  protected clearFilters(): void {
+    this.context.dispatchAction('list-filter', 'clear');
   }
 }

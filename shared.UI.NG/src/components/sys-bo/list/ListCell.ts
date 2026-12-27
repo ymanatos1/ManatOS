@@ -9,6 +9,7 @@ import {
   escapeFieldHtml,
   decorateUiRelatedCell,
   uiRelatedCellRichTooltip,
+  uiInvocationEntityKey,
   type UiListColumn,
 } from '@manatos/shared-ui';
 /** Type-specific behavior field HTML from the canonical field registry.
@@ -48,13 +49,21 @@ export class ListCell {
   );
   /** Native Cell owns the record link; sanitized field HTML is only its content. */
   protected owningRecordHref(): string | null {
-    const row = this.embeddedRow();
-    if (row === null) return null;
-    const behavior = this.embeddedBehavior();
+    const embedded = this.embeddedRow();
+    const level = this.context?.level();
+    if (embedded === null && level?.control.host !== 'page') return null;
+    const row = embedded ?? level?.data.list[this.index()];
+    const behavior = embedded
+      ? this.embeddedBehavior()
+      : this.context?.fieldBehaviorForColumn(this.cellIndex());
+    const entityKey = embedded
+      ? this.embeddedEntityKey()
+      : uiInvocationEntityKey(level?.control.invocation.entityName);
     const id = row?.['id'];
     const value = row?.[this.field()];
     if (
       !behavior?.isPrimaryField ||
+      !entityKey ||
       typeof id !== 'string' ||
       !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) ||
       value === null ||
@@ -62,7 +71,7 @@ export class ListCell {
       value === ''
     )
       return null;
-    return `/bo/${encodeURIComponent(this.embeddedEntityKey())}/${encodeURIComponent(id)}`;
+    return `/bo/${encodeURIComponent(entityKey)}/${encodeURIComponent(id)}`;
   }
   protected html(): string {
     const embedded = this.embeddedRow();
@@ -76,13 +85,21 @@ export class ListCell {
     const language = embedded ? this.embeddedLanguage() : (this.context?.language() ?? 'EN');
     const references = embedded ? this.embeddedReferences() : level?.data.references;
     const selectorPresentation =
-      primaryInSelector || (embedded !== null && behavior?.isPrimaryField);
+      primaryInSelector ||
+      (embedded !== null && behavior?.isPrimaryField) ||
+      this.owningRecordHref() !== null;
     const html = selectorPresentation
       ? (behavior?.formatSelectorHtml(value, language, row, references) ??
         escapeFieldHtml(value ?? '—'))
       : (behavior?.formatHtml(value, language, row, references, behavior.isPrimaryField) ??
         escapeFieldHtml(value ?? '—'));
-    const decorated = decorateUiRelatedCell(this.column(), html, row ?? {}, language);
+    // Angular's innerHTML sanitizer strips the loading attribute from these thumbnails.
+    const decorated = decorateUiRelatedCell(
+      this.column(),
+      html.replaceAll(' alt="" loading="lazy" />', ' alt="" />'),
+      row ?? {},
+      language,
+    );
     return primaryInSelector
       ? `<strong class="manatos-list-selector-name">${decorated}</strong>`
       : decorated;

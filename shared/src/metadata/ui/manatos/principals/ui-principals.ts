@@ -30,6 +30,7 @@ export const sysBOPrincipalsUIMetadata: SysBOUIMetadata = {
       // The primary/clickable name precedes its hierarchy references.
       visibleFields: ['name', 'parentId', 'rootId', 'principalType', 'enabled'],
       filterFields: ['name', 'principalType', 'description', 'parentId', 'rootId'],
+      referenceFilterRulesFrom: { rootId: 'parentId' },
       sortableFields: ['parentId', 'rootId', 'name', 'principalType', 'enabled'],
       addAction: standardAddAction(),
       pageActions: {

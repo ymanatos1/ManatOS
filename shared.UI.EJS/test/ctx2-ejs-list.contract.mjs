@@ -1,6 +1,7 @@
 /** EJS1 15G2A: native List mounting preflight and one-owner boundaries.
  * Full DOM/HTTP acceptance remains a subsequent G2 cutover gate. */
 import test from 'node:test';
+import { Window } from 'happy-dom';
 import { dirname, join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -107,7 +108,9 @@ test('15G2 EJS1 native and legacy mounts share actual unchanged List/child HTML 
       markup.indexOf('data-list-count') < markup.indexOf('data-list-layout="ListSuperFilters"'),
     );
     assert.ok(
-      markup.indexOf('data-list-layout="ListSuperFilters"') < markup.indexOf('data-list-controls'),
+      markup.indexOf('data-list-refresh') < markup.indexOf('data-list-layout="ListSuperFilters"') &&
+        markup.indexOf('data-list-layout="ListSuperFilters"') <
+          markup.indexOf('data-list-toggle-filters'),
     );
     assert.match(markup, /data-list-layout="ListPagination"/);
     assert.match(markup, /data-list/);
@@ -131,7 +134,7 @@ test('native EJS1 Page/Popup List and Entry Popup use live CTX2 platform on requ
   );
 });
 
-test('super-filter buttons render only icons with localized accessible captions and retain selection', () => {
+test('super-filter buttons render localized captions with icons and retain selection', () => {
   const element = (tagName) => ({
     tagName,
     dataset: {},
@@ -149,8 +152,16 @@ test('super-filter buttons render only icons with localized accessible captions 
   });
   const region = element('div');
   region.ownerDocument = { createElement: element };
-  region.querySelectorAll = () => region.children.flatMap((group) => group.children);
-  const host = { querySelector: () => region };
+  region.querySelectorAll = () =>
+    region.children.flatMap((group) =>
+      group.children.filter((child) => child.dataset.listSuperFilterAction),
+    );
+  const tool = { querySelector: () => null };
+  const host = {
+    ownerDocument: region.ownerDocument,
+    querySelector: (selector) =>
+      selector === '[data-list-layout="ListSuperFilters"]' ? tool : region,
+  };
   const option = { value: true, label: { EN: 'Enabled', EL: 'Ενεργός' }, selected: true };
   const group = { id: 'enabled', label: 'Enabled', visible: true, options: [option] };
   const level = {
@@ -164,10 +175,11 @@ test('super-filter buttons render only icons with localized accessible captions 
   assert.equal(button.title, 'Enabled');
   assert.equal(button.attributes.get('aria-label'), 'Enabled');
   assert.equal(button.attributes.get('aria-pressed'), 'true');
-  assert.equal(button.children.length, 1);
+  assert.equal(button.children.length, 2);
   assert.equal(button.children[0].tagName, 'i');
   assert.equal(button.children[0].className, 'bi bi-funnel');
   assert.equal(button.children[0].attributes.get('aria-hidden'), 'true');
+  assert.equal(button.children[1].textContent, 'Enabled');
   assert.equal(button.dataset.listSuperFilterAction, 'enabled:0');
   option.disabled = true;
   updateListSuperFilters(host, level, 'EN');
@@ -182,6 +194,7 @@ test('super-filter buttons render only icons with localized accessible captions 
   updateListSuperFilters(host, level, 'EL');
   const [localized] = region.querySelectorAll();
   assert.equal(localized.title, 'Ενεργός');
+  assert.equal(localized.children[1].textContent, 'Ενεργός');
   assert.equal(localized.attributes.get('aria-label'), 'Ενεργός');
   assert.equal(localized.attributes.get('aria-pressed'), 'false');
 });
@@ -321,8 +334,13 @@ test('native button and icon clicks drive canonical List queries, including an e
   const host = new ElementFixture('section');
   const region = new ElementFixture('div');
   host.append(region);
-  host.querySelector = () => region;
-  region.querySelectorAll = () => region.children.flatMap((group) => group.children);
+  const tool = { querySelector: () => null };
+  host.querySelector = (selector) =>
+    selector === '[data-list-layout="ListSuperFilters"]' ? tool : region;
+  region.querySelectorAll = () =>
+    region.children.flatMap((group) =>
+      group.children.filter((child) => child.dataset.listSuperFilterAction),
+    );
   host.addEventListener = (type, listener) => listeners.set(type, listener);
   host.removeEventListener = (type) => listeners.delete(type);
   globalThis.Element = ElementFixture;
@@ -484,21 +502,53 @@ test('P3 EJS1 ListCell renders permission explanations with the current language
   }
 });
 
-test('P9 hidden filters retain their locale but reconcile live values and metadata', () => {
+function filterDocument() {
   const templates = collectComponentTemplates(
     join(dirname(fileURLToPath(import.meta.url)), '../src/components'),
   );
-  const previous = globalThis.document;
-  const doc = {
-    activeElement: null,
-    querySelector(selector) {
-      const name = /^template\[data-uis-component-template="([A-Za-z][A-Za-z0-9]*)"\]$/.exec(
-        selector,
-      )?.[1];
-      return name && templates.has(name) ? { innerHTML: templates.get(name) } : null;
+  const win = new Window();
+  const doc = win.document;
+  const previous = new Map(
+    [
+      'document',
+      'HTMLElement',
+      'HTMLInputElement',
+      'HTMLSelectElement',
+      'HTMLTextAreaElement',
+      'Event',
+      'Node',
+      'Element',
+    ].map((key) => [key, globalThis[key]]),
+  );
+  for (const key of previous.keys()) globalThis[key] = win[key];
+  for (const [name, html] of templates) {
+    const template = doc.createElement('template');
+    template.dataset.uisComponentTemplate = name;
+    template.innerHTML = html;
+    doc.body.append(template);
+  }
+  for (const name of ['TextField', 'EnumField']) {
+    const template = doc.createElement('template');
+    template.dataset.manatosFieldTemplate = name;
+    template.innerHTML = readFileSync(
+      new URL(`../src/components/entry/fields/types/${name}.html`, import.meta.url),
+      'utf8',
+    );
+    doc.body.append(template);
+  }
+  return {
+    doc,
+    restore() {
+      for (const [key, value] of previous) {
+        if (value === undefined) delete globalThis[key];
+        else globalThis[key] = value;
+      }
     },
   };
-  globalThis.document = doc;
+}
+
+test('P9 hidden filters retain their locale but reconcile live values and metadata', () => {
+  const { doc, restore } = filterDocument();
   const owner = root();
   const filterFields = { 'sys-users': ['role', 'name'], 'sys-principals': ['principalType'] };
   const runtime = {
@@ -507,6 +557,7 @@ test('P9 hidden filters retain their locale but reconcile live values and metada
       const ui = owner.entityUIMetadata(key);
       return {
         ...ui,
+        superFilters: [],
         list: {
           common: { ...ui.list.common, filterFields: filterFields[key] },
           views: { main: { label: 'Fixture' } },
@@ -516,86 +567,99 @@ test('P9 hidden filters retain their locale but reconcile live values and metada
     enumItems: (key) => owner.enumItems(key),
   };
   const fields = uiListFilterFields('sys-users', 'EN', 'main', runtime);
-  const version = `sys-users:main:${fields.map((field) => `${field.field}:${field.options.map((option) => option.value).join(',')}`).join('|')}`;
-  const nodes = fields.map((field) => {
-    const control = {
-      ownerDocument: doc,
-      value: '',
-      options: [
-        { value: '', textContent: 'All' },
-        ...field.options.map((option) => ({ value: option.value, textContent: option.label })),
-      ],
-    };
-    return {
-      dataset: { listFilterField: field.field },
-      firstChild: { nodeType: 3, textContent: field.caption },
-      control,
-      removed: false,
-      remove() {
-        this.removed = true;
-      },
-      querySelector(selector) {
-        if (selector === '[data-list-filter-name]') return control;
-        return selector === 'select' && field.options.length ? control : null;
-      },
-    };
-  });
-  let markup = '';
-  const panel = {
-    dataset: { filterVersion: version, filterLanguage: 'EN' },
-    querySelector: () => null,
-    querySelectorAll: () => nodes.filter((node) => !node.removed),
-    insertAdjacentHTML(_position, html) {
-      markup = html;
-    },
-  };
-  const filter = { querySelector: () => null, closest: () => null, classList: { toggle() {} } };
-  const host = {
-    ownerDocument: doc,
-    querySelector(selector) {
-      if (selector === '[data-list-layout="ListFilter"]') return filter;
-      if (selector === '[data-list-filter-panel]') return panel;
-      return null;
-    },
-  };
+  const host = doc.createElement('div');
+  host.innerHTML = '<div data-list-layout="ListFilter"><div data-list-filter-panel></div></div>';
+  doc.body.append(host);
+  const panel = host.querySelector('[data-list-filter-panel]');
+  const control = (field) => panel.querySelector(`[data-list-filter-name="${field}"]`);
   const level = {
     state: { list: { filtersVisible: false, filtersDocked: false, view: 'main' } },
     data: { filters: { name: 'new value', role: 'User' } },
   };
   try {
+    updateListFilter(host, level, 'sys-users', 'EN', runtime);
     updateListFilter(host, level, 'sys-users', 'EL', runtime);
     assert.equal(panel.dataset.filterLanguage, 'EN');
-    const nameNode = nodes.find((node) => node.dataset.listFilterField === 'name');
-    const roleNode = nodes.find((node) => node.dataset.listFilterField === 'role');
-    assert.ok(nameNode && roleNode);
-    const english = fields.find((field) => field.field === 'name');
-    assert.equal(nameNode.firstChild.textContent, english.caption);
-    assert.equal(nameNode.control.value, 'new value');
-    assert.equal(roleNode.control.value, 'User');
-    assert.equal(markup, '');
+    const nameInput = control('name');
+    const roleSelect = control('role');
+    assert.equal(nameInput.value, 'new value');
+    assert.equal(roleSelect.value, 'User');
+    assert.equal(roleSelect.options[0].textContent, 'All');
+    assert.equal(
+      panel.querySelector('[data-list-filter-field="name"] span').textContent,
+      `${fields.find((field) => field.field === 'name').caption}:`,
+    );
 
     level.state.list.filtersVisible = true;
     updateListFilter(host, level, 'sys-users', 'EL', runtime);
     assert.equal(panel.dataset.filterLanguage, 'EL');
-    const localized = uiListFilterFields('sys-users', 'EL', 'main', runtime);
-    for (const node of nodes) {
-      const field = localized.find((item) => item.field === node.dataset.listFilterField);
-      assert.equal(node.firstChild.textContent, field.caption);
-      assert.equal(node.removed, false);
-    }
-    assert.equal(nameNode.control.value, 'new value');
-    assert.equal(roleNode.control.value, 'User');
+    assert.ok(control('name') === nameInput, 'Retains the focused text control');
+    assert.ok(control('role') === roleSelect, 'Retains the enum control');
+    assert.equal(roleSelect.options[0].textContent, 'Όλα');
+    assert.equal(nameInput.value, 'new value');
+    assert.equal(roleSelect.value, 'User');
 
     level.state.list.filtersVisible = false;
     updateListFilter(host, level, 'sys-principals', 'EN', runtime);
     assert.equal(panel.dataset.filterLanguage, 'EL');
-    assert.ok(nodes.every((node) => node.removed));
-    for (const field of uiListFilterFields('sys-principals', 'EL', 'main', runtime)) {
-      assert.ok(markup.includes(`data-list-filter-field="${field.field}"`));
-      assert.ok(markup.includes(field.caption));
-    }
+    assert.equal(nameInput.isConnected, false);
+    assert.equal(roleSelect.isConnected, false);
+    for (const field of uiListFilterFields('sys-principals', 'EL', 'main', runtime))
+      assert.equal(
+        panel.querySelector(`[data-list-filter-field="${field.field}"] span`).textContent,
+        `${field.caption}:`,
+      );
   } finally {
-    globalThis.document = previous;
+    restore();
     owner.dispose();
+  }
+});
+
+test('EJS docking restores the same visible filter panel without retiring its List', () => {
+  const { doc, restore } = filterDocument();
+  const owner = root();
+  const scope = doc.createElement('main');
+  scope.innerHTML = renderListPageHost();
+  doc.body.append(scope);
+  const toggle = scope.querySelector('[data-list-toggle-filters]');
+  toggle.getBoundingClientRect = () => ({
+    top: 20,
+    bottom: 56,
+    left: 20,
+    right: 100,
+    width: 80,
+    height: 36,
+  });
+  let list;
+  let mounted;
+  try {
+    mounted = mountListPageHostWithRuntime(scope, 'sys-users', 'EN', {}, () => {
+      list = new Ctx2UiListRuntime(owner, 'sys-users');
+      return list;
+    });
+    const panel = scope.querySelector('[data-list-filter-panel]');
+    const dock = panel.querySelector('[data-list-filter-dock]');
+    toggle.click();
+    assert.ok(panel.parentElement === doc.body, 'Opening floats the panel');
+    dock.click();
+    assert.equal(list.isActive, true);
+    assert.equal(list.level.state.list.filtersDocked, true);
+    assert.ok(
+      scope.querySelector('[data-list-filter-panel]') === panel,
+      'Docking restores the panel',
+    );
+    assert.equal(panel.hidden, false);
+    dock.click();
+    assert.equal(list.level.state.list.filtersDocked, false, 'Undock dispatches once');
+    assert.equal(list.level.state.list.filtersVisible, true, 'Undock keeps the panel open');
+    assert.ok(panel.parentElement === doc.body, 'Undocking floats the panel');
+    toggle.click();
+    assert.equal(panel.hidden, true);
+    toggle.click();
+    assert.ok(panel.parentElement === doc.body, 'Reopening floats the panel');
+  } finally {
+    mounted?.destroy();
+    owner.dispose();
+    restore();
   }
 });

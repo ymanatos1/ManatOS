@@ -47,11 +47,11 @@
       [onTransientDismiss]="dismissMenu"
       [attr.aria-label]="field().label"
     >
-      @for (option of field().options ?? []; track option.value) {
+      @for (option of choices(); track option.value) {
       <button
         type="button"
         role="option"
-        [attr.aria-selected]="option.value === field().value"
+        [attr.aria-selected]="option.value === (field().value ?? '')"
         (click)="choose(option.value, nativeSelect)"
       >
         @if (option.imageUrl) {
