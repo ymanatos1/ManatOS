@@ -25,6 +25,10 @@ const fieldSchema = (field: SysBOFieldMetadata): Record<string, unknown> => {
         pattern: field.versionFormat === 'semver' ? '^\\d+\\.\\d+\\.\\d+$' : undefined,
         example: field.versionFormat === 'semver' ? '1.0.0' : undefined,
       };
+    case 'weekdays':
+      return { type: 'string', minLength: 7, maxLength: 7, pattern: '^[Yn]{7}$' };
+    case 'time':
+      return { type: 'integer', minimum: 0, maximum: field.allowEndOfDay ? 1440 : 1439 };
     case 'duration':
       return {
         type: 'object',

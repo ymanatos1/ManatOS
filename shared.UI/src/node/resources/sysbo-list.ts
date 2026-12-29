@@ -1,5 +1,6 @@
 import { fetchUiHostTransport, uiRetryAfterSeconds } from '../host-transport.js';
-import { AuthApiFailure } from '../auth/workflows.js';
+import { AuthApiFailure, type AuthWorkflows } from '../auth/workflows.js';
+import { timingSafeEqual } from 'node:crypto';
 import {
   UiTransportFailure,
   type UiTransportExchange,
@@ -27,6 +28,7 @@ import {
 import { entryPolicyReferenceProjectionField } from '../../policies/platform-entry-policy.js';
 import {
   COMMON_PLATFORM_SELECTION,
+  FAVORED_LIST_BOOKMARKS_PATH,
   DEFAULT_API_DIAGNOSTICS_MODE,
   MANATOS_API_DIAGNOSTICS_HEADER,
   MANATOS_API_DIAGNOSTICS_ENVELOPE_HEADER,
@@ -613,6 +615,68 @@ export class UiSysBOResourceFailure extends Error {
     this.name = 'UiSysBOResourceFailure';
   }
 }
+
+/** Use the verified UI session and a fixed upstream route for private-to-shared actions. */
+export async function requestAuthenticatedSharedFavoredLists(
+  apiBaseUrl: string,
+  workflows: AuthWorkflows,
+  request: Readonly<{
+    cookie: string | null;
+    originAllowed: boolean;
+    csrf: string;
+    expectedUserId: string | undefined;
+    platformId: string | undefined;
+    body: unknown;
+  }>,
+  observe?: UiSurfaceUpstreamObserver,
+): Promise<unknown> {
+  const reject = (status: number, code: string, message: string) =>
+    new UiSysBOResourceFailure(status, message, code, 'rejected-before-dispatch');
+  if (!request.originAllowed)
+    throw reject(403, 'ORIGIN_REQUIRED', 'Request origin is not allowed.');
+  const cookie = request.cookie;
+  const initial = cookie && workflows.sessions.read(cookie);
+  if (!cookie || !initial) throw reject(401, 'SESSION_EXPIRED', 'Please sign in again.');
+  const actual = Buffer.from(request.csrf);
+  const expected = Buffer.from(initial.csrfToken);
+  if (actual.length !== expected.length || !timingSafeEqual(actual, expected))
+    throw reject(403, 'CSRF_INVALID', 'Your session has changed. Please retry.');
+  const restored = await workflows.restore(cookie, true);
+  const session = workflows.sessions.read(cookie);
+  if (restored.status !== 'authenticated' || !session?.apiAccessToken || session.id !== initial.id)
+    throw reject(401, 'SESSION_EXPIRED', 'Please sign in again.');
+  if (!request.expectedUserId || request.expectedUserId !== session.userId)
+    throw reject(403, 'ENTRY_OWNER_CHANGED', 'The authenticated account changed.');
+  if (observe) observe.diagnosticsAllowed = restored.user.role === 'Admin';
+  const response = await tracedResourceFetch(
+    apiBaseUrl + FAVORED_LIST_BOOKMARKS_PATH,
+    {
+      method: 'POST',
+      headers: {
+        accept: 'application/json',
+        'content-type': 'application/json',
+        authorization: `Bearer ${session.apiAccessToken}`,
+        'x-client-name': 'ManatOS UI Surface',
+      },
+      jsonBody: request.body,
+      signal: AbortSignal.timeout(15000),
+    },
+    observe,
+    request.platformId,
+  ).catch((error: unknown) => rethrowResourceTransport(error, 'Shared Favored Lists unavailable.'));
+  const envelope = (await resourceJsonOrNull(response)) as {
+    success?: boolean;
+    data?: unknown;
+    error?: { code?: string; message?: string };
+  } | null;
+  if (!response.ok || envelope?.success !== true || envelope.data === undefined)
+    throw new UiSysBOResourceFailure(
+      response.ok ? 502 : response.status,
+      envelope?.error?.message ?? 'Shared Favored Lists unavailable.',
+      envelope?.error?.code,
+    );
+  return envelope.data;
+}
 /** Picture routes may fail at either the session preflight or resource read.
  * Preserve authoritative HTTP failures; unknown exceptions expose no details. */
 export function uiPictureResourceFailure(error: unknown): {
@@ -1168,10 +1232,13 @@ export async function requestAuthenticatedSysBOEntry(
   platformId?: string,
 ): Promise<Record<string, unknown>> {
   const runtime = resourceRuntimeCatalogue(platformId);
-  if (resourceEntityMetadata(entityKey, platformId, runtime) === null)
-    throw new UiSysBOResourceFailure(400, 'Unknown entity.');
+  const metadata = resourceEntityMetadata(entityKey, platformId, runtime);
+  if (!metadata) throw new UiSysBOResourceFailure(400, 'Unknown entity.');
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(recordId))
     throw new UiSysBOResourceFailure(400, 'Invalid record identifier.');
+  const includeOwned = Object.values(metadata.relationships ?? {}).some(
+    (relationship) => relationship.policies?.ownedRecord === true,
+  );
   const path = apiPathFor(entityKey);
   let response: JsonResourceResponse;
   try {
@@ -1182,7 +1249,7 @@ export async function requestAuthenticatedSysBOEntry(
             ? '&includeRelated=' +
               encodeURIComponent(includeRelated === 'all' ? 'all' : includeRelated.join(','))
             : ''
-        }`,
+        }${includeOwned ? '&includeOwned=true' : ''}`,
       {
         headers: {
           accept: 'application/json',
@@ -1610,8 +1677,11 @@ export async function requestAuthenticatedSysBOEntryDraft(
   platformId?: string,
 ): Promise<Record<string, unknown>> {
   const runtime = resourceRuntimeCatalogue(platformId);
-  if (resourceEntityMetadata(entityKey, platformId, runtime) === null)
-    throw new UiSysBOResourceFailure(400, 'Unknown entity.');
+  const metadata = resourceEntityMetadata(entityKey, platformId, runtime);
+  if (!metadata) throw new UiSysBOResourceFailure(400, 'Unknown entity.');
+  const includeOwned = Object.values(metadata.relationships ?? {}).some(
+    (relationship) => relationship.policies?.ownedRecord === true,
+  );
   const path = apiPathFor(entityKey);
   let response: JsonResourceResponse;
   try {
@@ -1647,7 +1717,7 @@ export async function requestAuthenticatedSysBOEntryDraft(
   let draftResponse: JsonResourceResponse;
   try {
     draftResponse = await tracedResourceFetch(
-      `${apiBaseUrl}/api/v1/${path}/$draft`,
+      `${apiBaseUrl}/api/v1/${path}/$draft${includeOwned ? '?includeOwned=true' : ''}`,
       {
         headers: {
           accept: 'application/json',
@@ -1665,8 +1735,11 @@ export async function requestAuthenticatedSysBOEntryDraft(
   if (!draftResponse.ok)
     throw new UiSysBOResourceFailure(draftResponse.status, 'Draft preparation denied.');
   const prepared: unknown = await resourceJsonOrNull(draftResponse);
-  const draft = (prepared as { data?: { record?: unknown; relatedCollections?: unknown } } | null)
-    ?.data;
+  const draft = (
+    prepared as {
+      data?: { record?: unknown; relatedCollections?: unknown; ownedRecords?: unknown };
+    } | null
+  )?.data;
   const candidate = draft?.record;
   if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate))
     throw new UiSysBOResourceFailure(502, 'Invalid prepared draft.');
@@ -1707,6 +1780,7 @@ export async function requestAuthenticatedSysBOEntryDraft(
     ...record,
     __preparedDraftProjection: true,
     ...(draft?.relatedCollections ? { relatedCollections: draft.relatedCollections } : {}),
+    ...(draft?.ownedRecords ? { ownedRecords: draft.ownedRecords } : {}),
     references: catalogues.rows,
     __surfaceCapabilities: { create: true },
     __referenceCatalogueStatus: catalogues.statuses,

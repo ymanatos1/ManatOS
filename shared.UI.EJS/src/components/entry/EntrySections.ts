@@ -10,10 +10,8 @@ import { updateEntryRelatedCollections } from './EntryRelatedCollection.js';
 import { updateEntryLayoutUnderConstruction } from './fields/EntryLayoutUnderConstruction.js';
 import { updateEntryLayoutAction } from './fields/EntryLayoutAction.js';
 import { updateEntryInformationPanels } from './EntryInformationPanel.js';
-import {
-  updateEntryCollectionEditors,
-  type EjsCollectionEditorPort,
-} from './EntryCollectionEditor.js';
+import { updateEntryCollectionEditors } from './EntryCollectionEditor.js';
+import { updateEntryAvailabilityEditors, type EjsAvailabilityPort } from './EntryAvailability.js';
 
 /** Translate native elementary content in place; a locale change must not
  * recreate Field owners, inputs, action listeners or the Entry layout tree. */
@@ -37,6 +35,7 @@ export function updateEntryElementaryLabels(
         item.component.key !== 'information-panel' &&
         item.component.key !== 'workflow-input' &&
         item.component.key !== 'collection-editor' &&
+        item.component.key !== 'availability' &&
         item.component.key !== 'org'
       )
         updateEntryLayoutUnderConstruction(element, item, language);
@@ -57,7 +56,7 @@ export function updateEntrySection(
   expressionContext?: UiEntryPresentationExpressionContext,
   inspectorAllowed = false,
   runtime?: UiRuntimeCatalogue,
-  collectionEditorPort?: EjsCollectionEditorPort,
+  collectionEditorPort?: EjsAvailabilityPort,
   org?: { tabId: string; port: EjsOrgPort },
 ): void {
   updateEntryElementaryLabels(panel, items, language);
@@ -72,6 +71,8 @@ export function updateEntrySection(
   );
   updateEntryRelatedCollections(panel, level, entityKey, language, inspectorAllowed, runtime);
   if (org) updateEntryOrganizations(panel, items, level, org.tabId, language, runtime, org.port);
-  if (collectionEditorPort)
+  if (collectionEditorPort) {
     updateEntryCollectionEditors(panel, items, collectionEditorPort, runtime);
+    updateEntryAvailabilityEditors(panel, items, collectionEditorPort, runtime);
+  }
 }

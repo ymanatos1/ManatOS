@@ -16,6 +16,7 @@ import {
 import {
   analyzeCtx2ExpressionDependencies,
   createCtx2EmbeddedEntryFields,
+  createCtx2OwnedRecordFields,
   type Ctx2,
   type Ctx2EntryCalculationPilot,
   Ctx2Node,
@@ -27,6 +28,7 @@ import type {
   UiSurfaceContentContext,
 } from '../../runtime/surface/content-contract.js';
 import type { UiEntryContentRuntime, UiEntryLevel } from './EntryContentRuntime.js';
+import type { UiOwnedRecordResources } from './OwnedRecordEditor.js';
 import { Ctx2UiEntryRecordsRuntime } from './Ctx2EntryRecordsRuntime.js';
 import type { UiCollectionItemDraft } from './CollectionItemEditor.js';
 
@@ -551,6 +553,13 @@ export class NativeEntryContentHost implements UiSurfaceContentContext<UiEntryLe
                 ) as UiEntryLevel['data']['referenceCatalogueStatus'],
               }
             : {}),
+          ...(nodes.data.getChild('ownedRecords')
+            ? {
+                ownedRecords: snapshot(
+                  nodes.data.getChild('ownedRecords')!,
+                ) as UiOwnedRecordResources,
+              }
+            : {}),
           ...(nodes.data.getChild('collectionItemDraft')
             ? {
                 collectionItemDraft: snapshot(
@@ -588,16 +597,37 @@ export class NativeEntryContentHost implements UiSurfaceContentContext<UiEntryLe
   setCollectionItemDraft(
     draft: UiCollectionItemDraft | null,
     metadata?: SysBOMetadata<SysBOEntity>,
+    ownedRelationshipKey?: string,
   ): void {
     if (!this.isActive) return;
     const data = this.#records.surface.nodes.data;
-    const existing = data.getChild('collectionItemDraft');
+    const scope =
+      ownedRelationshipKey === undefined
+        ? data
+        : data.getChild('ownedRecords')?.getChild(ownedRelationshipKey);
+    if (!scope) throw new Error('Collection item scope unavailable');
+    const existing = scope.getChild('collectionItemDraft');
     if (!draft) {
       existing?.delete();
       return;
     }
     if (!metadata || metadata.key !== draft.entityKey)
       throw new Error('Invalid collection item metadata');
+    if (ownedRelationshipKey !== undefined) {
+      const binding = this.#records.ownedCollectionBinding(
+        ownedRelationshipKey,
+        draft.collectionKey,
+      );
+      if (
+        !binding ||
+        binding.policy.kind !== 'children' ||
+        binding.source.key !== draft.entityKey ||
+        scope.getChild('status')?.getValue() !== 'ready' ||
+        scope.getChild('writeAllowed')?.getValue() !== true ||
+        scope.getChild('current')?.getStructuralShape() !== 'object'
+      )
+        throw new Error('Invalid owned collection item scope');
+    }
     const { original, current, ...status } = draft;
     const fields = checkedObject(status, 'collection item status');
     const originalValues = checkedObject(original, 'collection item original');
@@ -626,7 +656,7 @@ export class NativeEntryContentHost implements UiSurfaceContentContext<UiEntryLe
     }
     this.#records.surface.publish(() => {
       if (!existing) {
-        const owner = data.addChild('collectionItemDraft').reconcile(fields);
+        const owner = scope.addChild('collectionItemDraft').reconcile(fields);
         try {
           createCtx2EmbeddedEntryFields(
             this.#context,
@@ -637,6 +667,7 @@ export class NativeEntryContentHost implements UiSurfaceContentContext<UiEntryLe
               original: originalValues,
               current: currentValues,
             },
+            ownedRelationshipKey,
           );
         } catch (error) {
           owner.delete();
@@ -661,6 +692,142 @@ export class NativeEntryContentHost implements UiSurfaceContentContext<UiEntryLe
         }
       }
     });
+  }
+
+  /** Prepare the native physical publication before changing any Entry nodes.
+   * Keep existing typed Field identities during edits and ordinary tab/view
+   * publications. Only a new association/baseline replaces a record branch. */
+  #prepareOwnedRecords(resources: UiOwnedRecordResources): () => void {
+    const data = this.#records.surface.nodes.data;
+    const plans = Object.entries(checkedObject(resources, 'owned records')).flatMap(
+      ([key, value]) => {
+        const binding = this.#records.ownedRecordBinding(key);
+        // A formerly effective relationship can become dormant on authorization refresh.
+        if (!binding) return [];
+        const resource = value as UiOwnedRecordResources[string];
+        if (
+          !resource ||
+          resource.entityKey !== binding.target.key ||
+          !['ready', 'forbidden', 'unavailable'].includes(resource.status) ||
+          typeof resource.writeAllowed !== 'boolean' ||
+          (resource.status !== 'ready' &&
+            (resource.writeAllowed ||
+              resource.original !== null ||
+              resource.current !== null ||
+              Object.keys(resource.relatedCollections).length ||
+              resource.collectionItemDraft !== undefined))
+        )
+          throw new Error('Invalid owned record resource');
+        const { original, current, collectionItemDraft, ...details } = resource;
+        const liveDraft = data
+          .getChild('ownedRecords')
+          ?.getChild(key)
+          ?.getChild('collectionItemDraft');
+        if (
+          collectionItemDraft &&
+          (!liveDraft ||
+            !equivalentCalculatedValue(snapshot(liveDraft), collectionItemDraft) ||
+            current === null ||
+            !resource.writeAllowed)
+        )
+          throw new Error('Owned collection item must use its native editing lifecycle');
+        checkedObject(details.relatedCollections, 'owned related collections');
+        Ctx2Node.validateReconciliation(details as unknown as CtxValue);
+        for (const record of [original, current]) {
+          if (record === null) continue;
+          for (const [field, fieldValue] of Object.entries(
+            checkedObject(record, 'owned record Fields'),
+          )) {
+            const definition = binding.target.fieldDefinition[field];
+            if (!definition || definition.sensitive)
+              throw new Error('Invalid private record Field');
+            Ctx2Node.validateReconciliation(fieldValue as CtxValue, definition.collectionKey);
+          }
+        }
+        return [{ key, resource, binding, original, current, details, collectionItemDraft }];
+      },
+    );
+    return () => {
+      let branch = data.getChild('ownedRecords');
+      if (!plans.length) {
+        branch?.delete();
+        return;
+      }
+      branch ??= data.addChild('ownedRecords').reconcile({});
+      const keys = new Set(plans.map((plan) => plan.key));
+      for (const child of branch.getChildren()) {
+        if (!keys.has(String(child.getName()))) child.delete();
+      }
+      for (const {
+        key,
+        resource,
+        binding,
+        original,
+        current,
+        details,
+        collectionItemDraft,
+      } of plans) {
+        let owner = branch.getChild(key);
+        if (owner && equivalentCalculatedValue(snapshot(owner), resource)) continue;
+        // An ordinary edit changes values in the existing native Field nodes.
+        // Presence or authoritative-baseline changes are lifecycle transitions.
+        const existingCurrent = owner?.getChild('current');
+        const stable =
+          owner &&
+          owner.getChild('entityKey')?.getValue() === binding.target.key &&
+          equivalentCalculatedValue(
+            owner.getChild('original') && snapshot(owner.getChild('original')!),
+            original,
+          ) &&
+          current !== null &&
+          existingCurrent?.getStructuralShape() === 'object' &&
+          existingCurrent.getChildren().length === Object.keys(current).length &&
+          Object.keys(current).every(
+            (field) => existingCurrent.getChild(field)?.getKind() === 'field',
+          );
+        if (collectionItemDraft && !stable)
+          throw new Error('Cannot replace the owner of an active collection item');
+        if (stable && owner && existingCurrent && current) {
+          if (!collectionItemDraft) owner.getChild('collectionItemDraft')?.delete();
+          for (const [field, fieldValue] of Object.entries(current)) {
+            const node = existingCurrent.getChild(field)!;
+            if (!equivalentCalculatedValue(snapshot(node), fieldValue))
+              node.reconcile(
+                fieldValue as CtxValue,
+                binding.target.fieldDefinition[field]!.collectionKey,
+              );
+          }
+          for (const [name, detail] of Object.entries(details))
+            (owner.getChild(name) ?? owner.addChild(name)).reconcile(detail as CtxValue);
+          continue;
+        }
+        owner?.delete();
+        owner = branch.addChild(key).reconcile(details as unknown as CtxValue);
+        if (original === null && current === null) {
+          owner.addChild('original', null);
+          owner.addChild('current', null);
+          continue;
+        }
+        createCtx2OwnedRecordFields(
+          this.#context,
+          this.#records.surface.level,
+          owner,
+          binding.target,
+          { original: original ?? {}, current: current ?? {} },
+        );
+        // A known absent endpoint is represented explicitly as null, never an
+        // apparently populated record with an empty set of Field children.
+        for (const [name, record] of [
+          ['original', original],
+          ['current', current],
+        ] as const) {
+          if (record === null) {
+            owner.getChild(name)?.delete();
+            owner.addChild(name, null);
+          }
+        }
+      }
+    };
   }
 
   set(path: string, value: unknown): void {
@@ -697,6 +864,21 @@ export class NativeEntryContentHost implements UiSurfaceContentContext<UiEntryLe
       if (typeof value !== 'string' || !value.trim()) throw new Error('Invalid Entry tab');
       this.#entryCache = undefined;
       nodes.state.getChild('entry')!.getChild('activeTab')!.setValue(value);
+    } else if (path === 'data.ownedRecords') {
+      const publish = this.#prepareOwnedRecords(value as UiOwnedRecordResources);
+      this.#publishing = true;
+      try {
+        this.#records.surface.publish(publish);
+      } catch (error) {
+        try {
+          this.#records.dispose();
+        } catch {
+          /* retain original publication error */
+        }
+        throw error;
+      } finally {
+        this.#publishing = false;
+      }
     } else if (/^data\.relatedCollections\.[A-Za-z][A-Za-z0-9]*$/.test(path)) {
       const key = path.slice('data.relatedCollections.'.length);
       const values = checkedObject(value, 'related collection');
@@ -747,6 +929,12 @@ export class NativeEntryContentHost implements UiSurfaceContentContext<UiEntryLe
         ? null
         : checkedObject(data.relatedCollections, 'related collections');
     const organizations = checkedObject(data.organizations ?? {}, 'organizations');
+    const owned =
+      data.original === null
+        ? this.#prepareOwnedRecords({})
+        : data.ownedRecords !== undefined
+          ? this.#prepareOwnedRecords(data.ownedRecords)
+          : null;
     const nodes = this.#records.surface.nodes;
     // A previous asynchronous Step10 result must lose ownership BEFORE a
     // reload clears/replaces its typed Field; CTX2 has no transaction rollback.
@@ -762,6 +950,7 @@ export class NativeEntryContentHost implements UiSurfaceContentContext<UiEntryLe
         nodes.data.getChild('history')!.reconcile(history);
         if (catalogue) nodes.data.getChild('referenceCatalogueStatus')!.reconcile(catalogue);
         if (related) nodes.data.getChild('relatedCollections')!.reconcile(related);
+        owned?.();
         (nodes.data.getChild('organizations') ?? nodes.data.addChild('organizations')).reconcile(
           organizations,
         );

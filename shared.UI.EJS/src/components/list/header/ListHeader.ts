@@ -1,4 +1,8 @@
-import { uiListCountLabel } from '@manatos/shared-ui';
+import {
+  uiListAllowsAddAction,
+  uiListCountLabel,
+  type UiRuntimeCatalogue,
+} from '@manatos/shared-ui';
 import { renderNativeComponent } from '../../native-template.js';
 import type { MetadataLanguage } from '@manatos/shared/modern';
 import { renderListFilter } from './ListFilter.js';
@@ -14,8 +18,7 @@ export function renderListHeader(language: MetadataLanguage = 'EN'): string {
       CountLabel: uiListCountLabel(0, language),
     },
     {
-      Filter: renderListFilter(language, renderListSuperFilters()),
-      Views: renderListViews(language),
+      Filter: renderListFilter(language, renderListSuperFilters(), renderListViews(language)),
       Search: renderListSearch(language),
       Add: renderListAdd(language),
     },
@@ -30,6 +33,7 @@ export function updateListHeader(
   level: import('@manatos/shared-ui').UiListPageLevel,
   canCreate = false,
   language: MetadataLanguage = 'EN',
+  runtime?: UiRuntimeCatalogue,
 ): void {
   const countLabel = host.querySelector<HTMLElement>('[data-list-count-label]');
   if (countLabel) countLabel.textContent = uiListCountLabel(level.state.list.total, language);
@@ -39,8 +43,9 @@ export function updateListHeader(
   if (controls) controls.hidden = level.control.invocation.presentation.showControls === false;
   const add = host.querySelector<HTMLButtonElement>('[data-list-layout="ListAdd"]');
   if (add) {
-    add.hidden = level.state.list.selectionMode !== 'none';
-    add.disabled = !canCreate;
+    add.hidden =
+      level.state.list.selectionMode !== 'none' || !uiListAllowsAddAction(level, runtime);
+    add.disabled = add.hidden || !canCreate;
   }
   const count = host.querySelector<HTMLElement>('[data-list-count]');
   if (count) count.textContent = String(level.state.list.total);

@@ -45,6 +45,57 @@
 .manatos-entry-readonly-value a {
   text-decoration: underline;
 }
+.manatos-entry-panel:is([data-entry-layout-mode='summary'], [data-entry-layout-mode='details'])
+  .manatos-entry-readonly-field[data-entry-representation='json'] {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.25rem;
+}
+.manatos-entry-readonly-field[data-entry-representation='json'] .manatos-entry-readonly-value {
+  align-items: flex-start;
+}
+.manatos-entry-json {
+  flex: 1;
+  min-width: 0;
+  max-height: 24rem;
+  overflow: auto;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--manatos-border, #d7e1ec);
+  border-radius: 0.4rem;
+  font-family: var(--bs-font-monospace, monospace);
+  font-size: 0.9em;
+  line-height: 1.55;
+}
+.manatos-entry-json pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  color: inherit;
+}
+.manatos-entry-json summary {
+  cursor: pointer;
+}
+.manatos-entry-json details[open] > summary > .manatos-entry-json-preview {
+  display: none;
+}
+.manatos-entry-json-children {
+  margin-inline-start: 0.4rem;
+  padding-inline-start: 0.85rem;
+  border-inline-start: 1px solid var(--manatos-border, #d7e1ec);
+}
+.manatos-entry-json-key {
+  color: #70418b;
+}
+.manatos-entry-json-string {
+  color: #216144;
+}
+.manatos-entry-json-number {
+  color: #205e94;
+}
+.manatos-entry-json-boolean,
+.manatos-entry-json-null {
+  color: #9c3d21;
+}
 .manatos-entry-readonly-portrait {
   display: block;
   width: 7rem;

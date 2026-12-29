@@ -507,6 +507,80 @@ test('an absent session collection grant fails closed, without changing record p
   });
 });
 
+test('Favored Lists report reflects the same platform-scoped grants and Admin moderation', async () => {
+  const key = 'sys-favored-lists';
+  const admin = { userId: 'fav-admin', userName: 'Admin', role: SysBOUserRole.Admin };
+  const user = { userId: 'fav-user', userName: 'User', role: SysBOUserRole.User };
+  for (const subject of [admin, user]) {
+    committedUsers.set(subject.userId, {
+      id: subject.userId,
+      name: subject.userName,
+      role: subject.role,
+      platformId: null,
+      enabled: true,
+    });
+    const report = await authorization.userPlatformPermissions(admin, subject.userId);
+    const authenticated = { ...subject, permissions: authorization.sessionPermissions(subject) };
+    for (const context of report) {
+      assert.equal(context.entities.filter((row) => row.id === key).length, 1);
+      assert.ok(
+        context.entities.every(
+          (row) =>
+            ![
+              'sys-favored-list-folder-trees',
+              'sys-availabilities',
+              'sys-availability-exceptions',
+            ].includes(row.id),
+        ),
+      );
+      const row = context.entities.find((record) => record.id === key);
+      const platformId = context.id === 'common' ? null : context.id;
+      const codes = row.__fieldExplanations;
+      assert.equal(
+        codes.create.some(({ code }) => code === 'favoredListProjectPublish'),
+        platformId === 'panoptes',
+      );
+      assert.equal(
+        codes.read.some(({ code }) => code === 'favoredListProjectUse'),
+        platformId === 'panoptes',
+      );
+      if (subject === user)
+        assert.equal(
+          codes.read.some(({ code }) => code === 'favoredListCompany'),
+          platformId === 'panoptes',
+        );
+      await run(platformId, async () => {
+        const access = authorization.favoredListAccess(authenticated);
+        for (const action of ['read', 'create', 'update', 'delete'])
+          assert.equal(row[action], access.rules[action].scope);
+        assert.equal(access.rules.create.allows(), platformId !== null);
+        assert.equal(access.canInspectAll, subject === admin);
+        const own = {
+          id: 'list',
+          createdById: subject.userId,
+          platformId,
+          entityKey: 'sys-principals',
+          visibility: 'Private',
+        };
+        assert.equal(access.rules.update.allows(own), platformId !== null);
+        const foreign = { ...own, createdById: 'another-user', platformId: 'panoptes' };
+        assert.equal(access.rules.update.allows(foreign), false);
+        assert.equal(access.rules.read.allows(foreign), subject === admin);
+        assert.equal(access.rules.delete.allows(foreign), false);
+        assert.equal(
+          access.rules.delete.allows({ ...foreign, visibility: 'Project' }),
+          subject === admin,
+        );
+        assert.equal(
+          access.rules.delete.allows({ ...foreign, platformId: 'protocrm', visibility: 'Project' }),
+          false,
+        );
+      });
+    }
+    committedUsers.delete(subject.userId);
+  }
+});
+
 test('permission rows describe the saved target, not the inspecting operator', async () => {
   const inspector = { userId: 'admin', userName: 'Admin', role: SysBOUserRole.Admin };
   for (const role of roles) {
@@ -797,14 +871,21 @@ test('P1: only an authorized active Panoptes User or Superuser selects the exten
           authorization.sessionPermissions(subject).platformEntityOverrides,
           ['User', 'Superuser'].includes(role)
             ? {
+                protocrm: { 'sys-favored-lists': { read: true, create: true } },
                 panoptes: {
+                  'sys-favored-lists': { read: true, create: true },
                   'sys-projects': { create: false },
                   'sys-project-locations': { create: false },
                   'sys-posts': { create: false },
                   'sys-guards': { read: false, create: false },
                 },
               }
-            : undefined,
+            : role === 'Admin'
+              ? {
+                  protocrm: { 'sys-favored-lists': { create: true } },
+                  panoptes: { 'sys-favored-lists': { create: true } },
+                }
+              : undefined,
         );
       }
     }
@@ -846,7 +927,12 @@ test('P1: one policy dispatch serves projections, CRUD and List record filtering
   const authenticated = { ...subject, permissions };
   assert.deepEqual(permissions.platforms, before.platforms);
   assert.deepEqual(permissions.platformEntityOverrides, {
-    panoptes: { 'sys-users': { create: true }, 'sys-guards': { create: false } },
+    protocrm: { 'sys-favored-lists': { read: true, create: true } },
+    panoptes: {
+      'sys-favored-lists': { read: true, create: true },
+      'sys-users': { create: true },
+      'sys-guards': { create: false },
+    },
   });
   assert.ok(Object.isFrozen(permissions.platformEntityOverrides.panoptes['sys-users']));
   const verify = async (platform, expected) => {
@@ -1016,7 +1102,9 @@ test('C1: each authenticated request refreshes extension deltas from committed f
       original.platformRecordScopeRevisions.panoptes,
     );
     assert.deepEqual(removed.platformEntityOverrides, {
+      protocrm: { 'sys-favored-lists': { read: true, create: true } },
       panoptes: {
+        'sys-favored-lists': { read: true, create: true },
         'sys-projects': { create: false },
         'sys-project-locations': { create: false },
         'sys-posts': { create: false },

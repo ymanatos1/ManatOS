@@ -3,6 +3,7 @@ import {
   uiSurfaceResponseEnvelope,
   requestAuthenticatedSysBOList,
   requestAuthenticatedProviderDefinitions,
+  requestAuthenticatedSharedFavoredLists,
   fetchAuthenticatedProviderDefinitions,
   requestAuthenticatedSysBOEntry,
   requestAuthenticatedRelatedCollection,
@@ -461,6 +462,50 @@ export function createEjs1AuthRouter(
       else fail(res, 503, 'RESOURCE_UNAVAILABLE', 'Provider help unavailable.');
     }
   });
+
+  /** Company-scoped presets use the same verified UI session and CSRF boundary. */
+  router.post(
+    '/resources/shared-favored-lists',
+    express.json({ limit: '64kb', strict: true }),
+    async (req, res) => {
+      res.set('Cache-Control', 'no-store');
+      const observe = createUiSurfaceResponseTrace(res.locals);
+      try {
+        const data = await requestAuthenticatedSharedFavoredLists(
+          config.apiBaseUrl,
+          workflows,
+          {
+            cookie: cookieValue(req),
+            originAllowed: checkUiRequestOrigin(req),
+            csrf: req.get('x-manatos-csrf') ?? '',
+            expectedUserId: req.get('x-manatos-expected-user-id'),
+            platformId: req.get('x-manatos-platform-id'),
+            body: req.body,
+          },
+          observe,
+        );
+        res.json(uiSurfaceResponseEnvelope(res.locals, { success: true, data }));
+      } catch (error) {
+        if (error instanceof UiSysBOResourceFailure)
+          fail(
+            res,
+            error.status,
+            error.code ?? 'RESOURCE_UNAVAILABLE',
+            error.message,
+            error.execution,
+          );
+        else if (error instanceof AuthApiFailure)
+          fail(
+            res,
+            error.status >= 500 ? 503 : error.status,
+            error.code,
+            error.userMessage,
+            'rejected-before-dispatch',
+          );
+        else fail(res, 503, 'RESOURCE_UNAVAILABLE', 'Shared Favored Lists unavailable.');
+      }
+    },
+  );
 
   /** General Surface resource endpoint. Auth session and bearer token stay on this UI server. */
   router.get('/resources/list/:entityKey', async (req, res) => {

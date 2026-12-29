@@ -5,6 +5,7 @@ import { appendContextPathMember, type MetadataLanguage } from '@manatos/shared/
 import {
   Ctx2UiEntryPageRuntime,
   confirmEntryFooterAction,
+  confirmAvailabilityRemoval,
   type Ctx2UiRoot,
   type Ctx2UiSurfaceRuntime,
   type UiEntryPresentationExpressionContext,
@@ -75,17 +76,44 @@ export class EntryContext {
   collectionEditorPresentation(
     item: Extract<UiEntryLayoutItem, { kind: 'component' }>,
     language = this.language(),
+    relationship?: string,
   ) {
     // Depend on the native level signal, not a second local data store.
     this.level();
-    return this.actionRuntime()?.collectionEditorPresentation(item, language) ?? null;
+    return this.actionRuntime()?.collectionEditorPresentation(item, language, relationship) ?? null;
   }
   performCollectionEditorAction(
     layoutId: string,
     key: string,
     action: UiCollectionEditorAction,
+    relationship?: string,
   ): boolean {
-    return this.actionRuntime()?.performCollectionEditorAction(layoutId, key, action) ?? false;
+    return (
+      this.actionRuntime()?.performCollectionEditorAction(layoutId, key, action, relationship) ??
+      false
+    );
+  }
+  availabilityPresentation(
+    item: Extract<UiEntryLayoutItem, { kind: 'component' }>,
+    language = this.language(),
+  ) {
+    this.level();
+    return this.actionRuntime()?.availabilityPresentation(item, language) ?? null;
+  }
+  setAvailabilityPresent(
+    layoutId: string,
+    relationship: string,
+    present: boolean,
+  ): Promise<boolean> {
+    const surfaces = this.surfaces;
+    return (
+      this.actionRuntime()?.setAvailabilityPresent(
+        layoutId,
+        relationship,
+        present,
+        surfaces ? () => confirmAvailabilityRemoval(surfaces) : undefined,
+      ) ?? Promise.resolve(false)
+    );
   }
   getRecordSavingOperation(key: string) {
     return this.nativeCurrent() ? this.runtime?.content?.getRecordSavingOperation(key) : undefined;

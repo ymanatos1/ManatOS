@@ -126,7 +126,7 @@ export function updateList(
   updateListColumnsRow(host, columns, version);
   updateListRows(host, level, columns, version, language, behaviorForColumn);
   updateListSortIndicators(host, level);
-  updateListHeader(host, level, canCreate, language);
+  updateListHeader(host, level, canCreate, language, runtime);
   updateListPagination(host, level, language);
   updateListOpening(host, level, language, opening, refresh);
   updateListFilter(host, level, entityKey, language, runtime);

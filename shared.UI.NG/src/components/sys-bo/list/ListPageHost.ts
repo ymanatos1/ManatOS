@@ -1,6 +1,7 @@
 import {
   uiListClearAllowed,
   uiListConfirmableSelection,
+  uiListOpeningSettled,
   uiListRowExcluded,
 } from '@manatos/shared-ui';
 import {
@@ -59,7 +60,6 @@ export class ListPageHost implements OnDestroy {
   });
   private openingInstance = '';
   private openingCompleted = false;
-  private openingObservedLoading = false;
   protected readonly selectReady = computed(() => {
     const level = this.listContext.level();
     return !!level && uiListConfirmableSelection(level) !== null;
@@ -106,18 +106,12 @@ export class ListPageHost implements OnDestroy {
       if (level.control.instanceId !== this.openingInstance) {
         this.openingInstance = level.control.instanceId;
         this.openingCompleted = false;
-        this.openingObservedLoading = false;
         // Restart the delay when a reused Host receives a new Surface instance.
         // A pending timer from the previous List must not follow its replacement.
         this.openingActivity.setPending(false, true);
         this.openingActivity.setPending(true);
       }
-      if (level.state.list.loading) this.openingObservedLoading = true;
-      if (
-        !this.openingCompleted &&
-        !level.state.list.loading &&
-        (this.openingObservedLoading || !!level.state.list.error)
-      ) {
+      if (!this.openingCompleted && uiListOpeningSettled(level)) {
         this.openingCompleted = true;
         this.openingActivity.setPending(false, !!level.state.list.error);
       }

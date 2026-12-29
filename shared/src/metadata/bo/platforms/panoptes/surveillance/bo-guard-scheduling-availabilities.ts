@@ -1,6 +1,10 @@
 import type { SysBOEntity } from '../../../../../domain/entities.js';
 import type { SysBOMetadata } from '../../../types.js';
 import { commonSysBOFields } from '../../../common.js';
+import {
+  availabilityOwnerField,
+  availabilityOwnerRelationship,
+} from '../../../manatos/availability/bo-availabilities.js';
 
 /** Panoptes business record; generic runtime/API/storage interpret this metadata. */
 export const sysBOGuardSchedulingAvailabilitiesMetadata: SysBOMetadata<SysBOEntity> = {
@@ -12,6 +16,7 @@ export const sysBOGuardSchedulingAvailabilitiesMetadata: SysBOMetadata<SysBOEnti
     '@EN.platforms.panoptes.guardSchedulingAvailabilities.pluralLabel.GuardSchedulingAvailabilities',
   primaryField: 'name',
   relationships: {
+    availability: availabilityOwnerRelationship,
     guard: {
       fields: ['guardId'],
       references: { objectKey: 'sys-guards', fields: ['id'] },
@@ -30,6 +35,7 @@ export const sysBOGuardSchedulingAvailabilitiesMetadata: SysBOMetadata<SysBOEnti
   },
   fieldDefinition: {
     ...commonSysBOFields,
+    availabilityId: availabilityOwnerField,
     guardId: {
       key: 'guardId',
       label: '@EN.platforms.panoptes.guardSchedulingAvailabilities.label.Guard',

@@ -6,6 +6,7 @@ import type {
   SysBOMetadata,
 } from './bo/types.js';
 import type { SysBOUIRelatedCollectionMetadata, SysBOUIMetadata } from './ui/types.js';
+import { isOwnedRecordChildRelationship, type OwnedRecordBinding } from './owned-record.js';
 import { resolveSysBOUIView } from './ui/view-resolution.js';
 import { evaluateExpression } from '../expressions/evaluator-core.js';
 import { recordEvalEnvironment } from '../expressions/record-eval-environment.js';
@@ -90,6 +91,7 @@ export function resolveRelatedCollectionWriteBinding(
   ownerKey: string,
   collection: SysBOUIRelatedCollectionMetadata,
   metadataFor: (key: string) => Metadata | null | undefined,
+  ownedScope?: OwnedRecordBinding,
 ): RelatedCollectionWriteBinding | null {
   if (collection.source?.kind !== 'entity-query') return null;
   const source = metadataFor(collection.entityKey);
@@ -105,10 +107,20 @@ export function resolveRelatedCollectionWriteBinding(
   if (relationship.cardinality !== 'many-to-one')
     throw new ValidationAppError('Invalid writable collection binding.');
   if (policy.kind === 'children') {
+    // The usual direct collection surface must never acquire owner authority
+    // merely because an internal child's metadata advertises it.
+    if (ownedScope) {
+      if (
+        ownedScope.target.key !== ownerKey ||
+        !isOwnedRecordChildRelationship(source, relationship, ownedScope.target)
+      )
+        return null;
+    } else if (policy.authority === 'owner') return null;
     if (collection.relatedEntityKey && collection.relatedEntityKey !== source.key)
       throw new ValidationAppError('Invalid writable child collection.');
     return { source, relationship, policy };
   }
+  if (ownedScope) return null; // Only private children are admitted in this scope.
   const targetRelationship = source.relationships?.[policy.targetRelationship];
   const target = targetRelationship && metadataFor(targetRelationship.references.objectKey);
   if (

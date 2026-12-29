@@ -30,13 +30,14 @@ import { injectEntryPresentationLanguage } from './EntryTabPresentation';
 })
 export class EntryLayoutCollectionEditorComponent {
   readonly item = input.required<Extract<UiEntryLayoutItem, { kind: 'component' }>>();
+  readonly relationship = input<string>();
   private readonly entry = inject(EntryContext);
   protected readonly language = injectEntryPresentationLanguage();
   private readonly injector = inject(Injector);
   private readonly overlays = inject(UiTransientMenuCoordinator);
   private readonly draftElement = viewChild<ElementRef<HTMLElement>>('draftElement');
   protected readonly model = computed(() =>
-    this.entry.collectionEditorPresentation(this.item(), this.language()),
+    this.entry.collectionEditorPresentation(this.item(), this.language(), this.relationship()),
   );
   private readonly expanded = signal(true);
   protected readonly open = computed(
@@ -49,7 +50,12 @@ export class EntryLayoutCollectionEditorComponent {
     const model = this.model();
     if (
       model &&
-      this.entry.performCollectionEditorAction(this.item().layoutId, model.key, action) &&
+      this.entry.performCollectionEditorAction(
+        this.item().layoutId,
+        model.key,
+        action,
+        this.relationship(),
+      ) &&
       (action.kind === 'add' || action.kind === 'edit')
     ) {
       afterNextRender(

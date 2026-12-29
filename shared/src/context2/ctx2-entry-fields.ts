@@ -121,9 +121,37 @@ export function createCtx2EmbeddedEntryFields(
   owner: Ctx2Node,
   metadata: Readonly<{ fieldDefinition: Readonly<Record<string, SysBOFieldMetadata>> }>,
   records: Ctx2EntryRecords,
+  ownedRelationshipKey?: string,
 ): Ctx2EntryFields {
-  if (owner.getParent() !== entryRecordData(context, level))
+  const data = entryRecordData(context, level);
+  // A scoped collection editor must be a physical child of the exact owned
+  // relationship. The native host independently admits its collection metadata.
+  const scope =
+    ownedRelationshipKey === undefined
+      ? data
+      : data.getChild('ownedRecords')?.getChild(ownedRelationshipKey);
+  if (
+    !scope ||
+    owner.getParent() !== scope ||
+    (ownedRelationshipKey !== undefined && owner.getName() !== 'collectionItemDraft')
+  )
     throw new Error('Embedded record must belong to its Entry data owner');
+  return createCtx2RecordFields(context, owner, metadata, records);
+}
+
+/** A private singular record belongs to an admitted relationship resource of
+ * the Entry, not an independent ui-level. Reuse the canonical typed Fields. */
+export function createCtx2OwnedRecordFields(
+  context: Ctx2,
+  level: Ctx2Node,
+  owner: Ctx2Node,
+  metadata: Readonly<{ fieldDefinition: Readonly<Record<string, SysBOFieldMetadata>> }>,
+  records: Ctx2EntryRecords,
+): Ctx2EntryFields {
+  const data = entryRecordData(context, level);
+  const resources = data.getChild('ownedRecords');
+  if (!resources || owner.getParent() !== resources)
+    throw new Error('Owned record must belong to its Entry relationship resources');
   return createCtx2RecordFields(context, owner, metadata, records);
 }
 

@@ -3,8 +3,7 @@ import type {
   UiEmbeddedLayoutWriter,
   UiSemanticLayoutNode,
 } from '../../../runtime/component.js';
-import { uiListFilterFields, uiListFilterNativeKind } from '../ListMetadata.js';
-import { isCanonicalGuidFieldValue } from '@manatos/shared/modern';
+import { uiListFilterFields, uiListFilterValueAllowed } from '../ListMetadata.js';
 import { ListEmbeddedBase, type UiListEffect } from './base.js';
 
 /** One metadata Field owns its filter control and allowed input interpretation.
@@ -25,16 +24,7 @@ export class ListFilterFieldEmbedded extends ListEmbeddedBase {
       view,
       this.runtimeCatalogue(),
     ).find((candidate) => candidate.field === field);
-    if (!definition || event.value.length > (definition.maxLength ?? 512)) return null;
-    if (event.value && definition.type === 'reference' && !isCanonicalGuidFieldValue(event.value))
-      return null;
-    if (
-      event.value &&
-      definition.options.length &&
-      uiListFilterNativeKind(definition) === 'enum' &&
-      !definition.options.some((option) => option.value === event.value)
-    )
-      return null;
+    if (!uiListFilterValueAllowed(definition, event.value)) return null;
     return { type: 'set-filter', field, value: event.value };
   }
 }

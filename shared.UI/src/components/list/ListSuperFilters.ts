@@ -3,6 +3,8 @@ import {
   evaluateCompiledExpressionScoped,
   expressionCapabilities,
   expressionVariables,
+  listEnumSuperFilterGroups,
+  listSuperFilterSelectionsIssue,
   recordEvalEnvironment,
   type ExpressionNode,
   type SysBOUISuperFilterCondition,
@@ -10,6 +12,7 @@ import {
   type CompiledExpression,
   type MetadataLanguage,
   type MultilingualLiteral,
+  type FavoredListFilterPreset,
 } from '@manatos/shared/modern';
 import type { UiRuntimeCatalogue } from '../../runtime/ctx2-ui-root.js';
 
@@ -51,23 +54,26 @@ export interface UiListSuperFilterGroup {
   })[];
 }
 
+export function uiListPlatformOptions(runtime: UiRuntimeCatalogue, selectAll = false) {
+  const allowed = runtime.allowedPlatformIds ?? [];
+  return (runtime.enumItems('SysPlatform') ?? []).map((item) => ({
+    value: item.value,
+    label: item.pluralLabel ?? item.label ?? String(item.value),
+    ...(item.icon ? { icon: item.icon } : {}),
+    available: typeof item.value === 'string' && allowed.includes(item.value),
+    selected:
+      selectAll ||
+      allowed.length === 1 ||
+      runtime.currentPlatformId == null ||
+      item.value === runtime.currentPlatformId,
+  }));
+}
+
 const platformDefinitions: readonly UiListSuperFilterDefinition[] = [
   {
     id: 'platform',
     field: 'platformId',
-    options: (runtime) => {
-      const allowed = runtime.allowedPlatformIds ?? [];
-      return (runtime.enumItems('SysPlatform') ?? []).map((item) => ({
-        value: item.value,
-        label: item.pluralLabel ?? item.label ?? String(item.value),
-        ...(item.icon ? { icon: item.icon } : {}),
-        available: typeof item.value === 'string' && allowed.includes(item.value),
-        selected:
-          allowed.length === 1 ||
-          runtime.currentPlatformId == null ||
-          item.value === runtime.currentPlatformId,
-      }));
-    },
+    options: (runtime) => uiListPlatformOptions(runtime),
     keepEmpty: true,
     restrictToOptions: true,
     minimumButtons: 2,
@@ -171,31 +177,31 @@ export function uiListSuperFilterGroups(
 ): readonly UiListSuperFilterGroup[] {
   const entity = runtime?.entityMetadata(entityKey);
   if (!runtime || !entity) return [];
+  const ui = runtime.entityUIMetadata(entityKey);
   // The platform group retains its session-specific defaults and entitlement scope.
   // Entity groups use effective Enum metadata and start with every option selected.
-  const declaredFields = new Set<string>();
   const effectiveDeclarations = declarations ?? [
-    ...platformDefinitions,
-    ...(runtime.entityUIMetadata(entityKey)?.superFilters ?? []).flatMap((declaration) => {
-      const key = typeof declaration === 'string' ? declaration : declaration.field;
-      if (key === 'platform' || key === 'platformId' || declaredFields.has(key)) return [];
-      declaredFields.add(key);
-      const field = entity.fieldDefinition[key];
-      if (field?.type !== 'enum') return [];
-      const items = field.enum ? (runtime.enumItems(field.enum) ?? []) : (field.enumItems ?? []);
-      return [
-        {
-          id: key,
-          field: key,
-          ...(typeof declaration === 'string' ? {} : { activeWhen: declaration.activeWhen }),
-          options: items.map((item) => ({
-            value: item.value,
-            label: item.pluralLabel ?? item.label ?? String(item.value),
-            ...(item.icon ? { icon: item.icon } : {}),
-          })),
-        },
-      ];
-    }),
+    ...platformDefinitions.map((definition) =>
+      ui?.platformSuperFilterDefault === 'all'
+        ? {
+            ...definition,
+            restrictToOptions: false,
+            options: (catalogue: UiRuntimeCatalogue) => uiListPlatformOptions(catalogue, true),
+          }
+        : definition,
+    ),
+    ...listEnumSuperFilterGroups(
+      entity.fieldDefinition,
+      ui?.superFilters,
+      (key) => runtime.enumItems(key) ?? [],
+    ).map((group) => ({
+      ...group,
+      options: group.options.map((item) => ({
+        value: item.value,
+        label: item.pluralLabel ?? item.label ?? String(item.value),
+        ...(item.icon ? { icon: item.icon } : {}),
+      })),
+    })),
   ];
   const filter = invocationFilter ? compileExpression(invocationFilter) : undefined;
   const groups = effectiveDeclarations.flatMap((definition: UiListSuperFilterDefinition) => {
@@ -256,29 +262,20 @@ export function captureUiListSuperFilterSelections(groups: readonly UiListSuperF
 
 export function restoreUiListSuperFilterSelections(
   groups: readonly UiListSuperFilterGroup[],
-  selections: ReturnType<typeof captureUiListSuperFilterSelections>,
+  selections: FavoredListFilterPreset['superFilters'],
+  preserveLocked = false,
 ): readonly UiListSuperFilterGroup[] {
-  if (
-    !Array.isArray(selections) ||
-    new Set(selections.map((item) => item.id)).size !== selections.length ||
-    selections.some((item) => !groups.some((group) => group.id === item.id))
-  )
-    throw new Error('List recovery filter metadata changed');
+  const issue = listSuperFilterSelectionsIssue(groups, selections);
+  if (issue === 'group') throw new Error('List recovery filter metadata changed');
+  if (issue === 'option') throw new Error('List recovery filter option is unavailable');
   return updateDependentGroups(
     groups.map((group) => {
       const saved = selections.find((item) => item.id === group.id);
       if (!saved) return group;
-      if (
-        !Array.isArray(saved.selected) ||
-        new Set(saved.selected).size !== saved.selected.length ||
-        saved.selected.some(
-          (value) => !group.options.some((option) => Object.is(value, option.value)),
-        )
-      )
-        throw new Error('List recovery filter option is unavailable');
       return {
         ...group,
         options: group.options.map((option) => {
+          if (option.disabled && preserveLocked) return option;
           const selected = saved.selected.includes(option.value);
           if (option.disabled && selected !== option.selected)
             throw new Error('List recovery filter is restricted');
@@ -423,6 +420,53 @@ export function uiListSuperFiltersHelp(
       : '@UIS.ListSuperFiltersHelp',
     language,
   );
+}
+
+/** Native group controls shared by DOM List renderers and the bookmark selector. */
+export function renderUiListSuperFilterGroups(
+  document: Document,
+  groups: ReturnType<typeof uiListSuperFilterPresentation>,
+  helpText: string,
+  bind: (button: HTMLButtonElement, groupId: string, index: number, action: string) => void,
+): HTMLElement[] {
+  const help = document.createElement('p');
+  help.className = 'manatos-list-panel-help';
+  help.textContent = helpText;
+  return [
+    help,
+    ...groups.map((group) => {
+      const container = document.createElement('div');
+      container.className = 'manatos-list-super-filter-group';
+      container.dataset['listSuperFilterGroup'] = group.id;
+      container.setAttribute('role', 'group');
+      container.setAttribute('aria-label', group.label);
+      const label = document.createElement('span');
+      label.className = 'manatos-list-super-filter-label';
+      label.textContent = group.label;
+      container.append(label);
+      group.options.forEach((option, index) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'manatos-list-btn manatos-list-super-filter';
+        button.title = option.label;
+        button.setAttribute('aria-label', option.label);
+        button.setAttribute('aria-pressed', String(option.selected));
+        button.disabled = option.disabled;
+        const icon = document.createElement('i');
+        icon.className = option.icon;
+        icon.setAttribute('aria-hidden', 'true');
+        button.append(icon);
+        if (group.showOptionLabels) {
+          const caption = document.createElement('span');
+          caption.textContent = option.label;
+          button.append(caption);
+        }
+        bind(button, group.id, index, option.action);
+        container.append(button);
+      });
+      return container;
+    }),
+  ];
 }
 
 export function uiListHasActiveSuperFilters(groups: readonly UiListSuperFilterGroup[]): boolean {

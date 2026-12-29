@@ -29,6 +29,8 @@ import { BooleanFieldBehavior } from './types/BooleanFieldBehavior.js';
 import { NumberFieldBehavior } from './types/NumberFieldBehavior.js';
 import { DateFieldBehavior } from './types/DateFieldBehavior.js';
 import { DatetimeFieldBehavior } from './types/DatetimeFieldBehavior.js';
+import { WeekdaysFieldBehavior } from './types/WeekdaysFieldBehavior.js';
+import { TimeFieldBehavior } from './types/TimeFieldBehavior.js';
 import { DurationFieldBehavior } from './types/DurationFieldBehavior.js';
 import { VersionFieldBehavior } from './types/VersionFieldBehavior.js';
 import { EnumFieldBehavior } from './types/EnumFieldBehavior.js';
@@ -37,7 +39,7 @@ import { PictureFieldBehavior } from './types/PictureFieldBehavior.js';
 import { PicturesFieldBehavior } from './types/PicturesFieldBehavior.js';
 import { RichTextFieldBehavior } from './types/RichTextFieldBehavior.js';
 
-/** The existing 15 semantic Field kinds retain distinct behavior classes. */
+/** Canonical Field kinds retain distinct semantic behavior classes. */
 export const uiFieldBehavior: ReadonlyMap<SysBOFieldType, new () => UiFieldBehavior> = new Map<
   SysBOFieldType,
   new () => UiFieldBehavior
@@ -51,6 +53,8 @@ export const uiFieldBehavior: ReadonlyMap<SysBOFieldType, new () => UiFieldBehav
   ['date', DateFieldBehavior],
   ['datetime', DatetimeFieldBehavior],
   ['duration', DurationFieldBehavior],
+  ['weekdays', WeekdaysFieldBehavior],
+  ['time', TimeFieldBehavior],
   ['version', VersionFieldBehavior],
   ['enum', EnumFieldBehavior],
   ['reference', ReferenceFieldBehavior],

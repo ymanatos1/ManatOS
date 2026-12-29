@@ -78,6 +78,7 @@ export * from './components/list/MultiViewExpandableList.js';
 export * from './components/list/ListCell.js';
 export * from './components/list/pagination/ListPagination.js';
 export * from './components/entry/EntryPageHost.js';
+export { ejsEntryFieldTemplateNames } from './components/entry/fields/FieldComponents.js';
 
 export { renderSurfaceTitleDebuggerTools } from './components/surfaces/PopupTitleTools.js';
 export * from './components/common/change-report/ChangeReportPopup.js';

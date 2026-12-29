@@ -57,7 +57,9 @@ export function uiNativeFieldInteraction(native: Event): UiEmbeddedInteractionEv
         ? 'checkbox'
         : target instanceof HTMLInputElement && target.type === 'number'
           ? 'number'
-          : 'text';
+          : target.getAttribute('data-entry-control') === 'time'
+            ? 'time'
+            : 'text';
     return {
       type: 'control-input',
       ...(native.type === 'change' ? { completed: true } : {}),
@@ -92,6 +94,7 @@ export function uiNativeElementInteractive(element: HTMLElement | null): element
  * read-only Fields and controls belonging to a collapsed presentation. */
 const collectionControlSelector =
   'input[data-entry-control], select[data-entry-control], textarea[data-entry-control], ' +
+  'button[data-entry-control], ' +
   '[data-entry-control] input, .manatos-enum-trigger, .manatos-reference-trigger';
 
 function collectionItemControls(root: ParentNode): HTMLElement[] {

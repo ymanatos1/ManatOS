@@ -2,6 +2,8 @@ import type { Request } from 'express';
 
 import {
   compileExpression,
+  allSysBOMetadata,
+  ownedRecordForeignKeys,
   ValidationAppError,
   type SysBOMetadata,
   type ExpressionNode,
@@ -17,7 +19,12 @@ import { runtimeNumber } from '../runtime-configuration.js';
 /** External query inputs are not trusted API authorization predicates. */
 function assertClientQueryableField<T>(name: string, metadata: SysBOMetadata<T>): void {
   const field = metadata.fieldDefinition[name];
-  if (!field || field.sensitive || isRecordScopedCalculation(field))
+  if (
+    !field ||
+    field.sensitive ||
+    isRecordScopedCalculation(field) ||
+    ownedRecordForeignKeys(allSysBOMetadata[metadata.key] ?? metadata).has(name)
+  )
     throw new ValidationAppError(
       'Invalid query field.',
       'Filtering or sorting by this field is not permitted.',

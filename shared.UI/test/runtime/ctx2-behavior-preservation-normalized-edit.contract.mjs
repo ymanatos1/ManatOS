@@ -272,6 +272,9 @@ test('R1 native input/change deduplication retains completion without a second r
     hasAttribute(name) {
       return name === 'data-entry-control';
     }
+    getAttribute(name) {
+      return name === 'data-entry-control' ? 'text' : null;
+    }
   }
   try {
     globalThis.HTMLInputElement = Input;

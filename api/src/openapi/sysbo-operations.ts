@@ -242,6 +242,7 @@ export function sysBOCapabilityPaths(basePath: string, name: string, tag: string
         description:
           'Evaluates canonical create defaults without writing a record. Requires Create authorization; values supplied in a later Create request retain precedence over defaults. Includes empty owner-mediated collection projections and their write admission when declared.',
         tags: [tag],
+        parameters: [includeOwnedParameter],
         security: [{ bearerAuth: [] }],
         responses: {
           '200': {
@@ -391,6 +392,14 @@ export const genericOperations = (name: string, tag = 'System Business Objects')
   },
 });
 
+const includeOwnedParameter = {
+  name: 'includeOwned',
+  in: 'query',
+  description:
+    'Expand authorized private records through the owning Entry; no independent target identity is accepted.',
+  schema: { type: 'boolean', default: false },
+};
+
 export function genericItemOperations(name: string, tag = 'System Business Objects') {
   const parameters = [idParameter()];
   const common = {
@@ -405,6 +414,7 @@ export function genericItemOperations(name: string, tag = 'System Business Objec
       parameters: [
         ...parameters,
         { name: 'includeReferences', in: 'query', schema: { type: 'boolean', default: false } },
+        includeOwnedParameter,
         {
           name: 'includeRelated',
           in: 'query',
@@ -643,6 +653,15 @@ export function relatedCollectionOperation(name: string, tag = 'System Business 
 /** Independent ordinary Record Saving. Other capabilities remain reserved until implemented. */
 export function recordSavingOperation(name: string, tag: string) {
   const record = { type: 'object', additionalProperties: true };
+  const relatedCollections = {
+    type: 'object',
+    additionalProperties: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['rows'],
+      properties: { rows: { type: 'array', items: record } },
+    },
+  };
   return {
     post: {
       summary: `Save one independent ${name} record`,
@@ -674,13 +693,21 @@ export function recordSavingOperation(name: string, tag: string) {
                 revision: { type: ['string', 'null'], pattern: '\\S' },
                 submissionId: { type: 'string', format: 'uuid' },
                 record,
-                relatedCollections: {
+                relatedCollections,
+                ownedRecords: {
                   type: 'object',
+                  description:
+                    'Reserved owned-record intent contract. Non-empty mutations are unavailable until the aggregate executor admits them. Keys are canonical owning relationships; omission retains, null removes, an object creates or edits the associated record.',
                   additionalProperties: {
-                    type: 'object',
-                    additionalProperties: false,
-                    required: ['rows'],
-                    properties: { rows: { type: 'array', items: record } },
+                    oneOf: [
+                      { type: 'null' },
+                      {
+                        type: 'object',
+                        additionalProperties: false,
+                        required: ['record'],
+                        properties: { record, relatedCollections },
+                      },
+                    ],
                   },
                 },
                 deletionConfirmation: {

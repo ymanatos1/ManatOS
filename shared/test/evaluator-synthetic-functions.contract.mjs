@@ -16,6 +16,7 @@ import {
 } from '../dist/index.js';
 
 const caller = { source: 'test', purpose: 'permanent synthetic function oracle' };
+const localInstant = new Date('2024-03-15T12:34:30.500Z');
 const deep = { id: 'deep' };
 const middle = { id: 'middle', level: deep };
 const top = { id: 'top', level: middle };
@@ -26,6 +27,7 @@ const root = {
   ],
   entries: { A: { id: 'A', parent: null }, B: { id: 'B', parent: 'A' } },
   duration: { years: 0, months: 1, days: 0 },
+  instant: localInstant.getTime(),
   ui: { level: top },
 };
 const frozenNow = new Date('2024-03-15T12:00:00Z');
@@ -58,6 +60,7 @@ const standardCases = [
   ['TelephoneNbr', "TelephoneNbr('+30','6944386714')", '+306944386714'],
   ['Capitalize', "Capitalize('yiannis')", 'Yiannis'],
   ['Capitalize', "Capitalize('mCdonald')", 'MCdonald'],
+  ['StrCharAt', "StrCharAt('YYYYYnn', 5)", 'n'],
   ['Concatenate', "Concatenate(['Ada', 'Lovelace'], ' ')", 'Ada Lovelace'],
   ['SqRoot', 'SqRoot(81)', 9],
   ['FirstCtx', "FirstCtx(rows,'id')", 'A'],
@@ -68,6 +71,23 @@ const standardCases = [
   ['CurrentDay', 'CurrentDay()', localDay],
   ['GetTime', 'GetTime()', frozenNow.getTime()],
   ['StrFormat', "StrFormat('{0} / {1}', 'A', 2)", 'A / 2'],
+  ['CalendarDateInRange', "CalendarDateInRange('2027-01-04', null, '2027-01-04')", true],
+  ['CalendarWeekday', "CalendarWeekday('2027-01-04')", 0],
+  ['DateTimeToEpoch', "DateTimeToEpoch('1970-01-01T02:00:00+02:00')", 0],
+  [
+    'DateTimeLocalDate',
+    'DateTimeLocalDate(instant)',
+    [
+      localInstant.getFullYear(),
+      String(localInstant.getMonth() + 1).padStart(2, '0'),
+      String(localInstant.getDate()).padStart(2, '0'),
+    ].join('-'),
+  ],
+  [
+    'DateTimeLocalMinute',
+    'DateTimeLocalMinute(instant)',
+    localInstant.getHours() * 60 + localInstant.getMinutes() + 30.5 / 60,
+  ],
   ['CalendarAddDuration', "CalendarAddDuration('2024-01-31',duration)", '2024-02-29'],
   [
     'CalendarDurationBetween',

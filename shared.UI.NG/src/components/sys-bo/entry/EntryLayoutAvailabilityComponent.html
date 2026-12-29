@@ -1,0 +1,53 @@
+<div
+  class="manatos-entry-collection-editor"
+  [attr.data-entry-layout-id]="item().layoutId"
+  [attr.data-entry-owned-relationship]="model()?.relationship"
+  [style.--manatos-entry-span]="item().span"
+>
+  @if (model(); as schedule) { @if (schedule.present === null) {
+  <small class="text-secondary" role="status">{{ schedule.labels.inaccessible }}</small>
+  } @else {
+  <div class="d-flex gap-2 mb-3" role="group" [attr.aria-label]="item().label">
+    <button
+      type="button"
+      class="btn flex-fill"
+      [class.btn-success]="schedule.present"
+      [class.btn-outline-secondary]="!schedule.present"
+      [attr.aria-pressed]="schedule.present"
+      [disabled]="!schedule.canToggle"
+      (click)="setPresent(true)"
+    >
+      <i class="bi bi-check-circle me-1" aria-hidden="true"></i>{{ schedule.labels.available }}
+    </button>
+    <button
+      type="button"
+      class="btn flex-fill"
+      [class.btn-danger]="!schedule.present"
+      [class.btn-outline-secondary]="schedule.present"
+      [attr.aria-pressed]="!schedule.present"
+      [disabled]="!schedule.canToggle"
+      (click)="setPresent(false)"
+    >
+      <i class="bi bi-x-circle me-1" aria-hidden="true"></i>{{ schedule.labels.unavailable }}
+    </button>
+  </div>
+  @if (schedule.present) {
+  <div class="manatos-entry-fields">
+    @for (itemField of schedule.fields; track itemField.field.layoutId) {
+    <manatos-form-field
+      [attr.data-entry-layout-id]="itemField.field.layoutId"
+      [field]="itemField.field"
+      [changed]="itemField.field.dirty"
+      [style.--manatos-entry-span]="itemField.span"
+    />
+    } @for (collection of schedule.collections; track collection.layoutId) {
+    <manatos-entry-layout-collection-editor
+      [item]="collection"
+      [relationship]="schedule.relationship"
+    />
+    }
+  </div>
+  } @else if (schedule.removalPending) {
+  <small class="text-secondary" role="status">{{ schedule.labels.removal }}</small>
+  } } }
+</div>

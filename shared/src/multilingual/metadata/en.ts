@@ -7,6 +7,29 @@ const principalsGenitive = { EN: principals.EN, EL: 'Οντοτήτων' } as co
 const licenses = { EN: 'Licenses', EL: 'Άδειες χρήσης' } as const;
 /** ManatOS metadata text catalogue. Source-owned, shared by API and UI builds. */
 export const EN_TEXT = {
+  'manatos.availability.label.Availability': { EN: 'Availability', EL: 'Διαθεσιμότητα' },
+  'manatos.availability.label.Availabilities': { EN: 'Availabilities', EL: 'Διαθεσιμότητες' },
+  'manatos.availability.label.Weekdays': { EN: 'Weekdays', EL: 'Ημέρες εβδομάδας' },
+  'manatos.availability.label.StartTime': { EN: 'From time', EL: 'Από ώρα' },
+  'manatos.availability.label.EndTime': { EN: 'Until time', EL: 'Έως ώρα' },
+  'manatos.availability.label.ValidFrom': { EN: 'Valid from', EL: 'Ισχύει από' },
+  'manatos.availability.label.ValidUntil': { EN: 'Valid until', EL: 'Ισχύει έως' },
+  'manatos.availability.label.Exception': { EN: 'Exception', EL: 'Εξαίρεση' },
+  'manatos.availability.label.Exceptions': { EN: 'Exceptions', EL: 'Εξαιρέσεις' },
+  'manatos.availability.label.Available': { EN: 'Available', EL: 'Διαθέσιμος' },
+  'manatos.availability.label.Unavailable': { EN: 'Unavailable', EL: 'Μη διαθέσιμος' },
+  'manatos.availability.label.ScheduleInaccessible': {
+    EN: 'Availability cannot be accessed.',
+    EL: 'Δεν είναι δυνατή η πρόσβαση στη διαθεσιμότητα.',
+  },
+  'manatos.availability.label.ConfirmScheduleRemoval': {
+    EN: 'Set this schedule to Unavailable? Its exceptions and pending schedule edits will be discarded, and the saved schedule will be removed only when you save the owning entry.',
+    EL: 'Να οριστεί το ωράριο ως Μη διαθέσιμο; Οι εξαιρέσεις και οι εκκρεμείς αλλαγές του θα απορριφθούν, ενώ το αποθηκευμένο ωράριο θα διαγραφεί μόνο κατά την αποθήκευση της κύριας εγγραφής.',
+  },
+  'manatos.availability.label.ScheduleRemoval': {
+    EN: 'The schedule and its exceptions will be removed when you save.',
+    EL: 'Το ωράριο και οι εξαιρέσεις του θα διαγραφούν κατά την αποθήκευση.',
+  },
   ...PANOPTES_EN_TEXT,
   'common.label.Id': { EN: 'Id', EL: 'Αναγνωριστικό' },
   'common.label.Name': { EN: 'Name', EL: 'Όνομα' },

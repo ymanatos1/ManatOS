@@ -1610,19 +1610,16 @@ test('WR-05 captures and closes deepest-first and writes the complete image once
   }
 });
 
-test('WR-05 unavailable middle surface omits dependent children and preserves recoverable Page', async () => {
+test('WR-05 unavailable middle surface leaves no image when it drops the only dirty surface', async () => {
   const f = outageFixture();
   const page = f.surface('page');
   const blocked = f.surface('blocked', page, {
     capture: () => ({ status: 'blocked', reason: 'sensitive-input' }),
   });
-  f.surface('child', blocked);
+  f.surface('child', blocked, { dirty: true });
   try {
     assert.equal((await f.cycle.captureAndRetire()).status, 'retired');
-    assert.deepEqual(
-      f.record.surfaces.map((s) => s.snapshot.invocation.name),
-      ['page'],
-    );
+    assert.equal(f.writes, 0);
     assert.equal(f.root.context.getNode('ctx.ui.level'), null);
   } finally {
     f.cleanup();
@@ -1654,7 +1651,7 @@ test('WR-05 storage failure still closes the workspace and retires the identity'
   }
 });
 
-test('WR-05 EJS ordinary Page is the real clean root beneath popup chain (or sole Page)', async () => {
+test('WR-05 a clean EJS ordinary Page is saved as the root of a dirty Popup', async () => {
   for (const popup of [false, true]) {
     const ordinary = recoveryProvider({
       capture: () => ({
@@ -1670,10 +1667,13 @@ test('WR-05 EJS ordinary Page is the real clean root beneath popup chain (or sol
     if (popup) f.surface('popup', null, { kind: 'popup', dirty: true });
     try {
       assert.equal((await f.cycle.captureAndRetire()).status, 'retired');
-      assert.equal(f.record.surfaces.length, popup ? 2 : 1);
-      assert.equal(f.record.surfaces.at(-1).snapshot.invocation.path, '/configuration');
-      assert.equal(f.record.surfaces.at(-1).parentId, null);
-      assert.equal(f.record.surfaces.at(-1).snapshot.hasChanges, false);
+      assert.equal(f.writes, popup ? 1 : 0);
+      if (popup) {
+        assert.equal(f.record.surfaces.length, 2);
+        assert.equal(f.record.surfaces.at(-1).snapshot.invocation.path, '/configuration');
+        assert.equal(f.record.surfaces.at(-1).parentId, null);
+        assert.equal(f.record.surfaces.at(-1).snapshot.hasChanges, false);
+      }
     } finally {
       f.cleanup();
     }

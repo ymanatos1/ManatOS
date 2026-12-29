@@ -5,6 +5,8 @@ import {
   recordEvalEnvironment,
   resolveMetadataText,
   resolveRelatedCollectionWriteBinding,
+  resolveOwnedRecordBinding,
+  allSysBOUIMetadata,
   type MetadataLanguage,
   type SysBOMetadata,
   type SysBOEntity,
@@ -17,6 +19,7 @@ import {
   type UiEntryLayoutItem,
 } from './EntryMetadata.js';
 import { uiEntryRelatedCollection } from './EntrySections.js';
+import { ownedRecordCollections } from './OwnedRecordEditor.js';
 import { createUiFieldBehavior } from '../fields/registry.js';
 import {
   collectionItemBinding,
@@ -70,20 +73,51 @@ export function uiCollectionEditorPresentation(
   admittedMembers: readonly CollectionItemMember[] | null,
   runtime?: UiRuntimeCatalogue,
   readOnly = false,
+  ownedRelationshipKey?: string,
 ): UiCollectionEditorPresentation | null {
   const key = uiCollectionEditorKey(item);
-  const resource = level.data.relatedCollections?.[key];
-  const collection = uiEntryRelatedCollection(entityKey, key, level.state.entry.uiViewKey, runtime);
-  if (!collection || !level.data.current || level.state.entry.authorizationRefreshPending)
-    return null;
+  if (!level.data.current || level.state.entry.authorizationRefreshPending) return null;
   const metadataFor = (name: string) =>
     (runtime
       ? runtime.entityMetadata(name)
       : allSysBOMetadata[
           name as keyof typeof allSysBOMetadata
         ]) as SysBOMetadata<SysBOEntity> | null;
+  const scope =
+    ownedRelationshipKey === undefined
+      ? null
+      : resolveOwnedRecordBinding(entityKey, ownedRelationshipKey, metadataFor);
+  const owned =
+    ownedRelationshipKey === undefined
+      ? undefined
+      : level.data.ownedRecords?.[ownedRelationshipKey];
+  if (
+    ownedRelationshipKey !== undefined &&
+    (!scope || owned?.status !== 'ready' || !owned.current || owned.entityKey !== scope.target.key)
+  )
+    return null;
+  const resource =
+    ownedRelationshipKey === undefined
+      ? level.data.relatedCollections?.[key]
+      : owned?.relatedCollections[key];
+  const scopedCollection = scope
+    ? ownedRecordCollections(
+        scope,
+        runtime
+          ? runtime.entityUIMetadata(scope.target.key)
+          : allSysBOUIMetadata[scope.target.key as keyof typeof allSysBOUIMetadata],
+        metadataFor,
+      ).get(key)
+    : undefined;
+  const collection =
+    ownedRelationshipKey === undefined
+      ? uiEntryRelatedCollection(entityKey, key, level.state.entry.uiViewKey, runtime)
+      : scopedCollection?.definition;
+  if (!collection) return null;
   const binding = collectionItemBinding(
-    resolveRelatedCollectionWriteBinding(entityKey, collection, metadataFor),
+    ownedRelationshipKey === undefined
+      ? resolveRelatedCollectionWriteBinding(entityKey, collection, metadataFor)
+      : (scopedCollection?.binding ?? null),
   );
   if (!binding) return null;
   const { target } = binding;
@@ -104,16 +138,32 @@ export function uiCollectionEditorPresentation(
     }).map(([name, text]) => [name, resolveMetadataText(text, language)]),
   ) as UiCollectionEditorPresentation['labels'];
   const allowed = admittedMembers !== null && !readOnly && item.component.readOnly !== true;
-  const active = level.data.collectionItemDraft;
+  const active =
+    ownedRelationshipKey === undefined
+      ? level.data.collectionItemDraft
+      : owned?.collectionItemDraft;
   const draft = active?.collectionKey === key ? active : null;
-  const canAct = allowed && !active;
+  const anyActive =
+    !!level.data.collectionItemDraft ||
+    Object.values(level.data.ownedRecords ?? {}).some((resource) => !!resource.collectionItemDraft);
+  const canAct = allowed && !anyActive;
   // Use only current authorized rows, plus locally staged membership if it can
   // still be projected against that baseline. Never fetch target records here.
   const original = resource?.rows ?? [];
   let members = admittedMembers;
-  if (!members && resource?.pendingRows && resource.draftBaselineRows === undefined) {
+  if (
+    !members &&
+    resource?.pendingRows &&
+    resource.draftBaselineRows === undefined &&
+    binding.kind === 'junction'
+  ) {
     try {
-      members = collectionItemMembers(binding, original, resource.pendingRows);
+      members = collectionItemMembers(
+        binding,
+        original,
+        resource.pendingRows,
+        resource.pendingRowKeys,
+      );
     } catch {
       /* unavailable membership */
     }
@@ -121,6 +171,19 @@ export function uiCollectionEditorPresentation(
   const representation = prepareEntryRepresentation(target, null);
   const primary = target.fieldDefinition[target.primaryField];
   const summarize = (record: Readonly<Record<string, unknown>>): string => {
+    if (binding.kind === 'children') {
+      const display = binding.inputFields.flatMap((field) => {
+        const value = createUiFieldBehavior(target.key, field, runtime).formatDisplayText(
+          record[field],
+          language,
+        );
+        if (!value) return [];
+        const definition = target.fieldDefinition[field]!;
+        return [`${resolveMetadataText(definition.label, language)}: ${value}`];
+      });
+      // Server-maintained technical names are not child-row display labels.
+      return display.join(' · ') || resolveMetadataText(target.label, language);
+    }
     let projected = record;
     // New local candidates lack persisted display Fields. Evaluate the declared
     // local primary display expression using the same canonical evaluator.
@@ -140,7 +203,7 @@ export function uiCollectionEditorPresentation(
     }
     return (
       representation(projected, { language }).name ||
-      binding.identity.inputFields
+      binding.inputFields
         .map((field) => String(record[field] ?? ''))
         .filter(Boolean)
         .join(', ')
@@ -151,9 +214,11 @@ export function uiCollectionEditorPresentation(
     ? members.map((member) => ({
         key: member.key,
         text: summarize(
-          member.intent.id === undefined
+          binding.kind === 'children'
             ? member.values
-            : (byId.get(member.intent.id) ?? member.values),
+            : member.intent.id === undefined
+              ? member.values
+              : (byId.get(member.intent.id) ?? member.values),
         ),
       }))
     : original.map((row, index) => ({ key: `read-${index}`, text: summarize(row) }));
@@ -161,11 +226,14 @@ export function uiCollectionEditorPresentation(
   // current membership and natural identity. No staging or draft mutation.
   const acceptance =
     draft && allowed && resource && draft.entityKey === target.key
-      ? prepareCollectionItemAcceptance(binding, draft, original, resource.pendingRows, runtime)
+      ? prepareCollectionItemAcceptance(binding, draft, original, resource.pendingRows, runtime, {
+          pendingRowKeys: resource.pendingRowKeys,
+          nextItemSequence: resource.nextItemSequence,
+        })
       : null;
   const issue = acceptance?.draft.issue;
   const fields =
-    draft && resource?.draftBaselineRows === undefined
+    draft && resource?.draftBaselineRows === undefined && (binding.kind === 'junction' || allowed)
       ? Object.entries(draft.fields).flatMap(([field, state]) => {
           const presentation = uiEntryFieldPresentation(
             draft.entityKey,

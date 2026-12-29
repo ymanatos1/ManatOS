@@ -3,10 +3,15 @@
  * No evaluator compatibility facade or ContextTreeRuntime is imported here.
  */
 export * from './domain/entities.js';
+export * from './domain/availability.js';
+export * from './domain/favored-lists.js';
+export * from './domain/favored-list-tree.js';
+export { PANOPTES_FAVORED_LIST_STORAGE } from './metadata/subsystems/platforms/panoptes/surveillance.js';
 
 export * from './metadata/bo/index.js';
 
 export * from './metadata/ui/index.js';
+export * from './metadata/ui/list-filter-values.js';
 
 export * from './errors/app-error.js';
 export * from './security/rate-limit-policy.js';

@@ -144,7 +144,11 @@ export function createUiBrowserSurfaceResourcePort(
     platformReader = selectedPlatformId,
   ): Promise<T> => {
     const trafficGeneration = apiTrafficHistory.captureGeneration();
-    const mutation = request.kind === 'sysbo.entry-save' || request.kind === 'sysbo.entry-action';
+    const sharedFavoredLists = request.kind === 'sysbo.shared-favored-lists';
+    const mutation =
+      request.kind === 'sysbo.entry-save' ||
+      request.kind === 'sysbo.entry-action' ||
+      sharedFavoredLists;
     const assertMutationContinuation = () => {
       if (mutation && ((options && !options.shouldContinue()) || !isCurrentRequestAttempt(attempt)))
         throw new UiSurfaceResourceFailure(
@@ -174,8 +178,9 @@ export function createUiBrowserSurfaceResourcePort(
           'rejected-before-dispatch',
         );
     }
-    const endpoint =
-      request.kind === 'sysbo.provider-definitions'
+    const endpoint = sharedFavoredLists
+      ? '/_manatos/auth/resources/shared-favored-lists'
+      : request.kind === 'sysbo.provider-definitions'
         ? '/_manatos/auth/resources/provider-definitions'
         : request.kind === 'sysbo.list'
           ? '/_manatos/auth/resources/list/' +
@@ -231,11 +236,13 @@ export function createUiBrowserSurfaceResourcePort(
       request.kind === 'sysbo.references' ||
       request.kind === 'sysbo.entry-save' ||
       request.kind === 'sysbo.entry-action' ||
+      sharedFavoredLists ||
       request.kind === 'sysbo.reference-choice'
         ? 'POST'
         : 'GET';
-    const body =
-      request.kind === 'sysbo.entry-save'
+    const body = sharedFavoredLists
+      ? request.intent
+      : request.kind === 'sysbo.entry-save'
         ? request.payload
         : request.kind === 'sysbo.entry-action'
           ? request.intent
@@ -257,6 +264,7 @@ export function createUiBrowserSurfaceResourcePort(
       request.kind === 'sysbo.expression-function' ||
       request.kind === 'sysbo.entry-save' ||
       request.kind === 'sysbo.entry-action' ||
+      sharedFavoredLists ||
       request.kind === 'sysbo.reference-choice'
         ? await (async () => {
             let response: Response;
@@ -287,7 +295,8 @@ export function createUiBrowserSurfaceResourcePort(
               if (
                 !(error instanceof UiTransportFailure) &&
                 request.kind !== 'sysbo.entry-save' &&
-                request.kind !== 'sysbo.entry-action'
+                request.kind !== 'sysbo.entry-action' &&
+                !sharedFavoredLists
               )
                 throw error;
               // CSRF acquisition failed before the mutation was even attempted.
@@ -488,12 +497,20 @@ export function createUiBrowserSurfaceResourcePort(
     ): Promise<T> {
       const saving = request.kind === 'sysbo.entry-save';
       const entryAction = request.kind === 'sysbo.entry-action';
-      const ownedOperation = saving || entryAction;
+      const ownedOperation = saving || entryAction || request.kind === 'sysbo.shared-favored-lists';
       const currentPlatform = () =>
         uiBrowserApiHeaders(undefined, selectedPlatformId).get('x-manatos-platform-id');
       const originalPlatform = ownedOperation ? currentPlatform() : null;
+      const listPlatformId =
+        request.kind === 'sysbo.shared-favored-lists' && request.intent.action === 'list'
+          ? request.listPlatformId
+          : undefined;
       const platformReader =
-        ownedOperation && originalPlatform !== null ? () => originalPlatform : selectedPlatformId;
+        listPlatformId !== undefined
+          ? () => listPlatformId
+          : ownedOperation && originalPlatform !== null
+            ? () => originalPlatform
+            : selectedPlatformId;
       const requestOptions =
         ownedOperation && options
           ? {

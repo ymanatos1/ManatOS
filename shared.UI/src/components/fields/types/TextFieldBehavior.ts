@@ -1,5 +1,11 @@
 import { resolveMetadataText, type MetadataLanguage } from '@manatos/shared/modern';
-import { UiSimpleFieldBehavior, escapeFieldHtml, uiFieldIcon } from '../field-types.js';
+import {
+  UiSimpleFieldBehavior,
+  escapeFieldHtml,
+  uiFieldIcon,
+  uiProjectedEntryLink,
+  type UiFieldReferences,
+} from '../field-types.js';
 
 /** Canonical string presentation includes optional metadata-declared labels/icons.
  * This is shared by ordinary Fields, Lists, summaries and embedded related rows. */
@@ -30,10 +36,21 @@ export class TextFieldBehavior extends UiSimpleFieldBehavior {
     return super.formatText(value, language);
   }
 
-  protected override formatValueHtml(value: unknown, language: MetadataLanguage): string {
+  protected override formatValueHtml(
+    value: unknown,
+    language: MetadataLanguage,
+    row?: Readonly<Record<string, unknown>>,
+    references?: UiFieldReferences,
+  ): string {
     if (value === null || value === undefined || value === '') return '—';
     const option = this.option(value);
     const icon = uiFieldIcon(option?.icon);
-    return `${icon ? `${icon} ` : ''}${escapeFieldHtml(this.formatText(value, language))}`;
+    const text = `${icon ? `${icon} ` : ''}${escapeFieldHtml(this.formatText(value, language))}`;
+    const metadata = this.metadata;
+    const presentation = metadata?.ui?.record.fieldOverrides?.[metadata.fieldKey]?.presentation;
+    const target = uiProjectedEntryLink(presentation?.entryLink, row, references);
+    return target
+      ? `<a href="/bo/${encodeURIComponent(target.entityKey)}/${encodeURIComponent(target.id)}">${text}</a>`
+      : text;
   }
 }

@@ -1,7 +1,8 @@
 /* Canonical framework-neutral field semantics: used by EJS1 and NG1. */
 /* Match EJS0's compact canonical Date and Duration controls, including their Tools.
    The Field's metadata-defined grid slot and label remain unchanged. */
-.manatos-form-field-control:has(> .manatos-typed-field[data-entry-typed-field='date']) {
+.manatos-form-field-control:has(> .manatos-typed-field[data-entry-typed-field='date']),
+.manatos-form-field-control:has(> .manatos-typed-field[data-entry-typed-field='time']) {
   width: min(100%, 13.5rem);
 }
 .manatos-form-field-control:has(> .manatos-typed-field[data-entry-typed-field='duration']) {

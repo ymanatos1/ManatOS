@@ -1,4 +1,5 @@
 import type { SysBOUIMetadata } from '../../../types.js';
+import { availabilityTab } from '../../../manatos/availability/ui-availabilities.js';
 import {
   generalTab,
   standardAddAction,
@@ -55,6 +56,7 @@ export const sysBOGuardSchedulingAvailabilitiesUIMetadata: SysBOUIMetadata = {
         { kind: 'field', field: 'status' },
         { kind: 'field', field: 'description', span: 12 },
       ]),
+      availabilityTab(),
       systemTab(),
     ],
     entryActions: standardEntryActions,

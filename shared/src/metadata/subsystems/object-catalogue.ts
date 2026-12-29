@@ -1,3 +1,4 @@
+import { AVAILABILITY_OBJECTS, AVAILABILITY_SUBSYSTEM } from './manatos/availability.js';
 import { AUTH_OBJECTS } from './manatos/auth-objects.js';
 import { CONFIGURATION_OBJECTS } from './manatos/configuration-objects.js';
 import { CONTACTS_OBJECTS } from './manatos/contacts-objects.js';
@@ -11,6 +12,7 @@ import { CONTACTS_SUBSYSTEM } from './manatos/contacts.js';
 import { PRINCIPALS_SUBSYSTEM } from './manatos/principals.js';
 import { LICENSING_SUBSYSTEM } from './manatos/licensing.js';
 import { CONFIGURATION_SUBSYSTEM } from './manatos/configuration.js';
+import { SYSTEMIC_OBJECTS, SYSTEMIC_SUBSYSTEM } from './manatos/systemic.js';
 import { PROTOCRM_APPLICATIONS_SUBSYSTEM } from './platforms/protocrm/applications.js';
 import { PANOPTES_SURVEILLANCE_SUBSYSTEM } from './platforms/panoptes/surveillance.js';
 
@@ -18,9 +20,11 @@ import { PANOPTES_SURVEILLANCE_SUBSYSTEM } from './platforms/panoptes/surveillan
 export const allManatOSSubsystemDeclarations = [
   { subsystem: AUTH_SUBSYSTEM, objects: AUTH_OBJECTS },
   { subsystem: CONTACTS_SUBSYSTEM, objects: CONTACTS_OBJECTS },
+  { subsystem: AVAILABILITY_SUBSYSTEM, objects: AVAILABILITY_OBJECTS },
   { subsystem: PRINCIPALS_SUBSYSTEM, objects: PRINCIPALS_OBJECTS },
   { subsystem: LICENSING_SUBSYSTEM, objects: LICENSING_OBJECTS },
   { subsystem: CONFIGURATION_SUBSYSTEM, objects: CONFIGURATION_OBJECTS },
+  { subsystem: SYSTEMIC_SUBSYSTEM, objects: SYSTEMIC_OBJECTS },
   { subsystem: PROTOCRM_APPLICATIONS_SUBSYSTEM, objects: APPLICATIONS_OBJECTS },
   { subsystem: PANOPTES_SURVEILLANCE_SUBSYSTEM, objects: SURVEILLANCE_OBJECTS },
 ] as const;
@@ -37,6 +41,7 @@ export interface ManatOSObjectDeclaration {
   readonly kind: ManatOSObjectKind;
   readonly metadata: CanonicalObjectMetadata;
   readonly uiMetadata?: SysBOUIMetadata;
+  readonly apiResource?: 'dedicated';
 }
 
 export interface ManatOSEntityDeclaration extends ManatOSObjectDeclaration {
@@ -51,6 +56,7 @@ export function createCanonicalObjectDeclarations(
       readonly kind: ManatOSObjectKind;
       readonly metadata: CanonicalObjectMetadata;
       readonly uiMetadata?: SysBOUIMetadata;
+      readonly apiResource?: 'dedicated';
     }[];
   }[],
 ): Readonly<Record<string, ManatOSObjectDeclaration>> {
@@ -94,6 +100,7 @@ export function createCanonicalObjectDeclarations(
         kind: contribution.kind,
         metadata,
         ...(uiMetadata ? { uiMetadata } : {}),
+        ...(contribution.apiResource ? { apiResource: contribution.apiResource } : {}),
       });
     }
   }

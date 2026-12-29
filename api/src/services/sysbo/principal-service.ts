@@ -166,9 +166,15 @@ export class SysBOPrincipalService extends GenericSysBOService<SysBOPrincipal> {
   override async commitAggregate(
     input: AggregateCommitInput,
     actor: AuditActor,
+    authorizeRelatedDeletion?: Parameters<
+      GenericSysBOService<SysBOPrincipal>['commitAggregate']
+    >[2],
+    ownedDeletionAccess?: Parameters<GenericSysBOService<SysBOPrincipal>['commitAggregate']>[3],
   ): Promise<AggregateCommitResult<SysBOPrincipal>> {
     const before = new Map(this.store.sysPrincipals.values().map((row) => [row.id, row]));
-    return this.aggregateBefore.run(before, () => super.commitAggregate(input, actor));
+    return this.aggregateBefore.run(before, () =>
+      super.commitAggregate(input, actor, authorizeRelatedDeletion, ownedDeletionAccess),
+    );
   }
 
   protected override normalizeAggregateMutation(

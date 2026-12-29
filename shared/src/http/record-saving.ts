@@ -42,6 +42,32 @@ export function recordSavingRecoveryRequest(input: unknown): RecordSavingRecover
   return { submissionId: input.submissionId, recover: true };
 }
 
+/** Complete authorized related membership; shared by root and owned-record
+ * loading. A failed/incomplete load is never interpreted as an empty collection. */
+export interface RecordRelatedCollectionProjection {
+  readonly rows: readonly Readonly<Record<string, unknown>>[];
+  readonly references: Readonly<Record<string, readonly Readonly<Record<string, unknown>>[]>>;
+  readonly total: number | null;
+  readonly complete: boolean;
+  readonly writeAllowed?: boolean;
+  readonly error: string | null;
+  readonly errorCode?: 'COLLECTION_UNAVAILABLE' | 'COLLECTION_TOO_LARGE';
+  readonly retryable?: boolean;
+}
+
+/** Missing key means ineffective/unrequested, while ready:null is a known absent
+ * association. Neither forbidden nor unavailable exposes target identity/data. */
+export type OwnedRecordProjection =
+  | {
+      readonly status: 'ready';
+      readonly writeAllowed: boolean;
+      readonly record: Readonly<Record<string, unknown>> | null;
+      readonly relatedCollections: Readonly<Record<string, RecordRelatedCollectionProjection>>;
+    }
+  | { readonly status: 'forbidden' | 'unavailable'; readonly writeAllowed: false };
+
+export type OwnedRecordProjections = Readonly<Record<string, OwnedRecordProjection>>;
+
 /** Loading returns the authoritative public record, optionally with Rich GET projections. */
 export type RecordSavingResult = Readonly<
   Record<string, unknown> & { id: string; [RECORD_SAVING_REVISION]: string }
@@ -112,6 +138,17 @@ export class RecordSavingDeletionConfirmationRequired extends ConflictError {
   }
 }
 
+/** Complete intended membership of declared collections. */
+export type RecordSavingRelatedCollections = Readonly<
+  Record<string, Readonly<{ rows: readonly Readonly<Record<string, unknown>>[] }>>
+>;
+
+/** Identity and target metadata are always resolved through the owning relationship. */
+export interface OwnedRecordSavingIntent {
+  readonly record: Readonly<Record<string, unknown>>;
+  readonly relatedCollections?: RecordSavingRelatedCollections;
+}
+
 /**
  * One independent Entry's intended state. The Entity and platform are selected by
  * the authenticated API route/context, not by caller-supplied storage instructions.
@@ -127,6 +164,10 @@ export class RecordSavingDeletionConfirmationRequired extends ConflictError {
  *   canonical values and existing identities where applicable. Omit unloaded,
  *   read-only and unchanged collections. Empty rows deliberately clear membership,
  *   not necessarily delete Entities. The API resolves ownership through metadata.
+ * - ownedRecords contains private singular relationship intents. Omission retains
+ *   the existing association; null removes it. A non-null intent creates or
+ *   edits the target of that relationship, including its private collections.
+ *   The target has no independent submission identity or revision.
  * - operations contains inputs to declared protected capabilities, never arbitrary
  *   method names or instructions. Inputs must not enter logs or public responses.
  * - submissionId identifies one immutable submission, not one HTTP attempt.
@@ -148,9 +189,8 @@ export interface RecordSavingPayload {
   readonly revision: string | null;
   readonly submissionId: string;
   readonly record: Readonly<Record<string, unknown>>;
-  readonly relatedCollections?: Readonly<
-    Record<string, Readonly<{ rows: readonly Readonly<Record<string, unknown>>[] }>>
-  >;
+  readonly relatedCollections?: RecordSavingRelatedCollections;
+  readonly ownedRecords?: Readonly<Record<string, OwnedRecordSavingIntent | null>>;
   /** Acknowledge the exact deletion consequences returned by a rejected Save. */
   readonly deletionConfirmation?: string;
   readonly operations?: RecordSavingOperations;
@@ -162,6 +202,7 @@ const envelopeKeys = new Set([
   'submissionId',
   'record',
   'relatedCollections',
+  'ownedRecords',
   'operations',
   'deletionConfirmation',
 ]);
@@ -217,6 +258,57 @@ function assertJsonTree(value: unknown, freeze = false): void {
   }
 }
 
+/** The same membership contract applies at the root and within an owned record.
+ * Protected child operations are not admitted through the initial owned-record scope.
+ */
+function assertRelatedCollections(
+  value: unknown,
+  allowOperations: boolean,
+): asserts value is RecordSavingRelatedCollections | undefined {
+  if (value === undefined) return;
+  if (!isRecord(value)) invalid();
+  for (const collection of Object.values(value)) {
+    if (
+      !isRecord(collection) ||
+      Object.keys(collection).length !== 1 ||
+      !Array.isArray(collection.rows) ||
+      !collection.rows.every(isRecord)
+    )
+      invalid();
+    for (const row of collection.rows) {
+      const childOperations = row[RECORD_SAVING_CHILD_OPERATIONS];
+      if (
+        childOperations !== undefined &&
+        (!allowOperations ||
+          !isRecord(childOperations) ||
+          !Object.values(childOperations).every(isRecord))
+      )
+        invalid();
+    }
+  }
+}
+
+function assertOwnedRecords(value: unknown): asserts value is RecordSavingPayload['ownedRecords'] {
+  if (value === undefined) return;
+  if (!isRecord(value)) invalid();
+  for (const [key, intent] of Object.entries(value)) {
+    if (!key.trim()) invalid();
+    if (intent === null) continue;
+    if (
+      !isRecord(intent) ||
+      Object.keys(intent).some(
+        (member) => member !== 'record' && member !== 'relatedCollections',
+      ) ||
+      !isRecord(intent.record) ||
+      Object.hasOwn(intent.record, 'id') ||
+      Object.hasOwn(intent.record, 'recordId') ||
+      Object.hasOwn(intent.record, RECORD_SAVING_CHILD_OPERATIONS)
+    )
+      invalid();
+    assertRelatedCollections(intent.relatedCollections, false);
+  }
+}
+
 /** Validate only the envelope. Business validation remains with canonical API metadata. */
 export function parseRecordSavingPayload(input: unknown): RecordSavingPayload {
   assertJsonTree(input);
@@ -227,6 +319,7 @@ export function parseRecordSavingPayload(input: unknown): RecordSavingPayload {
     submissionId,
     record,
     relatedCollections,
+    ownedRecords,
     operations,
     deletionConfirmation,
   } = input;
@@ -240,32 +333,13 @@ export function parseRecordSavingPayload(input: unknown): RecordSavingPayload {
     !isRecord(record)
   )
     invalid();
-  if (relatedCollections !== undefined) {
-    if (!isRecord(relatedCollections)) invalid();
-    for (const collection of Object.values(relatedCollections)) {
-      if (
-        !isRecord(collection) ||
-        Object.keys(collection).length !== 1 ||
-        !Array.isArray(collection.rows) ||
-        !collection.rows.every(isRecord)
-      )
-        invalid();
-      for (const row of collection.rows) {
-        const childOperations = row[RECORD_SAVING_CHILD_OPERATIONS];
-        if (
-          childOperations !== undefined &&
-          (!isRecord(childOperations) || !Object.values(childOperations).every(isRecord))
-        )
-          invalid();
-      }
-    }
-  }
+  assertRelatedCollections(relatedCollections, true);
+  assertOwnedRecords(ownedRecords);
   if (
     deletionConfirmation !== undefined &&
     (typeof deletionConfirmation !== 'string' ||
       !/^[a-f0-9]{64}$/.test(deletionConfirmation) ||
-      !relatedCollections ||
-      !Object.keys(relatedCollections).length)
+      (!Object.keys(relatedCollections ?? {}).length && !Object.keys(ownedRecords ?? {}).length))
   )
     invalid();
   if (

@@ -50,6 +50,10 @@ export const openApiTags = [
     description: 'SysLicense CRUD, metadata, capabilities and aggregate commit.',
   },
   {
+    name: 'SysBO / Favored Lists',
+    description: 'Online List bookmarks and Admin inspection and withdrawal.',
+  },
+  {
     name: 'SysBO Aux / Email Addresses',
     description: 'Canonical reusable email-address records.',
   },

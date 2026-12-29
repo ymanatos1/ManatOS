@@ -11,6 +11,7 @@ import { UiEntryReferenceSelection } from './EntryReferenceSelection.js';
  */
 import {
   resolveSysBOUIView,
+  equivalentCalculatedValue,
   compileExpression,
   expressionVariables,
   evaluateCompiledExpressionScoped as evaluateCompiledExpression,
@@ -43,6 +44,10 @@ import { Ctx2UiEntryRecordsRuntime } from './Ctx2EntryRecordsRuntime.js';
 import { createEntryEmbeddedRegistry } from './embedded/registry.js';
 import type { EntryDefinition } from './embedded/Entry.js';
 import { collectionItemFieldLayoutId } from './CollectionItemEditor.js';
+import {
+  resolveAvailabilityLayout,
+  uiAvailabilityPresentation,
+} from './AvailabilityPresentation.js';
 import {
   uiEntryTabs,
   type UiEntryLayoutItem,
@@ -478,27 +483,9 @@ export class Ctx2UiEntryPageRuntime {
   ): boolean {
     return this.#business().setRelatedCollectionRows(reference, rows);
   }
-  /** Render and execute against the same effective Entry/collection owner. */
-  collectionEditorPresentation(
-    item: Extract<UiEntryLayoutItem, { kind: 'component' }>,
-    language: import('@manatos/shared/modern').MetadataLanguage,
-  ) {
-    if (!this.isActive || !this.content) return null;
-    const level = this.level;
-    const key = uiCollectionEditorKey(item);
-    const active = this.activeCollectionEditor(item.layoutId, key);
-    return uiCollectionEditorPresentation(
-      item,
-      this.entityKey,
-      level,
-      language,
-      this.content.collectionItemMembers(key),
-      this.root,
-      !active || active.readOnly,
-    );
-  }
-
-  private activeCollectionEditor(layoutId: string, key: string) {
+  /** Resolve the active semantic declaration at action time. Scoped records
+   * are private to the admitted owner, not independently addressable Entries. */
+  private activeComponent(layoutId: string, componentKey: string, relationship?: string) {
     const level = this.level;
     const tabs = uiEntryTabs(this.entityKey, 'EN', {
       mode: level.state.entry.mode,
@@ -512,57 +499,162 @@ export class Ctx2UiEntryPageRuntime {
     const tab = tabs[tabIndex];
     const find = (
       items: readonly UiEntryLayoutItem[],
-    ): Extract<UiEntryLayoutItem, { kind: 'component' }> | undefined => {
+      scoped = false,
+    ):
+      | { item: Extract<UiEntryLayoutItem, { kind: 'component' }>; readOnly: boolean }
+      | undefined => {
       for (const item of items) {
-        if (
-          item.kind === 'component' &&
-          item.component.key === 'collection-editor' &&
-          item.layoutId === layoutId &&
-          uiCollectionEditorKey(item) === key
-        )
-          return item;
+        if (item.kind === 'component') {
+          if (
+            item.component.key === componentKey &&
+            item.layoutId === layoutId &&
+            scoped === (relationship !== undefined)
+          )
+            return { item, readOnly: item.component.readOnly === true };
+          if (relationship !== undefined && item.component.key === 'availability') {
+            const scope = resolveAvailabilityLayout(item, this.entityKey, this.root);
+            if (scope?.relationship === relationship) {
+              const nested = find(scope.layout, true);
+              if (nested)
+                return { ...nested, readOnly: nested.readOnly || item.component.readOnly === true };
+            }
+          }
+        }
         if ('content' in item) {
-          const nested = find(item.content);
+          const nested = find(item.content, scoped);
           if (nested) return nested;
         }
       }
       return undefined;
     };
-    const item = tab && find(tab.layout);
-    return item ? { item, tabIndex, readOnly: tab?.readOnly === true } : null;
+    const active = tab && find(tab.layout);
+    return active
+      ? { ...active, tabIndex, readOnly: active.readOnly || tab.readOnly === true }
+      : null;
+  }
+
+  availabilityPresentation(
+    item: Extract<UiEntryLayoutItem, { kind: 'component' }>,
+    language: import('@manatos/shared/modern').MetadataLanguage,
+  ) {
+    if (!this.isActive || !this.content || this.level.state.entry.authorizationRefreshPending)
+      return null;
+    const scope = resolveAvailabilityLayout(item, this.entityKey, this.root);
+    if (!scope) return null;
+    const active = this.activeComponent(item.layoutId, 'availability');
+    const editable =
+      !!active &&
+      !active.readOnly &&
+      active.item.component.options?.['relationship'] === scope.relationship &&
+      this.content.canSetOwnedRecordPresent(scope.relationship);
+    return uiAvailabilityPresentation(
+      item,
+      this.entityKey,
+      this.level.data.ownedRecords?.[scope.relationship],
+      this.content.ownedRecordFields(scope.relationship),
+      editable,
+      language,
+      this.root,
+    );
+  }
+
+  async setAvailabilityPresent(
+    layoutId: string,
+    relationship: string,
+    present: boolean,
+    confirmRemoval?: () => Promise<boolean>,
+  ): Promise<boolean> {
+    const admitted = () => {
+      if (!this.isActive || !this.content) return undefined;
+      const active = this.activeComponent(layoutId, 'availability');
+      if (!active || active.readOnly) return undefined;
+      const scope = resolveAvailabilityLayout(active.item, this.entityKey, this.root);
+      if (
+        scope?.relationship !== relationship ||
+        !this.content.canSetOwnedRecordPresent(relationship)
+      )
+        return undefined;
+      return this.level.data.ownedRecords?.[relationship];
+    };
+    const resource = admitted();
+    if (!resource) return false;
+    // Do not discard existing/staged exceptions behind the user's back.
+    // The popup neither deletes anything nor takes ownership of the draft.
+    if (
+      !present &&
+      resource.current &&
+      Object.values(resource.relatedCollections).some(
+        (collection) => collection.rows.length || collection.pendingRows?.length,
+      )
+    ) {
+      if (
+        !confirmRemoval ||
+        !(await confirmRemoval()) ||
+        !equivalentCalculatedValue(resource, admitted())
+      )
+        return false;
+    }
+    return this.content?.setOwnedRecordPresent(relationship, present) ?? false;
+  }
+
+  /** Render and execute against the same effective Entry/collection owner. */
+  collectionEditorPresentation(
+    item: Extract<UiEntryLayoutItem, { kind: 'component' }>,
+    language: import('@manatos/shared/modern').MetadataLanguage,
+    relationship?: string,
+  ) {
+    if (!this.isActive || !this.content) return null;
+    const key = uiCollectionEditorKey(item);
+    const active = this.activeCollectionEditor(item.layoutId, key, relationship);
+    return uiCollectionEditorPresentation(
+      item,
+      this.entityKey,
+      this.level,
+      language,
+      this.content.collectionItemMembers(key, relationship),
+      this.root,
+      !active || active.readOnly,
+      relationship,
+    );
+  }
+
+  private activeCollectionEditor(layoutId: string, key: string, relationship?: string) {
+    const active = this.activeComponent(layoutId, 'collection-editor', relationship);
+    return active && uiCollectionEditorKey(active.item) === key ? active : null;
   }
 
   performCollectionEditorAction(
     layoutId: string,
     key: string,
     action: UiCollectionEditorAction,
+    relationship?: string,
   ): boolean {
     if (!this.isActive || !this.content) return false;
-    const active = this.activeCollectionEditor(layoutId, key);
+    const active = this.activeCollectionEditor(layoutId, key, relationship);
     if (!active) return false;
     const owner = this.content;
-    // Resolve the current metadata/capability rather than trusting a stale UI projection.
     const model = uiCollectionEditorPresentation(
       active.item,
       this.entityKey,
       this.level,
       'EN',
-      owner.collectionItemMembers(key),
+      owner.collectionItemMembers(key, relationship),
       this.root,
       active.readOnly,
+      relationship,
     );
     if (!model) return false;
     switch (action.kind) {
       case 'add':
-        return model.canAdd && owner.beginCollectionItem(key);
+        return model.canAdd && owner.beginCollectionItem(key, null, relationship);
       case 'edit':
-        return model.canEdit && owner.beginCollectionItem(key, action.itemKey);
+        return model.canEdit && owner.beginCollectionItem(key, action.itemKey, relationship);
       case 'remove':
-        return model.canRemove && owner.removeCollectionItem(key, action.itemKey);
+        return model.canRemove && owner.removeCollectionItem(key, action.itemKey, relationship);
       case 'accept':
-        return model.draft?.canAccept === true && owner.acceptCollectionItem();
+        return model.draft?.canAccept === true && owner.acceptCollectionItem(relationship);
       case 'cancel':
-        return model.draft !== null && owner.cancelCollectionItem();
+        return model.draft !== null && owner.cancelCollectionItem(relationship);
     }
   }
   setRelatedView(reference: string, viewKey: string): void {
@@ -651,26 +743,32 @@ export class Ctx2UiEntryPageRuntime {
       effects: [],
     };
     if (level.state.entry.recoveryFailed || level.state.entry.switching) return empty;
-    const draft = level.data.collectionItemDraft;
+    let draft = level.data.collectionItemDraft;
+    let relationship: string | undefined;
     let itemField = false;
     let entityKey = this.entityKey;
     const path = this.embedded.findComponentPath((registered) => {
       const entry = registered as EntryDefinition;
       if (entry.field !== field || (tabIndex !== undefined && entry.tabIndex !== tabIndex))
         return false;
+      const scoped = entry.ownedRelationshipKey;
+      const candidateDraft = scoped
+        ? level.data.ownedRecords?.[scoped]?.collectionItemDraft
+        : level.data.collectionItemDraft;
       if (entry.collectionItem) {
         if (
           tabIndex === undefined ||
           !layoutId ||
           !entry.collectionLayoutId ||
-          !draft ||
-          entry.collectionReference !== draft.collectionKey ||
-          entry.entityKey !== draft.entityKey ||
+          !candidateDraft ||
+          entry.collectionReference !== candidateDraft.collectionKey ||
+          entry.entityKey !== candidateDraft.entityKey ||
           layoutId !== collectionItemFieldLayoutId(entry.collectionLayoutId, field)
         )
           return false;
       } else if (
-        entry.entityKey !== this.entityKey ||
+        (!scoped && entry.entityKey !== this.entityKey) ||
+        (scoped && (tabIndex === undefined || !layoutId)) ||
         (layoutId && !entry.selector.includes(`data-entry-layout-id="${layoutId}"`))
       )
         return false;
@@ -678,6 +776,8 @@ export class Ctx2UiEntryPageRuntime {
       if (!definition || definition.sensitive || registered.kind !== `field-${definition.type}`)
         return false;
       itemField = entry.collectionItem === true;
+      relationship = scoped;
+      draft = candidateDraft;
       entityKey = entry.entityKey;
       return true;
     });
@@ -710,7 +810,11 @@ export class Ctx2UiEntryPageRuntime {
       const registered = this.embedded.definitionAt(path) as EntryDefinition | undefined;
       const active =
         registered?.collectionLayoutId && draft
-          ? this.activeCollectionEditor(registered.collectionLayoutId, draft.collectionKey)
+          ? this.activeCollectionEditor(
+              registered.collectionLayoutId,
+              draft.collectionKey,
+              relationship,
+            )
           : null;
       if (
         active &&
@@ -719,7 +823,25 @@ export class Ctx2UiEntryPageRuntime {
         active.item.component.readOnly !== true &&
         draft?.fields[field]?.editable
       )
-        this.#business().setCollectionItemField(field, first.value);
+        this.#business().setCollectionItemField(field, first.value, relationship);
+    } else if (relationship) {
+      // The exact registered Field occurrence must belong to the still-active
+      // availability component; a stale/inactive/readonly tab cannot edit it.
+      const registered = this.embedded.definitionAt(path) as EntryDefinition | undefined;
+      const ownerLayoutId = registered?.ownedLayoutId;
+      const active = ownerLayoutId && this.activeComponent(ownerLayoutId, 'availability');
+      const scope = active && resolveAvailabilityLayout(active.item, this.entityKey, this.root);
+      if (
+        active &&
+        !active.readOnly &&
+        active.tabIndex === tabIndex &&
+        scope &&
+        scope.relationship === relationship &&
+        scope.layout.some(
+          (item) => item.kind === 'field' && item.field === field && item.layoutId === layoutId,
+        )
+      )
+        this.#business().setOwnedRecordField(relationship, field, first.value);
     } else if (level.state.fields[field]?.editable)
       void this.#business().setField(field, first.value);
     return result;
@@ -742,7 +864,8 @@ export class Ctx2UiEntryPageRuntime {
       (registered) =>
         registered.kind === `field-${definition.type}` &&
         (registered as EntryDefinition).field === field &&
-        !(registered as EntryDefinition).collectionItem,
+        !(registered as EntryDefinition).collectionItem &&
+        !(registered as EntryDefinition).ownedRelationshipKey,
     );
     if (!effects.length) return null;
     const first = effects[0]!;

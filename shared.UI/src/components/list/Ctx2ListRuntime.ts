@@ -9,7 +9,12 @@
  * The production UIS still uses the legacy host until the coordinated cutover.
  */
 import { type Ctx2Node, type CtxValue } from '@manatos/shared/context2';
-import { isCanonicalGuidFieldValue, resolveSysBOUIListView } from '@manatos/shared/modern';
+import {
+  FAVORED_LIST_ENTITY,
+  FAVORED_LIST_VISIBILITY_ENUM,
+  isCanonicalGuidFieldValue,
+  resolveSysBOUIListView,
+} from '@manatos/shared/modern';
 import { Ctx2UiRoot } from '../../runtime/ctx2-ui-root.js';
 import { Ctx2UiSurfaceRuntime } from '../../runtime/surface/ctx2-surface-runtime.js';
 import { Ctx2UiEmbeddedRuntime } from '../../runtime/surface/ctx2-embedded-runtime.js';
@@ -37,9 +42,11 @@ import {
   initializeList,
   createUiListEffectDispatcher,
   type UiListPageLevel,
+  type UiListFilterPreset,
 } from './ListContentRuntime.js';
-import { uiListSuperFilterGroups } from './ListSuperFilters.js';
-import { uiListFilterFields, uiListResolvedColumns } from './ListMetadata.js';
+import { uiListPlatformOptions, uiListSuperFilterGroups } from './ListSuperFilters.js';
+import { uiListAvailableViews, uiListFilterFields, uiListResolvedColumns } from './ListMetadata.js';
+import type { UiFavoredListScope } from './favored-list-store.js';
 import { createUiFieldBehavior } from '../fields/registry.js';
 import type { UiFieldBehavior } from '../fields/field-types.js';
 import { uiEntryFieldPresentation, type UiEntryFieldPresentation } from '../entry/EntryMetadata.js';
@@ -47,7 +54,7 @@ import {
   referenceCandidateFilter,
   referenceSelectionRules,
 } from '../entry/reference-selection-rules.js';
-import type { MetadataLanguage } from '@manatos/shared/modern';
+import type { MetadataLanguage, SharedFavoredListOperation } from '@manatos/shared/modern';
 
 export interface UiListReferenceQuickPicker {
   readonly candidates: NonNullable<UiEntryFieldPresentation['relatedCandidates']>;
@@ -275,12 +282,20 @@ class NativeListContentHost implements UiSurfaceContentContext<UiListPageLevel> 
     } else if (relativePath === 'data.listModel') {
       this.#surface.set(relativePath, value as CtxValue);
     } else if (relativePath === 'data.filters') {
+      if (!value || typeof value !== 'object' || Array.isArray(value))
+        throw new Error('Invalid List filters');
       const filters = this.#surface.nodes.data.getChild('filters')!;
-      this.#filterReferences.clear();
+      const next = value as Record<string, unknown>;
+      for (const [field, { row }] of this.#filterReferences) {
+        if (!Object.hasOwn(next, field) || row.id !== next[field])
+          this.#filterReferences.delete(field);
+      }
       this.#root.context.mutate('consolidated', () => {
         for (const child of filters.getChildren()) {
-          if (child.getName() !== 'search') child.delete();
+          const field = String(child.getName());
+          if (field !== 'search' && !Object.hasOwn(next, field)) child.delete();
         }
+        assignLeaves(filters, next);
       });
     } else if (/^data\.filters\.[A-Za-z][A-Za-z0-9]*$/.test(relativePath)) {
       const key = relativePath.slice('data.filters.'.length);
@@ -373,6 +388,7 @@ export class Ctx2UiListRuntime {
   readonly #fieldBehaviors = new Map<string, UiFieldBehavior>();
   readonly #fieldEntityKey: string;
   #disposed = false;
+  #favoredApplyRevision = 0;
 
   constructor(
     root: Ctx2UiRoot,
@@ -694,12 +710,12 @@ export class Ctx2UiListRuntime {
       },
     );
   }
-  private filterReferenceDefinition(field: string) {
+  private filterReferenceDefinition(field: string, view?: string) {
     if (!this.isActive) return;
     const definition = uiListFilterFields(
       this.#fieldEntityKey,
       'EN',
-      this.level.state.list.view,
+      view ?? this.level.state.list.view,
       this.#root,
     ).find((filter) => filter.field === field && filter.type === 'reference');
     if (!definition) return;
@@ -716,8 +732,8 @@ export class Ctx2UiListRuntime {
     }
     return { target, rulesFrom };
   }
-  private filterReferenceScope(field: string) {
-    const definition = this.filterReferenceDefinition(field);
+  private filterReferenceScope(field: string, view?: string) {
+    const definition = this.filterReferenceDefinition(field, view);
     if (!definition) return;
     const { target, rulesFrom } = definition;
     const sourceMetadata = this.#root.entityMetadata(this.#fieldEntityKey);
@@ -735,10 +751,136 @@ export class Ctx2UiListRuntime {
     const authorization = this.#root.authorizationGeneration;
     const active = () => {
       if (this.#root.authorizationGeneration !== authorization) return false;
-      const current = this.filterReferenceDefinition(field);
+      const current = this.filterReferenceDefinition(field, view);
       return current?.target === target && current.rulesFrom === rulesFrom;
     };
     return { target, filter, active };
+  }
+
+  favoredListScope(): UiFavoredListScope | null {
+    if (!this.isActive) return null;
+    const userId = this.#host.savingUserId;
+    if (
+      !userId ||
+      userId === 'anonymous' ||
+      this.#root.entityUIMetadata(this.#fieldEntityKey)?.bookmarks === false ||
+      this.level.control.invocation.presentation.showControls === false
+    )
+      return null;
+    return { userId, platformId: this.#root.currentPlatformId, entityKey: this.#fieldEntityKey };
+  }
+
+  canBrowseOnlineFavoredLists(): boolean {
+    const scope = this.favoredListScope();
+    return (
+      !!scope?.platformId &&
+      this.#root.entityCapabilitiesFor(FAVORED_LIST_ENTITY).read === true &&
+      this.#root.entityCapabilitiesFor(scope.entityKey).read === true
+    );
+  }
+
+  favoredListVisibilityOptions() {
+    const scope = this.favoredListScope();
+    return scope?.platformId &&
+      this.#root.entityCapabilitiesFor(FAVORED_LIST_ENTITY).create === true &&
+      this.#root.entityCapabilitiesFor(scope.entityKey).read === true
+      ? (this.#root.enumItems(FAVORED_LIST_VISIBILITY_ENUM) ?? [])
+      : [];
+  }
+
+  favoredListPlatforms() {
+    return uiListPlatformOptions(this.#root).filter(
+      (option): option is typeof option & { value: string } =>
+        option.available && typeof option.value === 'string',
+    );
+  }
+
+  requestSharedFavoredList<T>(
+    operation: SharedFavoredListOperation,
+    listPlatformId?: string,
+  ): Promise<T> {
+    const owner = this.favoredListScope();
+    if (
+      !owner ||
+      (!owner.platformId && listPlatformId === undefined) ||
+      !this.resourcePort ||
+      (listPlatformId !== undefined &&
+        (operation.action !== 'list' ||
+          this.#root.allowedPlatformIds?.includes(listPlatformId) !== true))
+    )
+      throw new Error('Shared Favored Lists are unavailable');
+    const authorization = this.#root.authorizationGeneration;
+    return this.resourcePort.request<T>(
+      {
+        kind: 'sysbo.shared-favored-lists',
+        intent: { ...operation, entityKey: owner.entityKey },
+        ...(listPlatformId !== undefined ? { listPlatformId } : {}),
+      },
+      {
+        expectedUserId: owner.userId,
+        shouldContinue: () => {
+          const current = this.favoredListScope();
+          return (
+            current?.userId === owner.userId &&
+            current.platformId === owner.platformId &&
+            this.#root.authorizationGeneration === authorization
+          );
+        },
+      },
+    );
+  }
+
+  async applyFavoredList(preset: UiListFilterPreset): Promise<void> {
+    const owner = this.favoredListScope();
+    if (!owner) throw new Error('List is no longer available');
+    const authorization = this.#root.authorizationGeneration;
+    const revision = ++this.#favoredApplyRevision;
+    const active = () => {
+      const current = this.favoredListScope();
+      return (
+        current?.userId === owner.userId &&
+        current.platformId === owner.platformId &&
+        this.#favoredApplyRevision === revision &&
+        this.#root.authorizationGeneration === authorization
+      );
+    };
+    const validated = this.content.validateFilterPreset(preset);
+    const views = uiListAvailableViews(owner.entityKey, 'EN', this.#root);
+    const source = this.#root.entityMetadata(owner.entityKey);
+    const port = this.resourcePort;
+    const references = await Promise.all(
+      Object.entries(validated.filters).map(async ([field, value]) => {
+        if (!value || source?.fieldDefinition[field]?.type !== 'reference') return;
+        const view = views.find(({ key }) =>
+          uiListFilterFields(owner.entityKey, 'EN', key, this.#root).some(
+            (item) => item.field === field,
+          ),
+        );
+        const scope = view && this.filterReferenceScope(field, view.key);
+        if (!port || !scope) throw new Error('Favored List reference is unavailable');
+        const excludesOtherIds = `id !== ${JSON.stringify(value)}`;
+        const listExceptions = scope.filter
+          ? `${excludesOtherIds} || !(${scope.filter})`
+          : excludesOtherIds;
+        const result = await port.request<{ items: readonly Record<string, unknown>[] }>(
+          {
+            kind: 'sysbo.list',
+            entityKey: scope.target,
+            query: { page: '1', pageSize: '1', listExceptions },
+          },
+          { shouldContinue: () => active() && scope.active(), expectedUserId: owner.userId },
+        );
+        const row = result.items.find((candidate) => candidate.id === value);
+        if (!row) throw new Error('Favored List reference is unavailable');
+        return { field, target: scope.target, row };
+      }),
+    );
+    if (!active()) throw new Error('List is no longer available');
+    for (const reference of references) {
+      if (reference)
+        this.#host.rememberFilterReference(reference.field, reference.target, reference.row);
+    }
+    await this.content.applyFilterPreset(validated);
   }
   async loadFilterReference(
     field: string,

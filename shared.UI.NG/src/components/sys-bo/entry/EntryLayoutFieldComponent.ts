@@ -1,7 +1,7 @@
-import { Component, computed, inject, input } from '@angular/core';
+import { Component, ElementRef, computed, effect, inject, input, viewChild } from '@angular/core';
 import { FormField } from '../fields/FormField';
 import { FieldToolsMenu } from '../fields/FieldToolsMenu';
-import { uiEntryReadOnlyRepresentation } from '@manatos/shared-ui';
+import { uiEntryReadOnlyRepresentation, updateUiReadonlyJson } from '@manatos/shared-ui';
 import { EntryContext } from './EntryContext';
 import { injectEntryPresentationLanguage } from './EntryTabPresentation';
 import { type EntryLayoutField } from './EntryLayoutItems';
@@ -45,4 +45,15 @@ export class EntryLayoutFieldComponent {
         )
       : null;
   });
+  private readonly jsonViewer = viewChild<ElementRef<HTMLElement>>('jsonViewer');
+
+  constructor() {
+    effect(() => {
+      const host = this.jsonViewer()?.nativeElement;
+      const display = this.representation();
+      const field = this.fieldPresentation();
+      if (host && display?.kind === 'json' && field)
+        updateUiReadonlyJson(host, display, field.label);
+    });
+  }
 }

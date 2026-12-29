@@ -519,11 +519,31 @@ export function createCtx2ReadScopedEnvironment(
           if (!physicalField || physicalField.getKind() !== 'field') return undefined;
           requireReadAccess(physicalField, access);
           const parent = owner.getParent();
+          const isEntryData = (node: Ctx2Node | null | undefined) =>
+            node?.getKind() === 'ui-data' && node.getParent()?.getKind() === 'ui-level';
+          const itemOwner = parent?.getParent();
+          const itemResources = itemOwner?.getParent();
           if (
             parent?.getName() === 'collectionItemDraft' &&
+            (owner.getName() === 'current' || owner.getName() === 'original') &&
+            (isEntryData(itemOwner) ||
+              (itemResources?.getName() === 'ownedRecords' &&
+                isEntryData(itemResources.getParent())))
+          ) {
+            // Inline item identity belongs to its exact root or owned scope.
+            const key = parent.getChild('entityKey')?.getValue();
+            return typeof key === 'string' ? key : undefined;
+          }
+          const ownedResources = parent?.getParent();
+          if (
+            ownedResources?.getName() === 'ownedRecords' &&
+            ownedResources.getParent()?.getKind() === 'ui-data' &&
+            ownedResources.getParent()?.getParent()?.getKind() === 'ui-level' &&
             (owner.getName() === 'current' || owner.getName() === 'original')
           ) {
-            const key = parent.getChild('entityKey')?.getValue();
+            // The native host verified the relationship against the effective
+            // catalogue before constructing these Fields.
+            const key = parent?.getChild('entityKey')?.getValue();
             return typeof key === 'string' ? key : undefined;
           }
           const level = parent?.getParent();

@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { beforeEach, afterEach, describe, expect, it } from 'vitest';
 import {
+  Ctx2UiListRuntime,
+  Ctx2UiRoot,
   createUiEntityInvocation,
   initializeList,
   uiListHideEmptyToolbarActions,
@@ -13,6 +15,7 @@ import {
 import { renderListCell } from '../src/components/list/ListCell.js';
 import { updateListRows } from '../src/components/list/ListRow.js';
 import { updateListOpening } from '../src/components/list/List.js';
+import { mountListPageHostWithRuntime } from '../src/components/list/ListPresentationHost.js';
 import { updateListFilter } from '../src/components/list/header/ListFilter.js';
 import { updateListViews } from '../src/components/list/header/ListViews.js';
 import {
@@ -101,6 +104,52 @@ beforeEach(() => {
 afterEach(() => document.body.replaceChildren());
 
 describe('EJS1 List concrete ownership', () => {
+  it('reveals Favored Lists rows when the initial query completes before the host attaches', async () => {
+    const root = new Ctx2UiRoot({
+      clientKind: 'list-test',
+      clientVersion: '1',
+      runtimeMode: 'test',
+    });
+    const entityKey = 'sys-favored-lists';
+    const record = {
+      id: '00000000-0000-4000-8000-000000000001',
+      name: 'Companies',
+      platformId: 'protocrm',
+      entityKey: 'sys-principals',
+      visibility: 'Public',
+    };
+    const runtime = new Ctx2UiListRuntime(root, entityKey, {
+      async request<T>(request: import('@manatos/shared-ui').UiSurfaceResourceRequest) {
+        expect(request).toMatchObject({ kind: 'sysbo.list', entityKey });
+        return {
+          items: [record],
+          paging: { total: 1, totalPages: 1, page: 1, pageSize: 10 },
+        } as T;
+      },
+    });
+    const scope = document.createElement('main');
+    scope.innerHTML =
+      '<section data-list-page-host><div data-list><div data-list-opening-overlay></div>' +
+      '<div class="manatos-list-rows"></div></div></section>';
+    document.body.append(scope);
+    try {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      expect(runtime.level.state.list.loadSucceeded).toBe(true);
+      const mounted = mountListPageHostWithRuntime(scope, entityKey, 'EN', {}, () => runtime);
+      try {
+        expect(scope.querySelector('[data-list]')?.getAttribute('aria-busy')).toBe('false');
+        expect(scope.querySelector('[data-list-opening-overlay]')?.hasAttribute('hidden')).toBe(
+          true,
+        );
+        expect(scope.querySelector('.manatos-list-rows')?.textContent).toContain(record.name);
+      } finally {
+        mounted.destroy();
+      }
+    } finally {
+      root.dispose();
+    }
+  });
+
   it('reuses standalone Header nodes across column order and caption changes', () => {
     const host = document.createElement('section');
     host.innerHTML = '<div data-list-table-heading></div><div class="manatos-list-rows"></div>';

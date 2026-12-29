@@ -82,8 +82,8 @@ function captureReport(
   return structuredClone(report);
 }
 
-/** A single outage cycle. Capture each existing owner, retire it, then persist
- * the complete best-effort image once. Storage failure does not block logout. */
+/** A single outage cycle. Capture and retire each owner, then persist the
+ * image if it contains recoverable changes. Storage failure does not block logout. */
 export class UiWorkspaceOutageRecovery {
   readonly workspaceId = uiBrowserUuid();
   readonly #store: Pick<UiWorkspaceRecoveryStore, 'write'>;
@@ -199,7 +199,10 @@ export class UiWorkspaceOutageRecovery {
           /* Retry cleanup after logout. */
         }
         const first = surfaces.at(-1)?.snapshot.invocation;
-        if (first?.kind === 'page' || first?.host === 'page') {
+        if (
+          (first?.kind === 'page' || first?.host === 'page') &&
+          surfaces.some(({ snapshot }) => snapshot.hasChanges)
+        ) {
           try {
             const saved = await this.#store.write(
               {

@@ -20,6 +20,8 @@ import { RichTextField } from './types/RichTextField';
 import { TelephoneField } from './types/TelephoneField';
 import { TextField } from './types/TextField';
 import { VersionField } from './types/VersionField';
+import { TimeField } from './types/TimeField';
+import { WeekdaysField } from './types/WeekdaysField';
 
 export interface UiNgFieldControl {
   readonly field: import('@angular/core').InputSignal<
@@ -46,4 +48,6 @@ export const ngEntryFieldRegistry: ReadonlyMap<SysBOFieldType, Type<UiNgFieldCon
   ['telephone', TelephoneField],
   ['string', TextField],
   ['version', VersionField],
+  ['time', TimeField],
+  ['weekdays', WeekdaysField],
 ]);

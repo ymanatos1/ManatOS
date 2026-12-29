@@ -1,6 +1,8 @@
 import {
   ExpressionEvaluationError,
   allSysBOMetadata,
+  isPrivateOwnedRecordEntity,
+  ownedRecordForeignKeys,
   type EntityResolver,
   type SysBOEntity,
   type SysBOMetadata,
@@ -57,7 +59,10 @@ export class DataStoreEntityResolver implements EntityResolver {
           entityKey as keyof typeof allSysBOMetadata
         ]) as unknown as SysBOMetadata<SysBOEntity> | null;
 
-    if (!metadata) {
+    // An authenticated browser expression must not bypass the owning Entry's
+    // scoped read simply by naming a private Entity and its identifier.
+    // Trusted server calculations continue to use their existing resolver.
+    if (!metadata || (this.subject && isPrivateOwnedRecordEntity(entityKey))) {
       throw new ExpressionEvaluationError(
         `EntityResolver cannot resolve unknown or non-SysBO entity '${entityKey}'.`,
       );
@@ -83,9 +88,12 @@ export class DataStoreEntityResolver implements EntityResolver {
       return null;
     }
 
+    const privateFields = this.subject
+      ? ownedRecordForeignKeys(allSysBOMetadata[entityKey] ?? metadata)
+      : new Set<string>();
     const readableKeys = new Set<string>([
       ...Object.entries(metadata.fieldDefinition)
-        .filter(([, field]) => field.sensitive !== true)
+        .filter(([key, field]) => field.sensitive !== true && !privateFields.has(key))
         .map(([key]) => key),
     ]);
     const source = this.effectiveRecord

@@ -101,9 +101,13 @@ export class EnumFieldBehavior extends UiSimpleFieldBehavior {
     const item = this.items.get(String(value));
     const label = this.formatText(value, language);
     const icon = uiFieldIcon(item?.icon);
+    const metadata = this.metadata;
+    const declaredTone =
+      metadata?.ui?.record.fieldOverrides?.[metadata.fieldKey]?.presentation?.tone;
+    const valueTone = typeof declaredTone === 'string' ? declaredTone : item?.tone;
     const tone =
-      item?.tone && /^(primary|secondary|success|danger|warning|info)$/.test(item.tone)
-        ? ` manatos-field-badge manatos-field-badge--${item.tone}`
+      valueTone && /^(primary|secondary|success|danger|warning|info)$/.test(valueTone)
+        ? ` manatos-field-badge manatos-field-badge--${valueTone}`
         : '';
     return `<span class="manatos-field-enum${tone}">${icon ? `${icon} ` : ''}${escapeFieldHtml(label)}</span>`;
   }

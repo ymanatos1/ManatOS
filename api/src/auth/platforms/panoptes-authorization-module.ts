@@ -1,5 +1,6 @@
 import { SysBOUserRole } from '@manatos/shared/modern';
 import type { PlatformAuthorizationModule } from '../platform-policy.js';
+import { preparePanoptesFavoredListAudience } from './panoptes-favored-list-audience.js';
 import {
   panoptesCreateDefaults,
   panoptesPolicy,
@@ -14,6 +15,7 @@ import {
 
 export const panoptesAuthorizationModule: PlatformAuthorizationModule = {
   authorization: panoptesPolicy,
+  favoredListAudience: preparePanoptesFavoredListAudience,
   validateIntegrity: validatePanoptesCompanyIntegrity,
   createDefaults(subject, store, entityKey, values, purpose) {
     return panoptesCreateDefaults(subject, store, entityKey, values, purpose);

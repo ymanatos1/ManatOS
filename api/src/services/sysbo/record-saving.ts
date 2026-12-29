@@ -1,22 +1,21 @@
-import { createHash } from 'node:crypto';
+import { submissionFingerprint as digest } from '../../storage/submission-fingerprint.js';
 import { isDeepStrictEqual } from 'node:util';
 import {
-  ConflictError,
   NotFoundError,
   ForbiddenAppError,
-  recordSavingRecoveryRequest,
-  RECORD_SAVING_REPLAY_CHANGED,
-  RECORD_SAVING_NOTICE,
   ValidationAppError,
   assertAvailableRecordSaving,
   type RecordSavingOperations,
   type RecordSavingOperationDeclarations,
+  type RecordRelatedCollectionProjection,
   assertRecordSavingPictureValue,
   enumItemsForField,
   normalizeMetadataFieldValues,
   isCanonicalDateFieldValue,
   isCanonicalDateTimeFieldValue,
   isCanonicalDurationFieldValue,
+  isCanonicalWeekdaysFieldValue,
+  isCanonicalTimeFieldValue,
   isCanonicalGuidFieldValue,
   isCanonicalVersionFieldValue,
   fieldTextLengthIssues,
@@ -27,35 +26,15 @@ import {
   isRecordSavingField,
   normalizeEmailAddress,
   normalizeTelephoneNumber,
-  prepareRecordSavingPayload,
-  RECORD_SAVING_REVISION,
-  type RecordSavingPayload,
-  type RecordSavingResult,
   type SysBOEntity,
   type SysBOFieldMetadata,
 } from '@manatos/shared/modern';
 import { apiContextRuntime } from '../../context/api-context-runtime.js';
-import type { CommittedRecordSavingReceipt } from '../../storage/types.js';
 import type { InMemoryDataStore } from '../../storage/in-memory-data-store.js';
 import type { AuditActor } from '../../audit/audit-service.js';
 import { storedSavingPictures } from './record-saving-pictures.js';
 import { runtimeRecordExtensions } from './runtime-record-projection.js';
 import { activePlatformEntryFields } from '../../auth/platform-policy.js';
-
-/** Deterministic identity for JSON data; object member order has no semantic meaning. */
-function digest(value: unknown): string {
-  return createHash('sha256')
-    .update(
-      JSON.stringify(value, (_key, item: unknown) =>
-        item && typeof item === 'object' && !Array.isArray(item)
-          ? Object.fromEntries(
-              Object.entries(item).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
-            )
-          : item,
-      ),
-    )
-    .digest('hex');
-}
 
 /** Revision of the effective record and its writable collection state. */
 export function recordSavingRevision(
@@ -126,6 +105,12 @@ export function assertOrdinarySavingValue(
       return;
     case 'datetime':
       if (!isCanonicalDateTimeFieldValue(value)) invalid();
+      return;
+    case 'weekdays':
+      if (!isCanonicalWeekdaysFieldValue(value)) invalid();
+      return;
+    case 'time':
+      if (!isCanonicalTimeFieldValue(value, field.allowEndOfDay === true)) invalid();
       return;
     case 'duration':
       if (!isCanonicalDurationFieldValue(value)) invalid();
@@ -226,12 +211,10 @@ export interface OrdinaryRecordSavingOwner<T extends SysBOEntity> {
   persist(current: T | null, baseValues: Record<string, unknown>): Promise<T>;
   publicRecord(record: T): Record<string, unknown>;
   revision?(record: Readonly<Record<string, unknown>>): string;
-  applyRelatedCollections?(
+  readRelatedCollections?(
     record: T,
-    collections: NonNullable<RecordSavingPayload['relatedCollections']>,
-    payload: RecordSavingPayload,
-  ): Promise<void>;
-  readRelatedCollections?(record: T, keys: readonly string[]): Promise<Record<string, unknown>>;
+    keys: readonly string[],
+  ): Promise<Record<string, RecordRelatedCollectionProjection>>;
   applyInverseReferences?(record: T, values: Readonly<Record<string, unknown>>): Promise<void>;
   applyPictures?(
     record: T,
@@ -262,6 +245,7 @@ export async function persistRecordValues<T extends SysBOEntity>(
   managedValues: Readonly<Record<string, unknown>> = {},
   operations?: RecordSavingOperations,
   normalizedInput?: Readonly<Record<string, unknown>>,
+  refreshBeforeConfirmation = true,
 ): Promise<{ saved: T; confirm: () => Promise<T> }> {
   assertAvailableRecordSaving(
     owner.fields,
@@ -276,11 +260,14 @@ export async function persistRecordValues<T extends SysBOEntity>(
     managedValues,
     operations,
     normalizedInput,
+    refreshBeforeConfirmation,
   );
 }
 
-/** Both admitted top-level submissions and admitted child values enter here. */
-async function persistAdmittedRecordValues<T extends SysBOEntity>(
+/** Single non-persisting admission path for ordinary and supporting records.
+ * The composite Save uses it before creating any private target and repeats
+ * it with the actual managed endpoints at the ordinary write boundary. */
+async function prepareAdmittedRecordValues<T extends SysBOEntity>(
   store: InMemoryDataStore,
   owner: OrdinaryRecordSavingOwner<T>,
   before: T | null,
@@ -288,8 +275,7 @@ async function persistAdmittedRecordValues<T extends SysBOEntity>(
   managedValues: Readonly<Record<string, unknown>>,
   operations: RecordSavingOperations | undefined,
   normalizedInput?: Readonly<Record<string, unknown>>,
-  refreshBeforeConfirmation = true,
-): Promise<{ saved: T; confirm: () => Promise<T> }> {
+) {
   const previous = before ? (before as unknown as Readonly<Record<string, unknown>>) : null;
   const policy = activePlatformEntryFields(store, owner.entityKey);
   const mode = before ? 'edit' : 'create';
@@ -446,6 +432,70 @@ async function persistAdmittedRecordValues<T extends SysBOEntity>(
   }
   await owner.authorizeWrite?.(before, baseValues);
   await owner.authorizeReferences?.({ ...previous, ...expected }, previous, expected);
+  return {
+    previous,
+    values,
+    expected,
+    baseValues,
+    extensions,
+    inverseValues,
+    pictureValues,
+    extensionCollections,
+    restriction,
+    assertContextualLocks,
+  };
+}
+
+/** Preflight the same canonical ordinary admission, without calling the
+ * repository, protected operations or resource writers. Domain/storage
+ * invariants still run at the real write and final transaction confirmation. */
+export async function preflightRecordValues<T extends SysBOEntity>(
+  store: InMemoryDataStore,
+  owner: OrdinaryRecordSavingOwner<T>,
+  before: T | null,
+  values: Readonly<Record<string, unknown>>,
+  managedValues: Readonly<Record<string, unknown>> = {},
+  operations?: RecordSavingOperations,
+): Promise<void> {
+  assertAvailableRecordSaving(
+    owner.fields,
+    { record: values, ...(operations ? { operations } : {}) },
+    owner.operations,
+  );
+  await prepareAdmittedRecordValues(store, owner, before, values, managedValues, operations);
+}
+
+/** Both admitted top-level submissions and admitted child values enter here. */
+async function persistAdmittedRecordValues<T extends SysBOEntity>(
+  store: InMemoryDataStore,
+  owner: OrdinaryRecordSavingOwner<T>,
+  before: T | null,
+  submitted: Readonly<Record<string, unknown>>,
+  managedValues: Readonly<Record<string, unknown>>,
+  operations: RecordSavingOperations | undefined,
+  normalizedInput?: Readonly<Record<string, unknown>>,
+  refreshBeforeConfirmation = true,
+): Promise<{ saved: T; confirm: () => Promise<T> }> {
+  const {
+    previous,
+    values,
+    expected,
+    baseValues,
+    extensions,
+    inverseValues,
+    pictureValues,
+    extensionCollections,
+    restriction,
+    assertContextualLocks,
+  } = await prepareAdmittedRecordValues(
+    store,
+    owner,
+    before,
+    submitted,
+    managedValues,
+    operations,
+    normalizedInput,
+  );
   const saved = await owner.persist(before, baseValues);
   for (const [collection, changes] of extensions) {
     const stored = store.extensionRecord(collection, saved.id);
@@ -508,10 +558,13 @@ async function persistAdmittedRecordValues<T extends SysBOEntity>(
           );
       }
       for (const key of Object.keys(managedValues)) {
+        // Confirm protected values against the saved record without exposing them.
+        const field = owner.fields[key];
+        const confirmed = field?.sensitive || field?.applicationManaged ? internal : result;
         if (
-          !Object.hasOwn(result, key) ||
-          result[key] === undefined ||
-          digest(result[key]) !== digest(expected[key])
+          !Object.hasOwn(confirmed, key) ||
+          confirmed[key] === undefined ||
+          digest(confirmed[key]) !== digest(expected[key])
         )
           throw new ValidationAppError(
             'Record Saving did not preserve a managed relationship Field.',
@@ -542,212 +595,4 @@ async function persistAdmittedRecordValues<T extends SysBOEntity>(
       return current;
     },
   };
-}
-
-/** One ordinary independent Save transaction. No client-owned transactions or
- * operation lists. The existing CRUD/domain owner still controls the base write.
- * The HTTP owner provides the existing domain CRUD and authorization boundary. */
-export async function saveOrdinaryRecord<T extends SysBOEntity>(
-  store: InMemoryDataStore,
-  owner: OrdinaryRecordSavingOwner<T>,
-  input: unknown,
-  actor: AuditActor,
-): Promise<RecordSavingResult> {
-  if (!actor.userId || actor.source !== 'user')
-    throw new ValidationAppError('Record Saving requires an authenticated actor.');
-  if (store.hasExplicitTransaction())
-    throw new ValidationAppError('Record Saving cannot join a caller-owned transaction.');
-  const recovery = recordSavingRecoveryRequest(input);
-  const scope = (submissionId: string) =>
-    digest([actor.userId, owner.platformId, owner.entityKey, submissionId]);
-  const revision = (record: Readonly<Record<string, unknown>>) =>
-    owner.revision?.(record) ?? recordSavingRevision(owner.entityKey, owner.platformId, record);
-  const resultFor = async (
-    saved: T,
-    collectionKeys: readonly string[],
-  ): Promise<RecordSavingResult> => {
-    const record = owner.publicRecord(saved);
-    const relatedCollections =
-      collectionKeys.length && owner.readRelatedCollections
-        ? await owner.readRelatedCollections(saved, collectionKeys)
-        : undefined;
-    return {
-      ...record,
-      id: saved.id,
-      [RECORD_SAVING_REVISION]: revision(record),
-      ...(relatedCollections ? { relatedCollections } : {}),
-    };
-  };
-  const replay = async (receipt: CommittedRecordSavingReceipt, keys: readonly string[]) => {
-    try {
-      const saved = await owner.read(receipt.recordId);
-      if (!saved) throw new NotFoundError('Record', receipt.recordId);
-      await owner.authorizeRead(saved);
-      const result = {
-        ...(await resultFor(saved, keys)),
-        ...(receipt.notice ? { [RECORD_SAVING_NOTICE]: receipt.notice } : {}),
-      };
-      return receipt.revision === result[RECORD_SAVING_REVISION]
-        ? result
-        : { ...result, [RECORD_SAVING_REPLAY_CHANGED]: true };
-    } catch (error) {
-      if (!(
-        error instanceof NotFoundError ||
-        error instanceof ForbiddenAppError ||
-        error instanceof ValidationAppError
-      ))
-        throw error;
-      throw new ConflictError(
-        'RECORD_SAVE_COMMITTED_UNAVAILABLE',
-        'Committed Save is no longer readable.',
-        'The Save committed, but its record is no longer available.',
-      );
-    }
-  };
-  if (recovery) {
-    // Resolve under the same transaction as the write. Merely observing absence
-    // is unsafe: a delayed original HTTP request may still reach the API.
-    const result = await store.executeTransaction(async () => {
-      const receipt = store.recordSavingReceipt(recovery.submissionId);
-      const recoveryScope = scope(recovery.submissionId);
-      if (!receipt) {
-        store.registerRecordSavingReceipt(recovery.submissionId, {
-          scope: recoveryScope,
-          cancelled: true,
-        });
-        return null;
-      }
-      if (receipt.scope !== recoveryScope)
-        throw new ConflictError(
-          'RECORD_SAVE_OUTCOME_UNRESOLVED',
-          'No matching receipt.',
-          'No committed Save has been confirmed.',
-        );
-      return receipt.cancelled ? null : replay(receipt, receipt.collectionKeys ?? []);
-    });
-    // Report definitive noncommit only AFTER the fence is durable.
-    if (!result)
-      throw new ConflictError(
-        'RECORD_SAVE_NOT_COMMITTED',
-        'Submission closed without committing.',
-        'The original Save did not commit and cannot commit later.',
-      );
-    return result;
-  }
-  const payload = prepareRecordSavingPayload(owner.fields, input, owner.operations);
-
-  const collections = payload.relatedCollections ?? {};
-  const collectionKeys = Object.keys(collections);
-  if (collectionKeys.length && !owner.applyRelatedCollections)
-    throw new ValidationAppError('Related collection Saving is unavailable.');
-  // Acknowledgement is not a new mutation intent. The token is still validated before a first write.
-  const intent = { ...payload };
-  delete intent.deletionConfirmation;
-  const fingerprint = digest([actor.userId, owner.platformId, owner.entityKey, intent]);
-  let committedCreateId: string | undefined;
-  const execute = async () => {
-    // Receipt lookup, revision comparison, authorization, write and receipt
-    // registration share one storage transaction and serialization boundary.
-    const receipt = store.recordSavingReceipt(payload.submissionId);
-    if (receipt) {
-      if (receipt.cancelled) {
-        if (receipt.scope === scope(payload.submissionId))
-          throw new ConflictError(
-            'RECORD_SAVE_NOT_COMMITTED',
-            'Submission was closed without committing.',
-            'The original Save did not commit and cannot commit later.',
-          );
-        throw new ConflictError(
-          'RECORD_SAVE_SUBMISSION_CONFLICT',
-          'Submission identity already used.',
-          'This Save submission has already been used for different data.',
-        );
-      }
-      if (
-        receipt.fingerprint !== fingerprint &&
-        (receipt.scope !== undefined ||
-          receipt.fingerprint !==
-            digest([actor.userId, owner.platformId, owner.entityKey, payload]))
-      )
-        throw new ConflictError(
-          'RECORD_SAVE_SUBMISSION_CONFLICT',
-          'Submission identity already used.',
-          'This Save submission has already been used for different data.',
-        );
-      return replay(receipt, collectionKeys);
-    }
-    const before = payload.recordId === null ? null : await owner.read(payload.recordId);
-    if (payload.recordId !== null) {
-      if (!before) throw new NotFoundError('Record', payload.recordId);
-      await owner.authorizeRead(before);
-      if (revision(owner.publicRecord(before)) !== payload.revision)
-        throw new ConflictError(
-          'RECORD_SAVE_REVISION_CONFLICT',
-          'Record revision changed.',
-          'The record has changed. Reload it before saving.',
-        );
-    }
-    const write = await persistAdmittedRecordValues(
-      store,
-      owner,
-      before,
-      payload.record,
-      {},
-      payload.operations,
-      undefined,
-      collectionKeys.length > 0,
-    );
-    if (collectionKeys.length) {
-      await owner.applyRelatedCollections!(write.saved, collections, payload);
-      await owner.refreshCalculations?.(write.saved.id);
-    }
-    const saved = await write.confirm();
-    const result = await resultFor(saved, collectionKeys);
-    store.registerRecordSavingReceipt(payload.submissionId, {
-      fingerprint,
-      recordId: saved.id,
-      scope: scope(payload.submissionId),
-      revision: result[RECORD_SAVING_REVISION],
-      collectionKeys,
-      ...(before === null && owner.committedCreate
-        ? { notice: owner.committedCreate.pendingNotice }
-        : {}),
-    });
-    if (before === null && owner.committedCreate) committedCreateId = saved.id;
-    return result;
-  };
-  // Related writes may delete or change resources even if the top-level record
-  // has no picture Field. Use the existing journal for all such aggregates.
-  const journaled =
-    collectionKeys.length ||
-    Object.values(owner.fields).some(
-      (field) =>
-        (field.type === 'picture' || field.type === 'pictures') &&
-        (Object.hasOwn(payload.record, field.key) ||
-          (payload.recordId === null &&
-            isRecordSavingField(field) &&
-            Object.hasOwn(field, 'createDefaultValue'))),
-    );
-  const result = await (journaled
-    ? store.executeJournaledTransaction(actor.userId, execute)
-    : store.executeTransaction(execute));
-  if (!committedCreateId || !owner.committedCreate) return result;
-  // The pending notice is durable even if the request times out or the process
-  // stops before delivery finishes. No replay invokes the notification again.
-  let notice: string | undefined;
-  try {
-    notice = await owner.committedCreate.notify(committedCreateId);
-  } catch {
-    // A committed record must never be reported as a failed Save.
-    return { ...result, [RECORD_SAVING_NOTICE]: owner.committedCreate.pendingNotice };
-  }
-  try {
-    await store.executeTransaction(async () => {
-      store.settleRecordSavingNotice(payload.submissionId, notice);
-    });
-  } catch {
-    // The durable receipt retains its conservative pending notice. The original
-    // response can still report the outcome it directly observed.
-  }
-  return { ...result, ...(notice ? { [RECORD_SAVING_NOTICE]: notice } : {}) };
 }

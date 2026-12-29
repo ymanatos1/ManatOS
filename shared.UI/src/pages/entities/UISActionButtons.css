@@ -67,7 +67,10 @@
 [data-list-layout='ListSuperFilters'][hidden] {
   display: none;
 }
-.manatos-list-super-filters[data-list-super-filter-panel] {
+.manatos-list-super-filters:is(
+  [data-list-super-filter-panel],
+  .manatos-favored-list-super-filters
+) {
   flex-direction: column;
   align-items: stretch;
   gap: 10px;
@@ -77,13 +80,16 @@
   background: #f8fafd;
   box-shadow: 0 4px 12px rgb(25 52 80 / 12%);
 }
-[data-list-super-filter-panel] .manatos-list-super-filter-group {
+:is([data-list-super-filter-panel], .manatos-favored-list-super-filters)
+  .manatos-list-super-filter-group {
   gap: 6px;
 }
-[data-list-super-filter-panel] button.manatos-list-super-filter:disabled {
+:is([data-list-super-filter-panel], .manatos-favored-list-super-filters)
+  button.manatos-list-super-filter:disabled {
   opacity: 0.55;
 }
-[data-list-super-filter-panel] .manatos-list-super-filter-label {
+:is([data-list-super-filter-panel], .manatos-favored-list-super-filters)
+  .manatos-list-super-filter-label {
   flex: 0 0 min(7rem, 100%);
   font-weight: 600;
   overflow-wrap: anywhere;
@@ -92,7 +98,10 @@
   border-block-end: 1px solid #d2dbe7;
   padding-block-end: 10px;
 }
-button.manatos-list-btn[data-list-toggle-super-filters][data-super-filters-active],
+button.manatos-list-btn:is(
+    [data-list-toggle-super-filters],
+    [data-favored-list-toggle='super-filters']
+  )[data-super-filters-active],
 button.manatos-list-btn[data-list-toggle-filters][data-filters-active] {
   background: #e3edf8;
   border-color: #7295be;

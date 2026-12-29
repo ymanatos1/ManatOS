@@ -6,6 +6,7 @@ import {
   SysBOUserRole,
   AppError,
   EmailDeliveryError,
+  ForbiddenAppError,
   ValidationAppError,
   RECORD_SAVING_PATH,
   RECORD_SAVING_MAX_BYTES,
@@ -13,18 +14,27 @@ import {
   allManatOSEntityDeclarations,
   allManatOSValueObjectMetadata,
   sysBOUsersMetadata,
+  sysBOAvailabilitiesMetadata,
   sysBOPrincipalsMetadata,
   sysBOExtAuthProvidersMetadata,
   sysBOConfigurationsMetadata,
   sysBOApplicationsMetadata,
   sysBOLicensesMetadata,
   relationshipCandidateMatches,
+  FAVORED_LIST_ENTITY,
+  FAVORED_LIST_FOLDER_TREE_ENTITY,
+  FAVORED_LIST_BOOKMARKS_PATH,
+  FAVORED_LIST_PATH,
+  type SysBOFavoredListFolderTree,
 } from '@manatos/shared/modern';
 
 import { createSysBORouter } from './http/routes/sysbo-router.js';
+import { createSharedFavoredListRouter } from './http/routes/shared-favored-list-router.js';
 import { apiContextRuntime } from './context/api-context-runtime.js';
 import { getEffectiveSysBOUIMetadata } from './metadata/sysbo-ui-registry.js';
 import { GenericSysBOService } from './services/sysbo/generic-service.js';
+import { SysBOAvailabilityService } from './services/sysbo/availability-service.js';
+import { SysBOFavoredListService } from './services/sysbo/favored-list-service.js';
 import { serviceReferenceReader } from './services/sysbo/reference-resolution.js';
 import {
   collectAuthorizedRelatedCandidates,
@@ -135,8 +145,24 @@ export function createApp(_store: InMemoryDataStore, services: ApiServices) {
   const passwordRecovery = new PasswordRecoveryService(services.users, services.email);
   app.locals.authorization = authorization;
 
+  const favoredListFolders = new GenericSysBOService(
+    _store,
+    _store.repositoryForObjectKey(FAVORED_LIST_FOLDER_TREE_ENTITY)!,
+    allManatOSEntityDeclarations[FAVORED_LIST_FOLDER_TREE_ENTITY]!
+      .metadata as import('@manatos/shared/modern').SysBOMetadata<SysBOEntity>,
+  ) as unknown as GenericSysBOService<SysBOFavoredListFolderTree>;
+  const favoredLists = new SysBOFavoredListService(_store, favoredListFolders);
   // Existing specialized services remain the sole owner of their domain operations.
   const specializedServices = new Map<string, GenericSysBOService<SysBOEntity>>([
+    [FAVORED_LIST_ENTITY, favoredLists as unknown as GenericSysBOService<SysBOEntity>],
+    [
+      FAVORED_LIST_FOLDER_TREE_ENTITY,
+      favoredListFolders as unknown as GenericSysBOService<SysBOEntity>,
+    ],
+    [
+      sysBOAvailabilitiesMetadata.key,
+      new SysBOAvailabilityService(_store) as unknown as GenericSysBOService<SysBOEntity>,
+    ],
     [sysBOUsersMetadata.key, services.users as unknown as GenericSysBOService<SysBOEntity>],
     [
       sysBOPrincipalsMetadata.key,
@@ -175,7 +201,9 @@ export function createApp(_store: InMemoryDataStore, services: ApiServices) {
   // the exact same service that serves their CRUD and reference operations.
   const workspaceCommitServices = new Map(referenceServices);
   workspaceCommitServices.delete(sysBOExtAuthProvidersMetadata.key);
-  workspaceCommitServices.delete(sysBOConfigurationsMetadata.key);
+  for (const declaration of Object.values(allManatOSEntityDeclarations)) {
+    if (declaration.apiResource === 'dedicated') workspaceCommitServices.delete(declaration.key);
+  }
   const referenceReader = serviceReferenceReader(referenceServices);
   // Storage readers are registered at composition time. Each reader applies the
   // complete canonical (possibly composite) relationship predicate and existing
@@ -422,6 +450,7 @@ export function createApp(_store: InMemoryDataStore, services: ApiServices) {
         skipUnchangedWrite?: boolean,
         preparedValues?: boolean,
       ) => Promise<T>,
+      inspection?: import('./services/sysbo/inspection-projection.js').SysBOInspection<T>,
     ]
   ) =>
     createSysBORouter(
@@ -490,6 +519,7 @@ export function createApp(_store: InMemoryDataStore, services: ApiServices) {
             };
           }
         : undefined,
+      args[5],
     );
 
   // Entity-specific creation semantics remain pluggable while CommitPlan execution
@@ -756,11 +786,47 @@ export function createApp(_store: InMemoryDataStore, services: ApiServices) {
   // administration contracts must remain mounted beside generic Entity routes.
   app.use('/api/v1/SysConfigurations', createConfigurationRouter(services.configurations));
   app.use('/api/v1/system-settings', createSystemSettingsRouter(services.systemSettings));
+  app.use(
+    FAVORED_LIST_BOOKMARKS_PATH,
+    requireAuthenticated,
+    createSharedFavoredListRouter(_store, favoredLists, favoredListFolders, authorization),
+  );
+  app.use(
+    FAVORED_LIST_PATH,
+    requireAuthenticated,
+    (req, _res, next) => {
+      const readOnly = req.method === 'GET' || req.method === 'HEAD';
+      const withdraw = req.method === 'DELETE' && /^\/[^/]+\/?$/.test(req.path);
+      if (
+        !req.auth ||
+        !authorization.favoredListAccess(req.auth).canInspectAll ||
+        (!readOnly && !withdraw)
+      )
+        throw new ForbiddenAppError();
+      next();
+    },
+    createEntityRouter(favoredLists, favoredLists.metadata, authorization, undefined, undefined, {
+      entryText: { content: 'payload' },
+      links: [
+        {
+          field: 'createdBy',
+          idField: 'createdByLinkId',
+          sourceField: 'createdById',
+          entityKey: 'sys-users',
+        },
+        {
+          field: 'updatedBy',
+          idField: 'updatedByLinkId',
+          sourceField: 'updatedById',
+          entityKey: 'sys-users',
+        },
+      ],
+    }),
+  );
 
   /** Standard Entity CRUD, derived from the canonical declaration catalogue. */
   for (const declaration of Object.values(allManatOSEntityDeclarations)) {
-    // Configuration has its own authorization-safe administration router.
-    if (declaration.key === sysBOConfigurationsMetadata.key) continue;
+    if (declaration.apiResource === 'dedicated') continue;
     const service = referenceServices.get(declaration.key)!;
     const resource = `${declaration.name[0]!.toUpperCase()}${declaration.name.slice(1)}`;
     const hooks = domainMutationHooks.get(declaration.key);

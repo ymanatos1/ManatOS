@@ -1,6 +1,7 @@
 import {
   ForbiddenAppError,
   SysBOUserRole,
+  FAVORED_LIST_ENTITY,
   objectSubsystemOwner,
   createRuntimeUserPermissions,
   effectiveUserPermissions,
@@ -26,6 +27,10 @@ import {
   type SysBOAuthorizationCapabilities,
   type PlatformAuthorizationCapabilities,
   type SysBOEntity,
+  type SysBOMetadata,
+  type OwnedRecordBinding,
+  resolveOwnedRecordBinding,
+  isCanonicalGuidFieldValue,
   type RelatedCollectionWriteBinding,
   isOwnerCollectionWriteBinding,
   isRecordSavingField,
@@ -67,8 +72,28 @@ import {
 import type { InMemoryDataStore } from '../storage/in-memory-data-store.js';
 import {
   resolvePlatformAuthorizationPolicy,
+  resolvePlatformFavoredListAudience,
   type PlatformAuthorizationDecision,
 } from './platform-policy.js';
+import { prepareFavoredListPolicy } from './favored-list-policy.js';
+import {
+  hasExclusiveOwnedRecordOwner,
+  ownedRecordOwnerIndex,
+} from '../services/sysbo/owned-record-ownership.js';
+
+type EffectiveOwnedBinding = OwnedRecordBinding<SysBOMetadata<SysBOEntity>>;
+
+/** Server-owned facts for one admitted path. No caller-supplied target identity.
+ * Mutation eligibility is advisory until rechecked inside the owning Save,
+ * including proposed-root rules, final membership and scoped validation. */
+export type OwnedRecordAccess =
+  | { readonly status: 'forbidden' | 'unavailable' }
+  | {
+      readonly status: 'ready';
+      readonly binding: EffectiveOwnedBinding;
+      readonly targetId: string | null;
+      readonly mutationAllowed: boolean;
+    };
 
 /**
  * Transport-neutral authenticated subject.
@@ -281,10 +306,21 @@ export class AuthorizationService {
       for (const key of effectiveObjectKeys(MANATOS_COMPANY, platform)) entityKeys.add(key);
     }
     const hasPlatformAccess = Object.keys(platformCapabilities).length > 0;
+    const bookmarkGrants = this.favoredListAuthorization(subject, null, undefined).rules;
     const entities = Object.fromEntries(
       [...entityKeys]
         .filter((key) => Object.hasOwn(allManatOSEntityDeclarations, key))
         .map((key) => {
+          if (key === FAVORED_LIST_ENTITY)
+            return [
+              key,
+              {
+                read: bookmarkGrants.read.allows(),
+                create: bookmarkGrants.create.allows(),
+                update: false,
+                delete: false,
+              },
+            ] as const;
           const read = this.resolveRule(
             undefined,
             'read',
@@ -354,12 +390,20 @@ export class AuthorizationService {
         const grants =
           base.platforms[owner.kind === 'manatos' ? 'common' : owner.platformId]?.entities[key];
         if (!grants) continue;
-        const rules = Object.fromEntries(
-          actions.map((action) => [
-            action,
-            this.resolveRule(policy, action, authenticated, key, hasPlatformAccess),
-          ]),
-        ) as Record<SysBOAuthorizationAction, AuthorizationRule>;
+        const rules =
+          key === FAVORED_LIST_ENTITY
+            ? this.favoredListAuthorization(
+                authenticated,
+                contextId === 'common' ? null : contextId,
+                policy,
+                { projecting: true },
+              ).rules
+            : (Object.fromEntries(
+                actions.map((action) => [
+                  action,
+                  this.resolveRule(policy, action, authenticated, key, hasPlatformAccess),
+                ]),
+              ) as Record<SysBOAuthorizationAction, AuthorizationRule>);
         resolvedRules.set(key, rules);
         scopes[key] = Object.freeze({
           read: rules.read.scope,
@@ -675,6 +719,133 @@ export class AuthorizationService {
     return ownerCollectionRule(owner ? 'edit' : 'initial', master, supporting).allows(owner);
   }
 
+  /**
+   * Resolve a private forward ownership path from the trusted loaded root.
+   * Root permissions and concrete supporting Read restrictions are an
+   * intersection, not a new Entity-wide access grant. The null root is a
+   * non-persisting create preview, never permission to attach another target.
+   */
+  async resolveOwnedRecordAccess(
+    subject: AuthorizationSubject,
+    ownerKey: string,
+    relationshipKey: string,
+    owner: SysBOEntity | null,
+  ): Promise<OwnedRecordAccess | null> {
+    const binding = resolveOwnedRecordBinding(
+      ownerKey,
+      relationshipKey,
+      (key) => apiContextRuntime.entityMetadata(key) as SysBOMetadata<SysBOEntity> | null,
+    );
+    if (!binding) return null;
+    const policy = this.activePlatformPolicy(subject);
+    const read = this.resolveRule(policy, 'read', subject, binding.target.key);
+    const authorized = owner
+      ? await this.can('read', subject, ownerKey, owner)
+      : await this.can('create', subject, ownerKey);
+    if (!authorized || read.scope === 'none') return { status: 'forbidden' };
+
+    const resolved = this.resolveOwnedRecordTarget(
+      binding,
+      owner?.id ?? null,
+      read,
+      (ownerId, targetId) => hasExclusiveOwnedRecordOwner(this.store, binding, ownerId, targetId),
+    );
+    if (resolved.status !== 'ready') return resolved;
+    const rootWritable = owner ? await this.can('update', subject, ownerKey, owner) : authorized;
+    return {
+      ...resolved,
+      binding,
+      mutationAllowed: rootWritable && this.ownerSupportingMutationAllowed(subject, binding.target),
+    };
+  }
+
+  /** Shared physical ownership and supporting-record Read decision. The caller
+   * has already admitted the actual owning record (or a create preview). Neither
+   * the single Entry path nor a batch reader accepts a supplied target FK. */
+  private resolveOwnedRecordTarget(
+    binding: EffectiveOwnedBinding,
+    ownerId: string | null,
+    read: AuthorizationRule,
+    exclusivelyOwned: (ownerId: string, targetId: string) => boolean,
+  ): { status: 'forbidden' | 'unavailable' } | { status: 'ready'; targetId: string | null } {
+    if (read.scope === 'none') return { status: 'forbidden' };
+    const physicalOwner =
+      ownerId === null ? null : this.store.collectionForObjectKey(binding.owner.key)?.get(ownerId);
+    if (ownerId !== null && !physicalOwner) return { status: 'unavailable' };
+    const value = physicalOwner?.[binding.foreignKey] ?? null;
+    if (value !== null) {
+      if (!isCanonicalGuidFieldValue(value) || ownerId === null) return { status: 'unavailable' };
+      const target = this.store.collectionForObjectKey(binding.target.key)?.get(value);
+      if (!target || !exclusivelyOwned(ownerId, value)) return { status: 'unavailable' };
+      if (!read.allows(target as unknown as SysBOEntity)) return { status: 'forbidden' };
+    }
+    return { status: 'ready', targetId: value };
+  }
+
+  /**
+   * Internal owner-scoped batch read for relational queries, before pagination.
+   * Reuses the Entry ownership/Read decision but does not calculate mutation
+   * eligibility or construct editor projections. Prepare rules and exclusive
+   * ownership once per operation. Return only admitted physical root records
+   * and their existing target IDs; absent/dormant/denied paths are never exposed
+   * as a usable target. Supporting child Read admission remains the consumer's
+   * responsibility; this is not a standalone private Entity grant.
+   */
+  readOwnedRecordTargets(
+    subject: AuthorizationSubject,
+    ownerKey: string,
+    relationshipKey: string,
+    ownerIds: Iterable<string>,
+  ) {
+    if (!apiContextRuntime.hasSelectedRuntime()) return null;
+    const assertCurrent = this.beginCommittedRead();
+    const binding = resolveOwnedRecordBinding(
+      ownerKey,
+      relationshipKey,
+      (key) => apiContextRuntime.entityMetadata(key) as SysBOMetadata<SysBOEntity> | null,
+    );
+    if (!binding) return null;
+    const targets = new Map<string, { owner: SysBOEntity; targetId: string }>();
+    const policy = this.activePlatformPolicy(subject);
+    const rootRead = this.resolveRule(policy, 'read', subject, ownerKey);
+    const targetRead = this.resolveRule(policy, 'read', subject, binding.target.key);
+    if (
+      !this.entityInRuntime(ownerKey) ||
+      !this.entityInRuntime(binding.target.key) ||
+      !rootRead.allows() ||
+      targetRead.scope === 'none'
+    )
+      return { binding, targets };
+
+    const owners = this.store.collectionForObjectKey(ownerKey);
+    if (!owners) return { binding, targets };
+    const admitted = new Map<string, SysBOEntity>();
+    const targetIds = new Set<string>();
+    for (const ownerId of ownerIds) {
+      const physical = owners.get(ownerId);
+      if (!physical || !rootRead.allows(physical as unknown as SysBOEntity)) continue;
+      const id = physical[binding.foreignKey];
+      if (!isCanonicalGuidFieldValue(id)) continue;
+      admitted.set(ownerId, physical as unknown as SysBOEntity);
+      targetIds.add(id);
+    }
+    if (!targetIds.size) return { binding, targets };
+    const index = ownedRecordOwnerIndex(this.store, binding, targetIds);
+    if (!index) return { binding, targets };
+    for (const [ownerId, owner] of admitted) {
+      const resolved = this.resolveOwnedRecordTarget(
+        binding,
+        ownerId,
+        targetRead,
+        (id, targetId) => index.get(targetId) === id,
+      );
+      if (resolved.status === 'ready' && resolved.targetId !== null)
+        targets.set(ownerId, { owner, targetId: resolved.targetId });
+    }
+    assertCurrent();
+    return { binding, targets };
+  }
+
   /** Invoked only by the owner-authorized collection writer, not direct CRUD. */
   assertOwnerSupportingMutation(
     subject: AuthorizationSubject,
@@ -684,7 +855,9 @@ export class AuthorizationService {
       throw new ForbiddenAppError('Related collection mutation is not authorized.');
   }
 
-  private ownerSupportingMutationAllowed(
+  /** Advisory capability for a complete owner-scoped editor. Actual mutation
+   * still rechecks the owner and concrete supporting records in its transaction. */
+  ownerSupportingMutationAllowed(
     subject: AuthorizationSubject,
     metadata: Readonly<{ key: string; name: string }>,
   ): boolean {
@@ -731,6 +904,10 @@ export class AuthorizationService {
     hasPlatformAccess = AuthorizationService.allowedPlatformIds(subject).length > 0,
     allowCreator = true,
   ): AuthorizationRule {
+    if (key === FAVORED_LIST_ENTITY)
+      return this.favoredListAuthorization(subject, apiContextRuntime.currentPlatformId(), policy, {
+        allowCreator,
+      }).rules[action];
     let read: boolean | undefined;
     const creator = this.creatorRule(
       subject,
@@ -766,6 +943,70 @@ export class AuthorizationService {
     }
     const resolved = policy?.({ action, entityKey: key, baseline, creator }) ?? baseline;
     return missing ? collectionAdmission(resolved, false) : resolved;
+  }
+
+  private favoredListAuthorization(
+    subject: AuthorizationSubject,
+    platformId: string | null,
+    policy: PlatformAuthorizationDecision | undefined,
+    { allowCreator = true, projecting = false } = {},
+  ) {
+    const active =
+      platformId !== null && AuthorizationService.canAccessPlatform(subject, platformId);
+    const canReadTarget = (entityKey: string) => {
+      if (
+        !active ||
+        apiContextRuntime.currentPlatformId() !== platformId ||
+        entityKey === FAVORED_LIST_ENTITY
+      )
+        return false;
+      const declaration = allManatOSEntityDeclarations[entityKey];
+      if (!declaration || declaration.apiResource === 'dedicated') return false;
+      const ui = apiContextRuntime.entityUIMetadata(entityKey);
+      return (
+        !!ui &&
+        ui.bookmarks !== false &&
+        this.resolveRule(policy, 'read', subject, entityKey).allows()
+      );
+    };
+    const resolved = prepareFavoredListPolicy(
+      subject,
+      platformId,
+      active,
+      canReadTarget,
+      resolvePlatformFavoredListAudience(subject, this.store, platformId, active, (entityKey) =>
+        this.readPredicate(subject, entityKey),
+      ),
+      allowCreator,
+    );
+    if (subject.permissions && !projecting) {
+      // Platform admission is a delta over the Common grants, which only
+      // describe operations without a selected platform.
+      const grants = effectiveUserPermissions(subject.permissions, platformId).platforms.common
+        ?.entities[FAVORED_LIST_ENTITY];
+      for (const action of ['read', 'create'] as const) {
+        const rule = resolved.rules[action];
+        if (rule.allows() && grants?.[action] !== true)
+          resolved.rules[action] =
+            action === 'create'
+              ? deniedRule('collectionGrantDenied')
+              : collectionAdmission(rule, false);
+      }
+    }
+    return { ...resolved, canReadTarget };
+  }
+
+  /** The bookmark transport consumes the same rules as Account Permissions. */
+  favoredListAccess(subject: AuthorizationSubject) {
+    const access = this.favoredListAuthorization(
+      subject,
+      apiContextRuntime.currentPlatformId(),
+      this.activePlatformPolicy(subject),
+    );
+    return {
+      ...access,
+      canInspectAll: access.rules.read.allows() && access.rules.read.scope === 'full',
+    };
   }
 
   /** Check indirect mutations only when the root deletion relies on the creator grant.

@@ -17,6 +17,8 @@ export interface SysBOEntity {
 
   updatedAt: string;
   updatedBy: string;
+  /** Server-assigned updater identity on records that declare it. */
+  updatedById?: string | null;
 
   enabled: boolean;
 }
@@ -30,7 +32,14 @@ export interface SysBOEntity {
  */
 export type SysBOCreateInput<T extends SysBOEntity> = Omit<
   T,
-  'id' | 'platformId' | 'createdAt' | 'createdBy' | 'createdById' | 'updatedAt' | 'updatedBy'
+  | 'id'
+  | 'platformId'
+  | 'createdAt'
+  | 'createdBy'
+  | 'createdById'
+  | 'updatedAt'
+  | 'updatedBy'
+  | 'updatedById'
 >;
 
 /**
@@ -42,7 +51,14 @@ export type SysBOCreateInput<T extends SysBOEntity> = Omit<
 export type SysBOUpdateInput<T extends SysBOEntity> = Partial<
   Omit<
     T,
-    'id' | 'platformId' | 'createdAt' | 'createdBy' | 'createdById' | 'updatedAt' | 'updatedBy'
+    | 'id'
+    | 'platformId'
+    | 'createdAt'
+    | 'createdBy'
+    | 'createdById'
+    | 'updatedAt'
+    | 'updatedBy'
+    | 'updatedById'
   >
 >;
 
@@ -307,6 +323,24 @@ export interface SysPrincipalAddress extends SysBOEntity {
 }
 
 /** Panoptes Surveillance domain entities. */
+/** A private reusable Availability schedule. Its consumer owns the relationship. */
+export interface SysBOAvailability extends SysBOEntity {
+  weekdays: string;
+  startTime: number;
+  endTime: number;
+  validFrom: string | null;
+  validUntil: string | null;
+}
+
+/** One dated override belonging to exactly one Availability record. */
+export interface SysBOAvailabilityException extends SysBOEntity {
+  availabilityId: string;
+  validFrom: string;
+  validUntil: string;
+  available: boolean;
+  description: string | null;
+}
+
 export type SysBOGuard = SysBOEntity;
 export type SysBOProject = SysBOEntity;
 export type SysBOPost = SysBOEntity;

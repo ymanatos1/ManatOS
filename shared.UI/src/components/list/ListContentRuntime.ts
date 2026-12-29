@@ -12,11 +12,14 @@ import {
   recordEvalEnvironment,
   standardListRefreshViewVisible,
   type CompiledExpression,
+  type FavoredListFilterPreset,
 } from '@manatos/shared/modern';
 import {
+  uiListAllowsAddAction,
   uiListAvailableViews,
   uiListResolvedColumns,
   uiListFilterFields,
+  uiListFilterValueAllowed,
   uiListSupersededFilterFields,
 } from './ListMetadata.js';
 import { EntityListRuntime } from './data/entity-list-runtime.js';
@@ -49,8 +52,11 @@ import {
   toggleUiListSuperFilter,
   captureUiListSuperFilterSelections,
   restoreUiListSuperFilterSelections,
+  uiListSuperFilterGroups,
   type UiListSuperFilterGroup,
 } from './ListSuperFilters.js';
+
+export type UiListFilterPreset = FavoredListFilterPreset;
 
 export interface UiListPageLevel {
   readonly control: {
@@ -158,6 +164,12 @@ export function uiListRowExcluded(level: UiListPageLevel, id: string): boolean {
   );
 }
 
+/** A host can mount after the initial query has already settled. */
+export function uiListOpeningSettled(level: UiListPageLevel): boolean {
+  const { loading, loadSucceeded, error } = level.state.list;
+  return !loading && (loadSucceeded || error !== null);
+}
+
 /** Only an explicitly clearable, successfully loaded selector may submit an empty selection. */
 export function uiListClearAllowed(level: UiListPageLevel): boolean {
   const { selectionMode, loading, error, loadSucceeded } = level.state.list;
@@ -205,6 +217,11 @@ export class UiListContentRuntime {
   private disposed = false;
   private initialSelectionPending = false;
   private readonly baseListExceptions: CompiledExpression | undefined;
+
+  allowsAddAction(): boolean {
+    return uiListAllowsAddAction(this.level, this.runtime);
+  }
+
   constructor(
     private readonly host: UiSurfaceContentContext<UiListPageLevel>,
     private readonly resourcePort?: UiSurfaceResourcePort,
@@ -543,6 +560,89 @@ export class UiListContentRuntime {
     this.publishModel(this.queryRuntime.snapshot);
   }
 
+  private validateColumnFilters(filters: unknown): Record<string, string> {
+    const entityKey = uiInvocationEntityKey(this.level.control.invocation.entityName);
+    if (
+      !entityKey ||
+      !filters ||
+      typeof filters !== 'object' ||
+      Array.isArray(filters) ||
+      filters instanceof Blob
+    )
+      throw new Error('Invalid List filters');
+    const definitions = uiListAvailableViews(entityKey, 'EN', this.runtime).flatMap((view) =>
+      uiListFilterFields(entityKey, 'EN', view.key, this.runtime),
+    );
+    const result: [string, string][] = [];
+    for (const [field, value] of Object.entries(filters)) {
+      if (
+        !uiListFilterValueAllowed(
+          definitions.find((item) => item.field === field),
+          value,
+        )
+      )
+        throw new Error('List filter is unavailable');
+      result.push([field, value]);
+    }
+    return Object.fromEntries(result);
+  }
+
+  private restoreSuperFilters(
+    selections: unknown,
+    preserveLocked = false,
+  ): readonly UiListSuperFilterGroup[] {
+    const invocation = this.level.control.invocation;
+    const entityKey = uiInvocationEntityKey(invocation.entityName)!;
+    const defaults = uiListSuperFilterGroups(
+      entityKey,
+      this.runtime,
+      undefined,
+      invocation.rules.query.filter,
+    );
+    return restoreUiListSuperFilterSelections(
+      defaults,
+      selections as UiListFilterPreset['superFilters'],
+      preserveLocked,
+    );
+  }
+
+  captureFilterPreset(): UiListFilterPreset {
+    const filters = Object.entries(this.level.data.filters).filter(
+      ([field, value]) => field !== 'search' && value !== '',
+    );
+    return {
+      filters: this.validateColumnFilters(Object.fromEntries(filters)),
+      superFilters: captureUiListSuperFilterSelections(this.level.state.list.superFilters ?? []),
+    };
+  }
+
+  validateFilterPreset(preset: UiListFilterPreset) {
+    return {
+      filters: this.validateColumnFilters(preset.filters),
+      groups: this.restoreSuperFilters(preset.superFilters, true),
+    };
+  }
+
+  async applyFilterPreset({
+    filters,
+    groups,
+  }: ReturnType<UiListContentRuntime['validateFilterPreset']>): Promise<void> {
+    if (this.disposed || !this.queryRuntime) throw new Error('List is no longer available');
+    const search = this.level.data.filters['search'] ?? '';
+    this.host.set('data.filters', { ...filters, search });
+    this.queryRuntime.clearSelection();
+    await this.loadQuery(
+      (engine) =>
+        engine.setQuery({
+          page: 1,
+          filters,
+          listExceptions: uiListSuperFilterExceptions(groups, this.baseListExceptions),
+        }),
+      false,
+      groups,
+    );
+  }
+
   /** List recovery owns intent, not the previous authorized rows or totals. */
   private recoveryState(): UiRecoveryRecord {
     const {
@@ -671,31 +771,15 @@ export class UiListContentRuntime {
       )
     )
       throw new Error('List recovery sort is unavailable');
-    const allowed = new Set(
-      views.flatMap((item) =>
-        uiListFilterFields(entity, 'EN', item.key, this.runtime).map((field) => field.field),
-      ),
-    );
-    const metadata = this.runtime
-      ? this.runtime.entityMetadata(entity)
-      : allSysBOMetadata[entity as keyof typeof allSysBOMetadata];
-    for (const [field, value] of Object.entries(filters))
-      if (
-        typeof value !== 'string' ||
-        (field !== 'search' &&
-          (!allowed.has(field) ||
-            value.length > 512 ||
-            !metadata?.fieldDefinition[field] ||
-            metadata.fieldDefinition[field]!.sensitive))
-      )
-        throw new Error('List recovery filter is unavailable');
-    const groups = restoreUiListSuperFilterSelections(
-      list.superFilters ?? [],
-      superFilters as unknown as ReturnType<typeof captureUiListSuperFilterSelections>,
-    );
+    const { search, ...columnFilters } = filters as Record<string, unknown>;
+    if (search !== undefined && typeof search !== 'string') throw new Error('Invalid List search');
+    const validatedFilters = this.validateColumnFilters(columnFilters);
+    const groups = this.restoreSuperFilters(superFilters);
     this.setView(view);
-    for (const [field, value] of Object.entries(filters))
-      this.host.set(`data.filters.${field}`, value);
+    this.host.set('data.filters', {
+      ...validatedFilters,
+      ...(search !== undefined ? { search } : {}),
+    });
     runtime.clearSelection();
     for (const id of selectedIds) runtime.select(id as string);
     // Use the existing cross-page eligibility check, also used for opening selections.
@@ -704,7 +788,6 @@ export class UiListContentRuntime {
     // docking action opens the panel, which would otherwise create and close
     // a transient menu during replay and reenter its renderer callbacks.
     this.publishListState({ filtersDocked, filtersVisible, viewsOpen: false });
-    const { search, ...columnFilters } = filters as Record<string, string>;
     await this.loadQuery(
       (engine) =>
         engine.setQuery({
@@ -713,7 +796,7 @@ export class UiListContentRuntime {
           sort: sort || undefined,
           direction,
           search,
-          filters: columnFilters,
+          filters: validatedFilters,
           listExceptions: uiListSuperFilterExceptions(groups, this.baseListExceptions),
         }),
       false,
@@ -728,13 +811,20 @@ export class UiListContentRuntime {
         invocation,
       );
     }
-    return (
-      !this.disposed &&
-      !this.initialSelectionPending &&
-      this.level.state.list.loadSucceeded &&
-      !this.level.state.list.loading &&
-      equivalentCalculatedValue(this.recoveryState(), this.currentRecoveryFilters(state))
-    );
+    if (
+      this.disposed ||
+      this.initialSelectionPending ||
+      !this.level.state.list.loadSucceeded ||
+      this.level.state.list.loading
+    )
+      return false;
+    const expected = this.currentRecoveryFilters(state);
+    return equivalentCalculatedValue(this.recoveryState(), {
+      ...expected,
+      superFilters: captureUiListSuperFilterSelections(
+        this.restoreSuperFilters(expected.superFilters),
+      ),
+    });
   }
 
   /** Older Lists can contain an ordinary enum filter now owned by Super-filters. */
@@ -863,7 +953,12 @@ export function createUiListEffectDispatcher(
     .register('refresh-list', () => content.refresh())
     .register('clear-filters', () => content.clearFilters())
     .register('request-create', () => {
-      if (hostKind === 'page' && selectionMode === 'none' && canCreate?.() === true)
+      if (
+        hostKind === 'page' &&
+        selectionMode === 'none' &&
+        canCreate?.() === true &&
+        content.allowsAddAction()
+      )
         onCreateRequested?.();
     })
     .register('filters-visible', (effect) => content.setFiltersVisible(effect.value))

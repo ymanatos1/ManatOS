@@ -28,7 +28,7 @@ export function mountFieldToolsMenu(
       mountOverlay: (menu, anchor, dismiss) => {
         coordinator.open(menu, anchor, slot, dismiss);
         return () => {
-          if (coordinator.isOpen(menu)) coordinator.close();
+          if (coordinator.isOpen(menu)) coordinator.close(menu);
         };
       },
       perform: (action) => {
@@ -63,7 +63,7 @@ export function disposeFieldToolsMenu(slot: HTMLElement): void {
 export function dismissFieldTools(element: HTMLElement): void {
   const coordinator = EjsTransientMenus.forDocument(element.ownerDocument);
   const menu = coordinator.panelFor(element, '.manatos-field-tool-menu');
-  if (menu && coordinator.isOpen(menu)) coordinator.close();
+  if (menu && coordinator.isOpen(menu)) coordinator.close(menu);
 }
 
 /** Delegate only semantic Entry actions; visual/menu ownership is shared.UI. */
@@ -79,7 +79,7 @@ export function performFieldToolAction(
     element.querySelectorAll<HTMLElement>('[data-entry-field], [data-entry-readonly-field]'),
   ).find(
     (item) =>
-      !item.closest('[data-entry-collection-editor]') &&
+      !item.closest('[data-entry-collection-editor], [data-entry-availability]') &&
       (item.dataset['entryField'] ?? item.dataset['entryReadonlyField']) === fieldName,
   );
   const slot = fieldNode?.querySelector<HTMLElement>('[data-entry-field-tools-slot]');
@@ -88,7 +88,7 @@ export function performFieldToolAction(
     const reference = Array.from(element.querySelectorAll<HTMLElement>('[data-entry-field]'))
       .find(
         (item) =>
-          !item.closest('[data-entry-collection-editor]') &&
+          !item.closest('[data-entry-collection-editor], [data-entry-availability]') &&
           item.dataset['entryField'] === fieldName,
       )
       ?.querySelector<HTMLElement>('[data-entry-typed-field="reference"]');

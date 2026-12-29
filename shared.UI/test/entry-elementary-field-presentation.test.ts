@@ -2,12 +2,69 @@ import { describe, expect, it } from 'vitest';
 import { resolveMetadataText } from '@manatos/shared';
 import {
   uiEntryFieldPresentation,
+  uiEntryCaption,
   uiEntryReadOnlyRepresentation,
 } from '../src/components/entry/EntryMetadata.js';
+import { formatUiListFieldHtml } from '../src/components/fields/registry.js';
 import { createEntryEmbeddedRegistry } from '../src/components/entry/embedded/registry.js';
 import { uiReadonlyObjectRows } from '../src/components/entry/ReadonlyObject.js';
 
 const guid = '11111111-1111-4111-8111-111111111111';
+
+it('uses canonical Favored Lists badges and links authorized audit identities in Lists and Entries', () => {
+  const key = 'sys-favored-lists';
+  const row = {
+    name: 'Sample',
+    createdBy: 'Historical name',
+    createdByLinkId: guid,
+    platformId: 'protocrm',
+  };
+  const users = { 'sys-users': [{ id: guid, name: 'Current user name' }] };
+  const actor = uiEntryFieldPresentation(key, 'createdBy', row.createdBy, 'EN')!;
+  const renderActor = (references?: typeof users) =>
+    uiEntryReadOnlyRepresentation(actor, 'summary', row, [], undefined, references);
+  expect(uiEntryCaption(key, row, 'EN')).toBe('Edit Favored List - Sample');
+  expect(uiEntryCaption(key, row, 'EL')).toBe('Επεξεργασία Αγαπημένης λίστας - Sample');
+  expect(formatUiListFieldHtml(key, 'platformId', row.platformId, 'EN', row)).toContain(
+    'manatos-field-badge',
+  );
+  expect(formatUiListFieldHtml(key, 'createdBy', row.createdBy, 'EN', row, users)).toContain(
+    `href="/bo/sys-users/${guid}"`,
+  );
+  expect(formatUiListFieldHtml(key, 'createdBy', row.createdBy, 'EN', row)).toBe('Historical name');
+  expect(renderActor().navigation).toBeUndefined();
+  expect(renderActor(users)).toMatchObject({
+    text: 'Historical name',
+    navigation: { entityKey: 'sys-users', id: guid },
+  });
+  const legacy = uiEntryFieldPresentation(key, 'updatedBy', 'Former user', 'EN')!;
+  expect(
+    uiEntryReadOnlyRepresentation(
+      legacy,
+      'summary',
+      { updatedBy: 'Former user' },
+      [],
+      undefined,
+      users,
+    ),
+  ).toMatchObject({ text: 'Former user', kind: 'summary' });
+  const guidName = uiEntryFieldPresentation(key, 'updatedBy', guid, 'EN')!;
+  expect(
+    uiEntryReadOnlyRepresentation(guidName, 'summary', { updatedBy: guid }, [], undefined, users),
+  ).toMatchObject({ text: guid, kind: 'summary' });
+});
+
+it('formats inspection JSON as multiline text and preserves malformed stored content for inspection', () => {
+  const render = (content: string) => {
+    const field = uiEntryFieldPresentation('sys-favored-lists', 'content', content, 'EN')!;
+    return uiEntryReadOnlyRepresentation(field, 'json', { content });
+  };
+  expect(render('{"text":"<img src=x>"}')).toMatchObject({
+    kind: 'json',
+    text: '{\n  "text": "<img src=x>"\n}',
+  });
+  expect(render('Bad legacy value').text).toBe('Bad legacy value');
+});
 
 describe('Step 1.4: ordinary Field representation in summary layouts', () => {
   it('formats canonical DateTime as a local timestamp, not an ISO input string', () => {

@@ -1942,3 +1942,198 @@ test('WR-03 restores staged memberships and an unfinished collection item indepe
     });
   }
 });
+
+// Exercise the real metadata-declared Panoptes component and owning Entry
+// runtime. Only the transport is substituted; persistence is covered by the
+// API integration suite. No independent schedule or exception Save is exposed.
+test('private Availability drafts remain owned by the Entry and reconcile only its authoritative Save', async () => {
+  const { uiEntryTabs } = await import('../../dist/components/entry/EntryMetadata.js');
+  const { resolveAvailabilityLayout } =
+    await import('../../dist/components/entry/AvailabilityPresentation.js');
+  const root = new Ctx2UiRoot({
+    clientKind: 'availability-entry-contract',
+    clientVersion: '1',
+    runtimeMode: 'test',
+  });
+  const ownerId = '423e4567-e89b-42d3-a456-426614174000';
+  const scheduleId = '523e4567-e89b-42d3-a456-426614174000';
+  const exceptionId = '623e4567-e89b-42d3-a456-426614174000';
+  const employerId = '723e4567-e89b-42d3-a456-426614174000';
+  const from = '2027-01-04T08:00:00.000Z';
+  const until = '2027-01-04T09:00:00.000Z';
+  const normal = {
+    weekdays: 'YYYYYnn',
+    startTime: 480,
+    endTime: 960,
+    validFrom: null,
+    validUntil: null,
+  };
+  const exception = { validFrom: from, validUntil: until, available: false, description: null };
+  const guard = { name: 'Guard', enabled: true, employerCompanyId: employerId, principalId: null };
+  const absent = { status: 'ready', writeAllowed: true, record: null, relatedCollections: {} };
+  const committed = {
+    ...guard,
+    id: ownerId,
+    __recordRevision: 'saved-availability',
+    __surfaceCapabilities: { read: true, update: true },
+    ownedRecords: {
+      availability: {
+        status: 'ready',
+        writeAllowed: true,
+        record: { ...normal, id: scheduleId, enabled: true, name: scheduleId },
+        relatedCollections: {
+          exceptions: collection([
+            { ...exception, id: exceptionId, enabled: true, name: exceptionId },
+          ]),
+        },
+      },
+    },
+  };
+  const writes = [];
+  let page;
+  try {
+    root.selectPlatform(resolvePlatform(MANATOS_COMPANY, 'panoptes'));
+    const resourcePort = {
+      async request(q) {
+        if (q.kind === 'sysbo.entry-draft')
+          return {
+            ...guard,
+            __surfaceCapabilities: { create: true },
+            ownedRecords: { availability: absent },
+          };
+        if (q.kind === 'sysbo.entry') return structuredClone(committed);
+        if (q.kind === 'sysbo.related') return collection([]);
+        if (q.kind === 'sysbo.expression-function') return { value: null };
+        if (q.kind === 'sysbo.entry-save') {
+          writes.push(structuredClone(q.payload));
+          return structuredClone(committed);
+        }
+        throw new Error('Unexpected request: ' + q.kind);
+      },
+    };
+    async function open(creating) {
+      page = new Ctx2UiEntryPageRuntime(root, 'sys-guards', undefined, {
+        invocation: { purpose: creating ? 'create' : 'edit', recordId: creating ? 'new' : ownerId },
+        enableCreate: true,
+        enableUpdate: true,
+        resourcePort,
+      });
+      for (
+        let i = 0;
+        i < 80 && (page.level.state.entry.loading || page.level.state.entry.calcsPending);
+        i++
+      )
+        await tick();
+      assert.equal(page.level.state.entry.loading, false, String(page.level.state.entry.error));
+      assert.ok(page.level.data.current, String(page.level.state.entry.error));
+      const tab = uiEntryTabs('sys-guards', 'EN', {
+        mode: page.level.state.entry.mode,
+        permissions: page.level.state.entry.permissions,
+        record: page.level.data.current,
+        viewKey: page.level.state.entry.uiViewKey,
+        runtime: root,
+        expressionContext: page.presentationExpressionContext,
+      }).find((tab) => tab.id === 'availability');
+      const item = tab?.layout.find(
+        (layout) => layout.kind === 'component' && layout.component.key === 'availability',
+      );
+      assert.ok(item, 'the effective owner declares an Availability component');
+      page.selectTab(tab.id);
+      const scope = resolveAvailabilityLayout(item, 'sys-guards', root);
+      const editor = scope?.layout.find(
+        (layout) => layout.kind === 'component' && layout.component.key === 'collection-editor',
+      );
+      assert.ok(editor);
+      return { item, editor };
+    }
+    const resource = () => page.level.data.ownedRecords.availability;
+    async function stage({ item, editor }) {
+      assert.equal(page.availabilityPresentation(item, 'EN').present, false);
+      assert.equal(await page.setAvailabilityPresent(item.layoutId, 'availability', true), true);
+      assert.equal(resource().current.id, undefined, 'no fabricated private identity');
+      for (const [field, value] of Object.entries(normal))
+        assert.equal(page.content.setOwnedRecordField('availability', field, value), true);
+      assert.equal(
+        page.performCollectionEditorAction(
+          editor.layoutId,
+          'exceptions',
+          { kind: 'add' },
+          'availability',
+        ),
+        true,
+      );
+      for (const [field, value] of Object.entries(exception))
+        assert.equal(page.content.setCollectionItemField(field, value, 'availability'), true);
+      assert.equal(
+        page.performCollectionEditorAction(
+          editor.layoutId,
+          'exceptions',
+          { kind: 'accept' },
+          'availability',
+        ),
+        true,
+      );
+      assert.equal(resource().relatedCollections.exceptions.pendingRows.length, 1);
+      assert.equal(resource().relatedCollections.exceptions.pendingRows[0].id, undefined);
+      assert.equal(page.level.state.entry.dirty, true);
+      assert.equal(writes.length, 0, 'private edits have not touched the Save transport');
+    }
+    await stage(await open(true));
+    assert.equal(page.content.cancelOwnedRecordChanges('availability'), true);
+    assert.equal(resource().current, null);
+    assert.equal(writes.length, 0);
+    page.dispose();
+    page = undefined;
+    // Reopen a new draft: the cancelled private schedule did not escape its Entry.
+    await stage(await open(true));
+    assert.equal(page.level.state.entry.saveReady, true, JSON.stringify(page.level.state.entry));
+    assert.equal((await page.save())?.id, ownerId);
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].recordId, null);
+    assert.equal(writes[0].record.availabilityId, undefined);
+    assert.deepEqual({ ...writes[0].ownedRecords.availability.record }, normal);
+    const submitted = writes[0].ownedRecords.availability.relatedCollections.exceptions.rows;
+    assert.equal(submitted.length, 1);
+    assert.deepEqual({ ...submitted[0] }, exception);
+    assert.equal(resource().current.id, scheduleId);
+    assert.equal(resource().relatedCollections.exceptions.rows[0].id, exceptionId);
+    assert.equal(resource().relatedCollections.exceptions.pendingRows, undefined);
+    assert.equal(page.level.state.entry.dirty, false);
+    page.dispose();
+    page = undefined;
+    const { item, editor } = await open(false);
+    const member = page.content.collectionItemMembers('exceptions', 'availability')[0];
+    assert.equal(
+      page.performCollectionEditorAction(
+        editor.layoutId,
+        'exceptions',
+        { kind: 'remove', itemKey: member.key },
+        'availability',
+      ),
+      true,
+    );
+    assert.deepEqual(resource().relatedCollections.exceptions.pendingRows, []);
+    assert.equal(
+      await page.setAvailabilityPresent(item.layoutId, 'availability', false, async () => false),
+      false,
+    );
+    assert.equal(resource().current.id, scheduleId);
+    assert.equal(
+      await page.setAvailabilityPresent(item.layoutId, 'availability', false, async () => true),
+      true,
+    );
+    assert.equal(resource().current, null);
+    assert.equal(await page.setAvailabilityPresent(item.layoutId, 'availability', true), true);
+    assert.equal(resource().current.id, scheduleId);
+    assert.equal(resource().relatedCollections.exceptions.rows[0].id, exceptionId);
+    assert.equal(
+      page.level.state.entry.dirty,
+      false,
+      'undoing removal restores the persisted baseline',
+    );
+    assert.equal(writes.length, 1, 'no autonomous private Save or deletion');
+  } finally {
+    page?.dispose();
+    root.dispose();
+  }
+});

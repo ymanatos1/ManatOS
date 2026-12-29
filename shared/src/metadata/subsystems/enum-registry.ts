@@ -23,7 +23,13 @@ export function canonicalEnumMetadata(
 /** Resolve enum values plus calculated value properties from the canonical subsystem definition. */
 export function canonicalEnumItems(enumKey: string | undefined): readonly SysBOEnumItemMetadata[] {
   const definition = canonicalEnumMetadata(enumKey);
-  if (!definition) return [];
+  return definition ? enumItemsFromDefinition(definition) : [];
+}
+
+/** Use one evaluator for base and effective enum member properties. */
+export function enumItemsFromDefinition(
+  definition: ManatOSEnumMetadata,
+): readonly SysBOEnumItemMetadata[] {
   return Object.entries(definition.values).map(([valueKey, value]) => {
     const resolved: Record<string, unknown> = { ...value };
     for (const [property, calculation] of Object.entries(definition.calculatedProperties ?? {})) {

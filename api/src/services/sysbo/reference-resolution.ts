@@ -55,8 +55,21 @@ export async function resolveEntityReferences(
     jobs.push({ key, fields: normalized, ...(id ? { id: id.toLowerCase() } : {}) });
   };
 
+  // Read-only links can refer to an audit identity without treating that identity
+  // as a persistent relationship with attach, reparent or delete semantics.
+  const displayFields = apiContextRuntime.entityUIMetadata(entityKey)?.record.fieldOverrides;
+  for (const field of Object.values(displayFields ?? {})) {
+    const link = field.presentation?.entryLink;
+    if (!link || !apiContextRuntime.entityMetadata(link.entityKey)) continue;
+    for (const row of rows) {
+      const id = row[link.idField];
+      if (typeof id === 'string') enqueue(link.entityKey, { id });
+    }
+  }
+
   for (const [name, relationship] of Object.entries(source.relationships ?? {})) {
     if (
+      relationship.policies?.ownedRecord === true ||
       relationship.fields.some((field) => source.fieldDefinition[field]?.sensitive) ||
       !apiContextRuntime.entityMetadata(relationship.references.objectKey)
     )

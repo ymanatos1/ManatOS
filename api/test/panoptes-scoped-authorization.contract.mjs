@@ -223,7 +223,9 @@ test('Production delegated writes respect committed scope even with forged cache
   const actor = subject('s');
   const permissions = authorization.sessionPermissions(actor);
   assert.deepEqual(permissions.platformEntityOverrides, {
+    protocrm: { 'sys-favored-lists': { read: true, create: true } },
     panoptes: {
+      'sys-favored-lists': { read: true, create: true },
       'sys-users': { create: true },
       'sys-principals': { create: true },
       'sys-projects': { create: false },
@@ -297,7 +299,9 @@ test('Production delegated writes respect committed scope even with forged cache
     assert.deepEqual(
       authorization.refreshSessionPermissions(actor, permissions).platformEntityOverrides,
       {
+        protocrm: { 'sys-favored-lists': { read: true, create: true } },
         panoptes: {
+          'sys-favored-lists': { read: true, create: true },
           'sys-projects': { create: false },
           'sys-project-locations': { create: false },
           'sys-posts': { create: false },
@@ -428,7 +432,9 @@ test('D2: record-scope revision changes with authority facts, not ordinary edits
   const refresh = () => authorization.refreshSessionPermissions(actor, initial);
   assert.match(revision(initial), /^[0-9a-f]{64}$/);
   assert.deepEqual(initial.platformEntityOverrides, {
+    protocrm: { 'sys-favored-lists': { read: true, create: true } },
     panoptes: {
+      'sys-favored-lists': { read: true, create: true },
       'sys-users': { create: true },
       'sys-principals': { create: true },
       'sys-projects': { create: false },
@@ -910,7 +916,7 @@ test('Related collection unlink uses the same contextual requiredness on the pro
   store.collectionForObjectKey = (key) =>
     key === 'sys-principals' ? principals : key === 'sys-users' ? users : null;
   store.extensionRecord = () => undefined;
-  const { saveRelatedCollections } =
+  const { createSavingEffects, stageRelatedCollectionWrites, finalizeSavingEffects } =
     await import('../dist/services/sysbo/related-collection-saving.js');
   const authorization = new AuthorizationService(store);
   const actor = subject('s');
@@ -993,16 +999,26 @@ test('Related collection unlink uses the same contextual requiredness on the pro
         },
       };
       try {
-        const unlink = () =>
-          saveRelatedCollections(
+        const unlink = async () => {
+          const ownerKey = 'sys-principals';
+          const owner = principals.get('phoenix-group');
+          const actor = { userId: 's', source: 'user' };
+          const access = {
+            services: new Map([[ownerKey, service]]),
+            authorize: async () => {},
+          };
+          const effects = createSavingEffects();
+          await stageRelatedCollectionWrites(
             store,
-            'sys-principals',
-            principals.get('phoenix-group'),
+            ownerKey,
+            owner,
             { testChildren: { rows: [] } },
-            { userId: 's', source: 'user' },
-            { services: new Map([['sys-principals', service]]), authorize: async () => {} },
-            {},
+            actor,
+            access,
+            effects,
           );
+          await finalizeSavingEffects(store, ownerKey, owner, actor, access, {}, effects);
+        };
         if (scenario.allowed) await unlink();
         else await assert.rejects(unlink(), /Related record cannot be unlinked/);
       } finally {

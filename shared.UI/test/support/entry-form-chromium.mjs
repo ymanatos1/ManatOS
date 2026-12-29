@@ -67,18 +67,57 @@ export async function openLayoutBrowser({
   if (process.platform !== 'win32') flags.unshift('--no-sandbox', '--disable-dev-shm-usage');
   const browser = spawn(browserExecutable(), flags, { stdio: 'ignore', windowsHide: true });
   let socket;
+  let browserDebuggerUrl;
   let nextId = 0;
   const pending = new Map();
+  const isRunning = () => browser.exitCode === null && browser.signalCode === null;
   const close = async () => {
     if (socket) socket.close();
     for (const resolve of pending.values()) {
       resolve({ error: { message: 'Browser closed' } });
     }
     pending.clear();
-    if (browser.exitCode === null && browser.signalCode === null) {
+    if (isRunning()) {
       const exited = new Promise((resolve) => browser.once('exit', resolve));
-      browser.kill();
-      await awaitVerificationStep(exited, 'Timed out closing Chromium.', verificationTimeouts.test);
+      if (browserDebuggerUrl) {
+        let shutdownSocket;
+        try {
+          // Use the browser-level endpoint so Chromium can flush and close its child processes.
+          shutdownSocket = new WebSocket(browserDebuggerUrl);
+          const requested = new Promise((resolve, reject) => {
+            shutdownSocket.addEventListener('error', reject, { once: true });
+            shutdownSocket.addEventListener(
+              'open',
+              () => {
+                try {
+                  shutdownSocket.send(JSON.stringify({ id: 1, method: 'Browser.close' }));
+                  resolve();
+                } catch (error) {
+                  reject(error);
+                }
+              },
+              { once: true },
+            );
+          });
+          await awaitVerificationStep(
+            Promise.all([requested, exited]),
+            'Timed out closing Chromium gracefully.',
+            2000,
+          );
+        } catch {
+          // The browser may already have disconnected. Force a stop only if it is still running.
+        } finally {
+          shutdownSocket?.close();
+        }
+      }
+      if (isRunning()) {
+        browser.kill('SIGKILL');
+        await awaitVerificationStep(
+          exited,
+          'Timed out stopping Chromium.',
+          verificationTimeouts.test,
+        );
+      }
     }
     if (existingProfile) return;
     // Windows may need a moment to release the temporary profile locks.
@@ -98,9 +137,12 @@ export async function openLayoutBrowser({
     while (Date.now() < deadline) {
       if (existsSync(portFile)) {
         try {
-          const candidate = Number(readFileSync(portFile, 'utf8').split('\n')[0]);
+          const [portLine, browserPath] = readFileSync(portFile, 'utf8').trim().split(/\r?\n/);
+          const candidate = Number(portLine);
           if (Number.isInteger(candidate) && candidate > 0) {
             port = candidate;
+            if (browserPath && /^\/devtools\/browser\/[a-z0-9-]+$/i.test(browserPath))
+              browserDebuggerUrl = `ws://127.0.0.1:${port}${browserPath}`;
             break;
           }
         } catch (error) {

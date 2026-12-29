@@ -25,6 +25,9 @@ export class JsonFilePersistence {
 
   private readonly recoveryMarkerPath: string;
 
+  /** The old collection stays offline until the operator approves its reset. */
+  private legacySharedFavoredLists: unknown;
+
   constructor(filePath: string, binaryRoot?: string) {
     this.filePath = resolve(process.cwd(), filePath);
     this.recoveryMarkerPath = `${this.filePath}.recovery-pending`;
@@ -84,6 +87,7 @@ export class JsonFilePersistence {
           readFile(this.filePath, 'utf8'),
         );
         const raw = JSON.parse(serialized) as PersistedDatabaseState;
+        this.legacySharedFavoredLists = raw.sysSharedFavoredLists;
         const identityMigrationChanged = migrateLegacyUserPrincipalIdentity(raw);
         const principalRootMigrationChanged = migrateLegacyPrincipalRootField(raw);
         convertStorageSnapshotFields(raw, 'from-storage');
@@ -116,7 +120,11 @@ export class JsonFilePersistence {
               (receipt.notice !== undefined && typeof receipt.notice !== 'string') ||
               (receipt.collectionKeys !== undefined &&
                 (!Array.isArray(receipt.collectionKeys) ||
-                  !receipt.collectionKeys.every((key) => typeof key === 'string')))
+                  !receipt.collectionKeys.every((key) => typeof key === 'string'))) ||
+              (receipt.ownedKeys !== undefined &&
+                (!Array.isArray(receipt.ownedKeys) ||
+                  !receipt.ownedKeys.every((key) => typeof key === 'string' && key.trim()) ||
+                  new Set(receipt.ownedKeys).size !== receipt.ownedKeys.length))
             )
               throw new Error('Malformed Record Saving receipt.');
             state.recordSavingReceipts.set(id, receipt);
@@ -160,6 +168,7 @@ export class JsonFilePersistence {
          * execution of the in-memory store.
          */
         if (isNodeError(error) && error.code === 'ENOENT') {
+          this.legacySharedFavoredLists = undefined;
           return emptyDatabaseState();
         }
 
@@ -185,6 +194,8 @@ export class JsonFilePersistence {
           toPersistedRecords(state[name] as Map<string, { id: string }>),
         ]),
       ) as PersistedDatabaseState;
+      if (this.legacySharedFavoredLists !== undefined)
+        persisted.sysSharedFavoredLists = this.legacySharedFavoredLists;
       if (Object.keys(state.extensions).length) {
         persisted.extensions = Object.fromEntries(
           Object.entries(state.extensions).map(([collection, records]) => [

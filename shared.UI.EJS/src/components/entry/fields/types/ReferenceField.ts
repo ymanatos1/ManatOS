@@ -99,7 +99,7 @@ export class ReferenceField extends EntryFieldComponent {
     choices[next]?.focus();
   };
 
-  private toggleSelector(open: boolean): void {
+  private toggleSelector(open: boolean, opener?: HTMLButtonElement): void {
     const panel = this.selector;
     if (!panel) return;
     const coordinator = EjsTransientMenus.forDocument(this.root.ownerDocument);
@@ -107,13 +107,24 @@ export class ReferenceField extends EntryFieldComponent {
     if (open && this.canSelect && anchor) {
       if (this.presentation) this.paintSelector(this.presentation);
       panel.hidden = false;
-      coordinator.open(panel, anchor, this.root, () => {
-        panel.hidden = true;
-        this.invalidateSelection(panel);
-        ++this.browseGeneration;
-        this.browseReady = false;
-        this.quick = undefined;
-      });
+      coordinator.open(
+        panel,
+        anchor,
+        this.root,
+        () => {
+          panel.hidden = true;
+          this.invalidateSelection(panel);
+          ++this.browseGeneration;
+          this.browseReady = false;
+          this.quick = undefined;
+        },
+        {
+          alternateTrigger:
+            this.root.querySelector<HTMLButtonElement>('[data-entry-reference-open-arrow]') ??
+            undefined,
+          focusTarget: opener,
+        },
+      );
       if (!coordinator.isOpen(panel)) return;
       this.browseReady = false;
       const generation = ++this.browseGeneration;
@@ -159,7 +170,7 @@ export class ReferenceField extends EntryFieldComponent {
     } else {
       ++this.browseGeneration;
       this.browseReady = false;
-      if (coordinator.isOpen(panel)) coordinator.close();
+      if (coordinator.isOpen(panel)) coordinator.close(panel);
       else this.invalidateSelection(panel);
       panel.hidden = true;
     }
@@ -305,9 +316,13 @@ export class ReferenceField extends EntryFieldComponent {
       );
       return;
     }
-    if (target.closest('[data-entry-reference-open], [data-entry-reference-open-arrow]')) {
+    const opener = target.closest<HTMLButtonElement>(
+      '[data-entry-reference-open], [data-entry-reference-open-arrow]',
+    );
+    if (opener) {
       this.toggleSelector(
         !EjsTransientMenus.forDocument(this.root.ownerDocument).isOpen(this.selector!),
+        opener,
       );
       return;
     }

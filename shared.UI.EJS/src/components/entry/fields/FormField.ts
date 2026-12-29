@@ -4,6 +4,7 @@ import {
   uiEntryNativeFieldKind,
   type UiEntryFieldHistory,
   uiEntryReadOnlyRepresentation,
+  updateUiReadonlyJson,
   type UiEntryLevel,
   createUiFieldBehavior,
   type UiEntryFieldPresentation,
@@ -138,7 +139,7 @@ export function updateEntryFormFields(
     if (
       !fieldName ||
       !kind ||
-      !/^(summary|readonly-control|badge|portrait|entry-link|period)$/.test(kind)
+      !/^(summary|readonly-control|badge|portrait|entry-link|period|json)$/.test(kind)
     )
       continue;
     const model = uiEntryFieldPresentation(
@@ -195,6 +196,14 @@ export function updateEntryFormFields(
     }
     const previous = toolsSlot ? toolsSlot.nextElementSibling : target.firstElementChild;
     if (
+      display.kind === 'json' &&
+      previous instanceof HTMLElement &&
+      previous.classList.contains('manatos-entry-json')
+    ) {
+      updateUiReadonlyJson(previous, display, model.label);
+      continue;
+    }
+    if (
       display.navigation &&
       previous instanceof HTMLButtonElement &&
       previous.dataset['entryReferenceEntity'] === display.navigation.entityKey &&
@@ -233,6 +242,13 @@ export function updateEntryFormFields(
       code.textContent = display.text;
       chip.append(code);
       target.append(chip);
+    } else if (display.kind === 'json') {
+      const viewer = node.ownerDocument.createElement('div');
+      viewer.className = 'manatos-entry-json';
+      viewer.tabIndex = 0;
+      viewer.setAttribute('role', 'group');
+      updateUiReadonlyJson(viewer, display, model.label);
+      target.append(viewer);
     } else {
       const value = node.ownerDocument.createElement(display.navigation ? 'a' : 'span');
       if (display.navigation) {
@@ -278,7 +294,7 @@ export function updateEntryFormFields(
     }
   }
   for (const fieldNode of section.querySelectorAll<HTMLElement>('[data-entry-field]')) {
-    if (fieldNode.closest('[data-entry-collection-editor]')) continue;
+    if (fieldNode.closest('[data-entry-collection-editor], [data-entry-availability]')) continue;
     const field = fieldNode.dataset['entryField'];
     if (!field) continue;
     const model = uiEntryFieldPresentation(

@@ -1,5 +1,6 @@
 import { allManatOSEntityDeclarations, apiPathFor } from '@manatos/shared/modern';
 import { openApiSecuritySchemes, openApiTags } from './openapi/common.js';
+import { favoredListPaths } from './openapi/favored-list-operations.js';
 import {
   nativeOAuthStartOperation,
   nativeOAuthClaimOperation,
@@ -87,7 +88,7 @@ export function buildOpenApiSpec() {
         (entry) =>
           entry.key !== 'sys-users' &&
           entry.key !== 'sys-ext-auth-providers' &&
-          entry.key !== 'sys-configurations',
+          entry.apiResource !== 'dedicated',
       )
       .map((entry) =>
         genericSysBOPaths(`/api/v1/${apiPathFor(entry.key)}`, entry.name, standardSysBOTag(entry), {
@@ -154,6 +155,7 @@ export function buildOpenApiSpec() {
       ...userPaths,
       '/api/v1/SysUsers/{id}/verify-email': adminVerifyEmailOperation('SysBO / Users'),
       ...standardSysBOPaths,
+      ...favoredListPaths(),
 
       ...extAuthGenericPaths,
       '/api/v1/SysExtAuthProviders': externalAuthProviderOperations(),

@@ -24,6 +24,10 @@ import {
 export class ListContext {
   private runtime: Ctx2UiListRuntime | null = null;
   private nativeRoot: Ctx2UiRoot | null = null;
+  activeListRuntime(): Ctx2UiListRuntime | null {
+    this.level();
+    return this.runtime?.isActive ? this.runtime : null;
+  }
   runtimeCatalogue(): Ctx2UiRoot | undefined {
     return this.runtime?.isActive ? (this.nativeRoot ?? undefined) : undefined;
   }

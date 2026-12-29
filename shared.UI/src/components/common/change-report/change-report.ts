@@ -13,6 +13,7 @@ import {
 import { entryFieldOptions, type UiEntryFieldOptions } from '../../entry/EntryEditState.js';
 import type { UiEntryLevel } from '../../entry/EntryContentRuntime.js';
 import { collectionItemDraftModified } from '../../entry/CollectionItemEditor.js';
+import { ownedRecordModified, type UiOwnedRecordResources } from '../../entry/OwnedRecordEditor.js';
 import { uiLocalTemporalText } from '../../fields/temporal-display.js';
 import type { UiRuntimeCatalogue } from '../../../runtime/ctx2-ui-root.js';
 
@@ -60,6 +61,7 @@ export interface UiEntryReportInput {
   readonly references?: Readonly<Record<string, readonly Readonly<Record<string, unknown>>[]>>;
   readonly fieldOptions?: UiEntryFieldOptions;
   readonly pendingProtectedOperationCount?: number;
+  readonly ownedRecords?: UiOwnedRecordResources;
   readonly collections?: Readonly<
     Record<
       string,
@@ -212,6 +214,53 @@ export function entryChangeReport(input: UiEntryReportInput): UiChangeReport {
             : `${collection.original?.length ?? 0} → ${collection.current?.length ?? 0}`,
       })),
     });
+  // Private supporting records participate in the owner's ordinary review,
+  // but their identity and membership payloads are not displayed as root Fields.
+  let ownedCount = 0;
+  for (const [key, resource] of Object.entries(input.ownedRecords ?? {})) {
+    if (!ownedRecordModified(resource)) continue;
+    const target = input.runtime
+      ? input.runtime.entityMetadata(resource.entityKey)
+      : allSysBOMetadata[resource.entityKey as keyof typeof allSysBOMetadata];
+    const draft = resource.collectionItemDraft;
+    const presenceChanged = (resource.original === null) !== (resource.current === null);
+    const report = entryChangeReport({
+      entityKey: resource.entityKey,
+      runtime: input.runtime,
+      language: input.language,
+      original: presenceChanged ? {} : (resource.original ?? {}),
+      current: presenceChanged ? {} : (resource.current ?? {}),
+      collections: Object.fromEntries(
+        Object.entries(resource.relatedCollections).flatMap(([child, collection]) =>
+          collection.pendingRows === undefined &&
+          !(draft?.collectionKey === child && collectionItemDraftModified(draft))
+            ? []
+            : [
+                [
+                  child,
+                  {
+                    original: collection.rows,
+                    current: collection.pendingRows ?? collection.rows,
+                    unfinished:
+                      draft?.collectionKey === child && collectionItemDraftModified(draft),
+                  },
+                ],
+              ],
+        ),
+      ),
+    });
+    const count = Math.max(1, report.count + (presenceChanged ? 1 : 0));
+    ownedCount += count;
+    children.push({
+      id: `owned:${key}`,
+      label: target ? resolveMetadataText(target.label, input.language) : key,
+      count,
+      icon: 'pencil-square',
+      expanded: true,
+      ...(presenceChanged ? { status: resource.current ? '0 → 1' : '1 → 0' } : {}),
+      children: report.nodes[0]?.children,
+    });
+  }
   const protectedCount = input.pendingProtectedOperationCount ?? 0;
   if (protectedCount > 0)
     children.push({
@@ -220,7 +269,7 @@ export function entryChangeReport(input: UiEntryReportInput): UiChangeReport {
       icon: 'lock',
       count: protectedCount,
     });
-  const count = changes.length + collections.length + protectedCount;
+  const count = changes.length + collections.length + protectedCount + ownedCount;
   return {
     kind: 'entry',
     count,
@@ -293,6 +342,7 @@ export function entryChangeReportForLevel(
     mode: level.state.entry.mode,
     references: level.data.references,
     pendingProtectedOperationCount: level.state.entry.pendingProtectedOperationCount,
+    ownedRecords: level.data.ownedRecords,
     language,
     collections: Object.fromEntries(
       Object.entries(level.data.relatedCollections ?? {}).flatMap(([key, collection]) =>

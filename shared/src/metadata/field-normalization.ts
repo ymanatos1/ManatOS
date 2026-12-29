@@ -1,7 +1,7 @@
 import { evaluateExpression } from '../expressions/evaluator-core.js';
 import { recordEvalEnvironment } from '../expressions/record-eval-environment.js';
 import type { SysBOFieldMetadata } from './bo/types.js';
-import { isCalendarDate } from '../expressions/functions/registry.js';
+import { isCalendarDate, parseDateTimeEpoch } from '../expressions/functions/registry.js';
 import { ValidationAppError } from '../errors/app-error.js';
 
 /** One canonical Date Field value: YYYY-MM-DD, with a real Gregorian day. */
@@ -38,11 +38,21 @@ export function fieldTextLengthIssues(
 
 /** A DateTime Field stores an unambiguous instant, never a browser-local wall time. */
 export function isCanonicalDateTimeFieldValue(value: unknown): value is string {
+  return parseDateTimeEpoch(value) !== null;
+}
+
+/** Monday-first weekday mask, independent of language and calendar presentation. */
+export function isCanonicalWeekdaysFieldValue(value: unknown): value is string {
+  return typeof value === 'string' && value.length === 7 && /^[Yn]{7}$/.test(value);
+}
+
+/** Whole civil minutes since midnight; 1440 is reserved for an admitted end boundary. */
+export function isCanonicalTimeFieldValue(value: unknown, allowEndOfDay = false): value is number {
   return (
-    typeof value === 'string' &&
-    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(value) &&
-    isCalendarDate(value) &&
-    Number.isFinite(Date.parse(value))
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value <= (allowEndOfDay ? 1440 : 1439)
   );
 }
 
@@ -100,6 +110,19 @@ export function normalizeMetadataFieldValues(
       } catch {
         throw new ValidationAppError(`Invalid normalization for Field '${key}'.`);
       }
+    }
+    if (candidate[key] != null) {
+      if (field.type === 'weekdays' && !isCanonicalWeekdaysFieldValue(candidate[key]))
+        throw new ValidationAppError(
+          `Invalid Weekdays Field '${key}': expected seven Y/n characters, Monday first.`,
+        );
+      if (
+        field.type === 'time' &&
+        !isCanonicalTimeFieldValue(candidate[key], field.allowEndOfDay === true)
+      )
+        throw new ValidationAppError(
+          `Invalid Time Field '${key}': expected whole minutes since midnight.`,
+        );
     }
     if (
       field.type === 'date' &&

@@ -74,7 +74,8 @@
   display: none;
 }
 
-button.manatos-list-btn[data-list-toggle-filters][hidden] {
+button.manatos-list-btn[data-list-toggle-filters][hidden],
+button.manatos-list-btn[data-list-add][hidden] {
   display: none;
 }
 
@@ -170,4 +171,269 @@ button.manatos-list-btn[data-list-toggle-filters][hidden] {
 
 .manatos-list-filter-toggles {
   gap: 3px;
+}
+.manatos-list-header-summary,
+.manatos-favored-lists {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.manatos-list-header-summary {
+  gap: 12px;
+}
+
+.manatos-favored-lists[hidden],
+.manatos-transient-panel[hidden] {
+  display: none;
+}
+
+.manatos-transient-panel {
+  padding: 12px;
+  border: 1px solid #c7d5ea;
+  border-radius: 6px;
+  background: #f8fafd;
+  box-shadow: 0 7px 20px rgb(20 50 85 / 16%);
+  overflow-wrap: anywhere;
+}
+
+.manatos-transient-panel p {
+  margin: 0.5rem 0 0;
+}
+
+.manatos-favored-list-tabs,
+.manatos-favored-list-editor > div {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.manatos-favored-list-tabs button.manatos-list-btn[aria-pressed='true'] {
+  border-color: #2863a6;
+  background-color: #dceaff;
+  color: #123f74;
+  font-weight: 600;
+}
+
+.manatos-favored-list-tabs {
+  flex-wrap: wrap;
+}
+
+.manatos-favored-list-tabs > .manatos-favored-list-actions {
+  margin-inline-start: auto;
+}
+
+.manatos-favored-list-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.manatos-favored-list-platform-heading {
+  margin: 0.5rem 0 0;
+  font-size: 0.875rem;
+}
+
+.manatos-favored-list-root-drop {
+  display: none;
+  flex: 1;
+  padding: 0.25rem 0.5rem;
+  border: 1px dashed #9fb6d3;
+  border-radius: 4px;
+}
+
+.manatos-favored-list-dragging .manatos-favored-list-root-drop {
+  display: block;
+}
+
+.manatos-favored-lists-panel [data-favored-drop='before'] {
+  box-shadow: inset 0 2px #2863a6;
+}
+
+.manatos-favored-lists-panel [data-favored-drop='after'] {
+  box-shadow: inset 0 -2px #2863a6;
+}
+
+.manatos-favored-lists-panel [data-favored-drop='inside'] {
+  background-color: #e3edf8;
+}
+
+.manatos-favored-list-entry[draggable='true'] {
+  cursor: grab;
+}
+
+.manatos-favored-list-entry[draggable='true'] .manatos-favored-list-grip {
+  cursor: grab;
+}
+
+.manatos-favored-list-tree {
+  list-style: none;
+  margin: 0.375rem 0 0;
+  padding: 0;
+}
+
+.manatos-favored-list-tree .manatos-favored-list-tree {
+  margin-block: 0 0.125rem;
+  margin-inline-start: 0.625rem;
+  padding-inline-start: 0.5rem;
+  border-inline-start: 1px solid #d7e1ef;
+}
+
+.manatos-favored-list-tree summary {
+  padding: 0.375rem 0.5rem;
+  border-radius: 4px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.manatos-favored-list-tree summary:hover {
+  background-color: #edf4ff;
+}
+
+.manatos-favored-list-tree summary > i {
+  margin-inline: 0.25rem 0.375rem;
+  color: #536f90;
+}
+
+.manatos-favored-list-entry {
+  --manatos-favored-list-action-width: 2rem;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  border-block-end: 1px solid #dfe6ef;
+  padding-block: 0.125rem;
+}
+
+.manatos-favored-list-entry:has(> .manatos-favored-list-name):not(
+    :has(> .manatos-favored-list-grip)
+  )::before {
+  content: '';
+  flex: 0 0 var(--manatos-favored-list-action-width);
+}
+
+.manatos-favored-list-entry .manatos-favored-list-name {
+  flex: 1;
+  align-self: stretch;
+  display: grid;
+  grid-template-columns: 0.625rem 1em minmax(0, 1fr);
+  align-items: start;
+  gap: 0;
+  min-width: 0;
+  border-color: transparent;
+  background: transparent;
+  padding: 0.375rem 0.5rem;
+  padding-inline-start: 0;
+  text-align: start;
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+
+.manatos-favored-list-name > i {
+  color: #536f90;
+}
+.manatos-favored-list-name > i:not(.manatos-favored-list-chevron) {
+  grid-column: 2;
+}
+.manatos-favored-list-name > .manatos-favored-list-chevron {
+  grid-column: 1;
+  font-size: 0.8em;
+  align-self: center;
+}
+.manatos-favored-list-name > span {
+  grid-column: 3;
+  margin-inline-start: 0.375rem;
+}
+
+.manatos-favored-list-entry .manatos-favored-list-name:disabled {
+  color: #52647a;
+  opacity: 1;
+}
+
+.manatos-favored-list-meta {
+  display: block;
+  color: #52647a;
+  font-size: 0.9em;
+  font-weight: 400;
+}
+
+.manatos-favored-list-entry .manatos-favored-list-icon {
+  flex: none;
+  inline-size: var(--manatos-favored-list-action-width);
+  min-block-size: 2rem;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+}
+
+.manatos-favored-list-entry .manatos-list-btn.manatos-favored-list-grip:hover:not(:disabled) {
+  border-color: transparent;
+  background: transparent;
+}
+
+.manatos-favored-list-confirmation {
+  flex-wrap: wrap;
+}
+
+.manatos-favored-list-confirmation > span {
+  flex: 1 1 11rem;
+  padding-inline-start: 0.5rem;
+}
+
+.manatos-favored-list-editor label {
+  display: block;
+  margin-block: 0.5rem;
+}
+
+.manatos-favored-list-editor > div {
+  justify-content: flex-end;
+}
+
+.manatos-favored-list-editor > .manatos-favored-list-folder-field {
+  align-items: end;
+}
+
+.manatos-favored-list-folder-field > label {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+
+.manatos-favored-list-select-control {
+  position: relative;
+  display: block;
+}
+
+.manatos-favored-list-selected-icon {
+  position: absolute;
+  inset-inline-start: 0.75rem;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.manatos-favored-list-select-control:has(.manatos-favored-list-selected-icon:not(:empty)) select {
+  padding-inline-start: 2rem;
+}
+
+@supports (appearance: base-select) {
+  .manatos-favored-list-icon-select,
+  .manatos-favored-list-icon-select::picker(select) {
+    appearance: base-select;
+  }
+
+  .manatos-favored-list-select-control > .manatos-favored-list-icon-select {
+    display: flex;
+    align-items: center;
+    padding-inline-end: 0.75rem;
+    background-image: none;
+  }
+
+  .manatos-favored-list-icon-select::picker-icon {
+    flex: none;
+    margin-inline-start: auto;
+  }
+
+  .manatos-favored-list-icon-select option > i {
+    margin-inline-end: 0.375rem;
+  }
 }

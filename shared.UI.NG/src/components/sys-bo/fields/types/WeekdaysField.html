@@ -1,0 +1,25 @@
+<manatos-field-control-shell [field]="field()">
+  <div
+    data-entry-control
+    class="manatos-form-parts flex-wrap"
+    role="group"
+    [attr.aria-label]="field().label"
+  >
+    @for (day of days(); track day.index) {
+    <button
+      type="button"
+      data-entry-control
+      class="btn btn-sm"
+      [class.btn-primary]="day.selected"
+      [class.btn-outline-secondary]="!day.selected"
+      [attr.aria-pressed]="day.selected"
+      [attr.aria-label]="day.label"
+      [attr.title]="day.label"
+      [disabled]="field().readOnly"
+      (click)="selectDay($event, day.index)"
+    >
+      {{ day.shortLabel }}
+    </button>
+    }
+  </div>
+</manatos-field-control-shell>

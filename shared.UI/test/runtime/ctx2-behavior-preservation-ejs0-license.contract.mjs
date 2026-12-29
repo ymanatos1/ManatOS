@@ -88,7 +88,7 @@ test('all Entry System details include immutable platform origin', () => {
     assert.equal(field?.generated, true, declaration.key);
     assert.equal(field?.readOnly, true, declaration.key);
     assert.equal(field?.nullable, true, declaration.key);
-    if (!declaration.uiMetadata?.record) continue;
+    if (declaration.metadata.exposure === 'internal' || !declaration.uiMetadata?.record) continue;
     const sys = declaration.uiMetadata.record.tabs.find((tab) => tab.id === 'system');
     assert.ok(sys, declaration.key);
     assert.equal(sys.layout, 'summary', declaration.key);
@@ -109,7 +109,12 @@ test('P2 System details show All only for explicitly empty platform ownership', 
     for (const platform of [null, ...MANATOS_COMPANY.platforms.filter((item) => item.enabled)]) {
       root.selectPlatform(platform);
       for (const declaration of Object.values(allManatOSStoredObjectDeclarations)) {
-        if (declaration.kind !== 'entity' || !declaration.uiMetadata?.record) continue;
+        if (
+          declaration.kind !== 'entity' ||
+          declaration.metadata.exposure === 'internal' ||
+          !declaration.uiMetadata?.record
+        )
+          continue;
         if (!root.entityMetadata(declaration.key)) continue;
         const entity = declaration.key;
         assert.equal(
@@ -1398,11 +1403,34 @@ test('PERM-10 actual metadata selects ownership by default and preserves canonic
     const children = uiNestedListProjection(nested.rowDefinitions.get(internals), internals, 'EN');
     assert.ok(children.rows.some((row) => row.id === 'sys-configurations'));
     assert.ok(children.rows.some((row) => row.id === 'sys-ext-auth-providers'));
+    const systemic = nested.rows.find((row) => row.id === 'group:systemic');
+    assert.equal(systemic.entityName, 'Systemic');
+    assert.deepEqual(
+      uiNestedListProjection(nested.rowDefinitions.get(systemic), systemic, 'EN').rows.map(
+        (row) => row.id,
+      ),
+      ['sys-favored-lists'],
+    );
+    assert.ok(
+      ownership.list.rows.every((row) =>
+        row.entities.every((entity) => entity.id !== 'sys-favored-list-folder-trees'),
+      ),
+    );
     assert.ok(nested.columns.every((column) => column.sortable === false));
     assert.equal(runtime.page('sort', 'platformName'), ownership);
     const context = runtime.select('context');
     assert.notEqual(context.identity, ownership.identity);
     assert.ok(context.list.columns.every((column) => column.field !== '__relatedView'));
+    for (const row of context.list.rows) {
+      const projected = uiNestedListProjection(context.nestedRows, row, 'EN');
+      const group = projected.rows.find((item) => item.id === 'group:systemic');
+      assert.deepEqual(
+        uiNestedListProjection(projected.rowDefinitions.get(group), group, 'EN').rows.map(
+          (item) => item.id,
+        ),
+        ['sys-favored-lists'],
+      );
+    }
     assert.ok(
       uiNestedListProjection(context.nestedRows, context.list.rows[0], 'EN').rows.some(
         (row) => row.id === 'group:principalContacts',

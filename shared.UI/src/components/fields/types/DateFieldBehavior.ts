@@ -32,15 +32,16 @@ export class DateFieldBehavior extends UiSimpleFieldBehavior {
     const pad = (value: number) => String(value).padStart(2, '0');
     return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
   }
+  override formatDisplayText(value: unknown, language: MetadataLanguage): string {
+    if (value === null || value === undefined || value === '') return '';
+    if (!isCanonicalDateFieldValue(value)) return super.formatDisplayText(value, language);
+    return new Intl.DateTimeFormat(language === 'EL' ? 'el-GR' : 'en-GB', {
+      dateStyle: 'medium',
+      timeZone: 'UTC',
+    }).format(new Date(`${value}T00:00:00Z`));
+  }
   protected override formatValueHtml(value: unknown, language: MetadataLanguage): string {
-    if (value === null || value === undefined || value === '') return '—';
-    if (!isCanonicalDateFieldValue(value)) return escapeFieldHtml(value);
-    return escapeFieldHtml(
-      new Intl.DateTimeFormat(language === 'EL' ? 'el-GR' : 'en-GB', {
-        dateStyle: 'medium',
-        timeZone: 'UTC',
-      }).format(new Date(`${value}T00:00:00Z`)),
-    );
+    return escapeFieldHtml(this.formatDisplayText(value, language) || '—');
   }
 }
 

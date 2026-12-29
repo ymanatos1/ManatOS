@@ -195,6 +195,55 @@ export function isCalendarDate(value: unknown): boolean {
   return parseCalendarDate(value) !== null;
 }
 
+/**
+ * Parse an unambiguous ISO DateTime instant using the existing civil-calendar
+ * validator. Unlike Date.parse alone, this rejects impossible dates, missing
+ * offsets, local wall times, year zero and noncanonical fractional seconds.
+ * The wire grammar is shared with DateTime Field admission: milliseconds are
+ * the precision of the stored instant. Null indicates invalid input, NOT the
+ * Unix epoch (which is a valid zero).
+ *
+ * Kept independent of Field/Entity metadata so both the evaluator and record
+ * validation consume the same value contract without a dependency cycle.
+ */
+export function parseDateTimeEpoch(value: unknown): number | null {
+  if (
+    typeof value !== 'string' ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(value) ||
+    !parseCalendarDate(value)
+  )
+    return null;
+  const epoch = Date.parse(value);
+  return Number.isFinite(epoch) ? epoch : null;
+}
+
+/** All calendar operations share the existing Gregorian grammar and diagnostics. */
+function requireCalendarDate(value: unknown, functionName: string): Date {
+  const date = parseCalendarDate(value);
+  if (!date) throw new ExpressionEvaluationError(`${functionName} requires a valid calendar date.`);
+  return date;
+}
+
+/**
+ * Interpret an explicit epoch millisecond in the executing host's local
+ * calendar. No context, current clock, inferred offset or timezone registry is
+ * consulted. LocalDate and LocalMinute deliberately agree on the same valid
+ * instant/civil-year domain (including years 0001..0099 and negative epochs).
+ */
+function requireLocalInstant(value: number, functionName: string): Date {
+  const date = new Date(value);
+  if (
+    !Number.isSafeInteger(value) ||
+    !Number.isFinite(date.getTime()) ||
+    date.getFullYear() < firstCalendarYear ||
+    date.getFullYear() > lastCalendarYear
+  )
+    throw new ExpressionEvaluationError(
+      `${functionName} requires valid epoch milliseconds in the supported local calendar.`,
+    );
+  return date;
+}
+
 function formatCalendarDate(date: Date): string {
   const pad = (value: number) => String(value).padStart(2, '0');
   return `${String(date.getUTCFullYear()).padStart(4, '0')}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}`;
@@ -481,6 +530,33 @@ export const expressionFunctions: ExpressionFunctionRegistry = Object.freeze({
     },
   }),
 
+  /**
+   * Return the Unicode code point at a zero-based index (not a UTF-16 code
+   * unit or a grapheme cluster). For example, StrCharAt('YYYYYnn', 5) = 'n'.
+   * A missing position returns null; a negative, fractional or non-finite
+   * index is an argument error. No implicit string or index coercion.
+   */
+  StrCharAt: checked({
+    name: 'StrCharAt',
+    capability: 'pure',
+    signature: {
+      text: 'StrCharAt(text: string, index: number)',
+      minArguments: 2,
+      maxArguments: 2,
+      argumentTypes: ['string', 'number'],
+    },
+    evaluate: ([text, index]) => {
+      if (!Number.isSafeInteger(index) || (index as number) < 0)
+        throw new ExpressionEvaluationError('StrCharAt requires a nonnegative integer index.');
+      // Iteration avoids allocating a second copy of the entire string.
+      let position = 0;
+      for (const character of text as string) {
+        if (position++ === index) return character;
+      }
+      return null;
+    },
+  }),
+
   /* ------------------------------------------------------------------------
    * General numeric and CTX helpers
    * --------------------------------------------------------------------- */
@@ -596,6 +672,134 @@ export const expressionFunctions: ExpressionFunctionRegistry = Object.freeze({
       const month = String(now.getMonth() + 1).padStart(2, '0');
       const day = String(now.getDate()).padStart(2, '0');
       return `${year}-${month}-${day}T00:00`;
+    },
+  }),
+
+  /**
+   * Inclusive civil-date membership, with independently nullable/open bounds.
+   * For example, CalendarDateInRange('2027-01-04', null, '2027-01-04') = true.
+   * Like CalendarAddDuration, use the written Gregorian day of a valid
+   * date/date-time string, never its timezone-converted day. Null is reserved
+   * for an unbounded endpoint; a malformed date or reversed range is an error,
+   * not an unrestricted interval. Use DateTimeToEpoch for elapsed instants.
+   */
+  CalendarDateInRange: checked({
+    name: 'CalendarDateInRange',
+    capability: 'pure',
+    signature: {
+      text: 'CalendarDateInRange(date: string, from: string | null, until: string | null)',
+      minArguments: 3,
+      maxArguments: 3,
+      argumentTypes: ['string', 'scalar', 'scalar'],
+    },
+    evaluate: ([value, fromValue, untilValue]) => {
+      const day = requireCalendarDate(value, 'CalendarDateInRange').getTime();
+      const from =
+        fromValue === null
+          ? -Infinity
+          : requireCalendarDate(fromValue, 'CalendarDateInRange').getTime();
+      const until =
+        untilValue === null
+          ? Infinity
+          : requireCalendarDate(untilValue, 'CalendarDateInRange').getTime();
+      if (from > until)
+        throw new ExpressionEvaluationError('CalendarDateInRange requires from <= until.');
+      return from <= day && day <= until;
+    },
+  }),
+
+  /**
+   * Monday-first Gregorian weekday: Monday = 0, Sunday = 6.
+   * CalendarWeekday('2027-01-04') = 0. UTC getters operate on the temporary
+   * civil-date coordinate (not on the original instant), so a written calendar
+   * day has the same weekday regardless of the runtime host or UTC offset.
+   */
+  CalendarWeekday: checked({
+    name: 'CalendarWeekday',
+    capability: 'pure',
+    signature: {
+      text: 'CalendarWeekday(date: string)',
+      minArguments: 1,
+      maxArguments: 1,
+      argumentTypes: ['string'],
+    },
+    evaluate: ([value]) => (requireCalendarDate(value, 'CalendarWeekday').getUTCDay() + 6) % 7,
+  }),
+
+  /**
+   * Convert a canonical ISO DateTime with an explicit UTC offset to Unix
+   * milliseconds. Equivalent instants compare as the same number even when
+   * their strings differ: DateTimeToEpoch('1970-01-01T02:00:00+02:00') = 0.
+   * Missing offsets, invalid dates and null are errors; never substitute zero
+   * or a host-local interpretation for invalid data.
+   */
+  DateTimeToEpoch: checked({
+    name: 'DateTimeToEpoch',
+    capability: 'pure',
+    signature: {
+      text: 'DateTimeToEpoch(dateTime: string)',
+      minArguments: 1,
+      maxArguments: 1,
+      argumentTypes: ['string'],
+    },
+    evaluate: ([value]) => {
+      const epoch = parseDateTimeEpoch(value);
+      if (epoch === null)
+        throw new ExpressionEvaluationError(
+          'DateTimeToEpoch requires a valid ISO DateTime with an explicit offset.',
+        );
+      return epoch;
+    },
+  }),
+
+  /**
+   * Project epoch milliseconds into the execution host's ordinary local
+   * calendar as YYYY-MM-DD. Do NOT slice toISOString(): that produces a UTC
+   * day and can differ near midnight. Results are deterministic within the
+   * host's local calendar; hosts in different timezones may legitimately
+   * produce different days. Authoritative business evaluation belongs on its
+   * operational host. No clock or implicit CTX dependency.
+   */
+  DateTimeLocalDate: checked({
+    name: 'DateTimeLocalDate',
+    capability: 'pure',
+    signature: {
+      text: 'DateTimeLocalDate(instant: number)',
+      minArguments: 1,
+      maxArguments: 1,
+      argumentTypes: ['number'],
+    },
+    evaluate: ([instant]) => {
+      const date = requireLocalInstant(instant as number, 'DateTimeLocalDate');
+      return formatCalendarDate(
+        calendarDateUtc(date.getFullYear(), date.getMonth(), date.getDate()),
+      );
+    },
+  }),
+
+  /**
+   * Project an epoch instant to the host-local minute of day, in [0, 1440).
+   * Seconds and milliseconds remain fractional minutes (08:00:30 = 480.5),
+   * so comparisons with whole-minute boundaries are exact at wire precision.
+   * Repeated local minutes during a DST fold have the same civil coordinate;
+   * the originating epoch still distinguishes their actual instants.
+   */
+  DateTimeLocalMinute: checked({
+    name: 'DateTimeLocalMinute',
+    capability: 'pure',
+    signature: {
+      text: 'DateTimeLocalMinute(instant: number)',
+      minArguments: 1,
+      maxArguments: 1,
+      argumentTypes: ['number'],
+    },
+    evaluate: ([instant]) => {
+      const date = requireLocalInstant(instant as number, 'DateTimeLocalMinute');
+      return (
+        date.getHours() * 60 +
+        date.getMinutes() +
+        (date.getSeconds() * 1000 + date.getMilliseconds()) / 60000
+      );
     },
   }),
 

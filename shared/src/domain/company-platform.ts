@@ -1,4 +1,5 @@
 import { SysBOLicenseStatus, type SysBOLicense } from './entities.js';
+import { FAVORED_LIST_ENTITY } from './favored-lists.js';
 import type { CompanyInfo, SysPlatform } from '../platforms/types.js';
 import { PROTOCRM_PLATFORM, PROTOCRM_PLATFORM_ID } from '../platforms/protocrm/platform.js';
 import { PANOPTES_PLATFORM, PANOPTES_PLATFORM_ID } from '../platforms/panoptes/platform.js';
@@ -63,9 +64,11 @@ export const MANATOS_COMPANY: CompanyInfo = {
   subsystems: [
     { key: 'auth', selected: true },
     { key: 'contacts', selected: true },
+    { key: 'availability', selected: true },
     { key: 'principals', selected: true },
     { key: 'licensing', selected: true },
     { key: 'configuration', selected: true },
+    { key: 'systemic', selected: true },
   ],
   navigation: [
     {
@@ -147,6 +150,17 @@ export const MANATOS_COMPANY: CompanyInfo = {
       icon: 'bi-globe2',
       entityKey: 'sys-ext-auth-providers',
       order: 410,
+    },
+    {
+      id: 'favored-lists',
+      parentId: 'configuration',
+      text: '@UIS.FavoredLists',
+      icon: 'bi-bookmarks',
+      entityKey: FAVORED_LIST_ENTITY,
+      order: 415,
+      visible: {
+        expression: `$system?.client?.kind !== 'web-ejs' && $user?.permissions.entityOperationScopes.common['${FAVORED_LIST_ENTITY}']?.read === 'full'`,
+      },
     },
     {
       id: 'licenses',
@@ -244,6 +258,7 @@ export const MANATOS_COMPANY: CompanyInfo = {
     { navigationId: 'system-configuration' },
     { navigationId: 'system-settings' },
     { navigationId: 'external-authentication' },
+    { navigationId: 'favored-lists' },
     { navigationId: 'preferences' },
     { navigationId: 'logout' },
   ],

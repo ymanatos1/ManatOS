@@ -2,6 +2,11 @@ import { EN_TEXT } from './en.js';
 import { PANOPTES_SS_TEXT } from './platforms/panoptes/ss.js';
 /** ManatOS metadata text catalogue. Source-owned, shared by API and UI builds. */
 export const SS_TEXT = {
+  'manatos.availability.label.Availability': { EN: 'Availability', EL: 'Διαθεσιμότητα' },
+  'manatos.availability.description.ReusableAvailability': {
+    EN: 'Reusable availability schedules and dated exceptions.',
+    EL: 'Επαναχρησιμοποιήσιμα προγράμματα διαθεσιμότητας και χρονικές εξαιρέσεις.',
+  },
   ...PANOPTES_SS_TEXT,
   'manatos.auth.label.ExternalAuthenticationProviderType': {
     EN: 'External authentication provider type',
@@ -22,6 +27,11 @@ export const SS_TEXT = {
     EL: 'Ταυτοποίηση, χρήστες, προσκλήσεις και εξωτερικές ταυτότητες/πάροχοι.',
   },
   'manatos.configuration.label.Platform': { EN: 'Platform', EL: 'Πλατφόρμα' },
+  'manatos.systemic.label.Systemic': { EN: 'Systemic', EL: 'Συστημικά' },
+  'manatos.systemic.description.Systemic': {
+    EN: 'Entities that support system-wide features.',
+    EL: 'Οντότητες που υποστηρίζουν λειτουργίες σε όλο το σύστημα.',
+  },
   'manatos.configuration.label.Configuration': { EN: 'Configuration', EL: 'Παραμετροποίηση' },
   'manatos.configuration.description.RuntimeApplicationConfigurationAndSystemConfiguration': {
     EN: 'Runtime application configuration and system configuration entities.',

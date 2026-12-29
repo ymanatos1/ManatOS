@@ -336,6 +336,10 @@ export const sysBOUsersUIMetadata: SysBOUIMetadata = {
                 label: '@CM.PermissionInternals',
                 members: ['sys-ext-auth-providers', 'sys-configurations'],
               },
+              systemic: {
+                label: '@SS.manatos.systemic.label.Systemic',
+                members: ['sys-favored-lists'],
+              },
             },
           },
         },

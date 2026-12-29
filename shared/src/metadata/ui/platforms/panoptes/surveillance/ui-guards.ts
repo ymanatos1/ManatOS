@@ -1,4 +1,5 @@
 import type { SysBOUIMetadata } from '../../../types.js';
+import { availabilityTab } from '../../../manatos/availability/ui-availabilities.js';
 import {
   generalTab,
   relatedCollectionSource,
@@ -56,6 +57,7 @@ export const sysBOGuardsUIMetadata: SysBOUIMetadata = {
         { kind: 'field', field: 'employerCompanyId' },
         { kind: 'field', field: 'principalId' },
       ]),
+      availabilityTab(),
       tab(
         'availabilities',
         '@EN.platforms.panoptes.guardSchedulingAvailabilities.pluralLabel.GuardSchedulingAvailabilities',

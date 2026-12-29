@@ -8,6 +8,8 @@ import {
   type Ctx2UiSurfaceRuntime,
   UiDelayedActivityPresentation,
   uiListHideEmptyToolbarActions,
+  uiListOpeningSettled,
+  mountUiFavoredLists,
   type UiListFilterSelectorOpener,
   type UiListReferenceQuickPicker,
 } from '@manatos/shared-ui';
@@ -101,7 +103,6 @@ export function mountListPageHostWithRuntime(
     let language = initialLanguage;
     let openingCompleted = false;
     let openingFocusAttempted = false;
-    let openingObservedLoading = runtime.level.state.list.loading;
     const openingActivity = new UiDelayedActivityPresentation(() => {
       queueMicrotask(() => {
         if (!stillOwned()) return;
@@ -174,6 +175,20 @@ export function mountListPageHostWithRuntime(
       const panel = overlays.panelFor(host, '[data-list-filter-panel]');
       if (panel) disposeEntryFieldControls(panel);
     });
+    const favoredHost = host.querySelector<HTMLElement>('[data-list-favored-lists]');
+    const favored =
+      favoredHost && runtime instanceof Ctx2UiListRuntime
+        ? mountUiFavoredLists(
+            favoredHost,
+            runtime,
+            (panel, anchor, close, options) => {
+              overlays.open(panel, anchor, host, close, options);
+              return () => overlays.release(panel);
+            },
+            initialLanguage,
+          )
+        : undefined;
+    if (favored) rollback.push(favored.dispose);
     const observeFilterPanel = (): void => {
       const panel = overlays.panelFor(host, '[data-list-filter-panel]');
       if (panel === observedFilterPanel) return;
@@ -184,6 +199,7 @@ export function mountListPageHostWithRuntime(
     observeFilterPanel();
     const render = (): void => {
       if (!stillOwned()) return;
+      favored?.update(language);
       const { filtersDocked, filtersVisible, superFiltersOpen, viewsOpen } =
         runtime.level.state.list;
       const floatingFilter = overlays.panelFor(host, '[data-list-filter-panel]');
@@ -191,15 +207,12 @@ export function mountListPageHostWithRuntime(
       if (superFilters && !superFiltersOpen) overlays.release(superFilters);
       const views = overlays.panelFor(host, '[data-list-view-menu]');
       if (views && !viewsOpen) overlays.release(views);
-      if (floatingFilter && !filtersVisible) overlays.closeChildOf(floatingFilter);
-      if (floatingFilter && (filtersDocked || !filtersVisible)) overlays.release(floatingFilter);
+      if (floatingFilter && (filtersDocked || !filtersVisible)) {
+        if (overlays.isOpen(floatingFilter)) overlays.release(floatingFilter);
+        else if (!filtersVisible) overlays.closeChildOf(floatingFilter);
+      }
       // Only the first terminal List result completes initial surface opening.
-      if (runtime.level.state.list.loading) openingObservedLoading = true;
-      if (
-        !openingCompleted &&
-        !runtime.level.state.list.loading &&
-        (openingObservedLoading || !!runtime.level.state.list.error)
-      ) {
+      if (!openingCompleted && uiListOpeningSettled(runtime.level)) {
         openingCompleted = true;
         openingActivity.setPending(false, !!runtime.level.state.list.error);
       }
@@ -260,7 +273,7 @@ export function mountListPageHostWithRuntime(
           overlays.open(views, anchor, host, () => {
             if (stillOwned()) runtime.setViewsOpen(false);
           });
-      } else if (views && overlays.isOpen(views)) overlays.close();
+      } else if (views && overlays.isOpen(views)) overlays.close(views);
     };
     const unsubscribe = runtime.subscribe(render);
     rollback.push(unsubscribe);
@@ -364,6 +377,7 @@ export function mountListPageHostWithRuntime(
         host.removeEventListener('click', onAction);
         disposeNative();
         disposeFilterEvents();
+        favored?.dispose();
         overlays.closeOwned(host);
         const panel = host.querySelector('[data-list-filter-panel]');
         if (panel) disposeEntryFieldControls(panel);

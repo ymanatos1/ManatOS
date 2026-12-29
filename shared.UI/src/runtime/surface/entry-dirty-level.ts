@@ -100,10 +100,28 @@ export function captureEntryDiscardApproval(tree: Ctx2): UiDiscardApproval {
             .filter((collection) => collection.getChild('pendingRows') !== null)
             .map((collection) => [
               String(collection.getName()),
-              readNativeNode(collection.getChild('pendingRows')),
+              {
+                rows: readNativeNode(collection.getChild('pendingRows')),
+                keys: readNativeNode(collection.getChild('pendingRowKeys')),
+              },
             ]),
         ),
         collectionItem: collectionItemDraftModified(itemDraft) ? itemDraft : undefined,
+        // Owned records are part of the same draft. Include their business
+        // values (not changing validation or presentation) in discard approval.
+        owned: (data.getChild('ownedRecords')?.getChildren() ?? []).map((scope) => [
+          String(scope.getName()),
+          readNativeNode(scope.getChild('original')),
+          readNativeNode(scope.getChild('current')),
+          (scope.getChild('relatedCollections')?.getChildren() ?? []).map((collection) => [
+            String(collection.getName()),
+            readNativeNode(collection.getChild('pendingRows')),
+            readNativeNode(collection.getChild('pendingRowKeys')),
+          ]),
+          readNativeNode(scope.getChild('collectionItemDraft')?.getChild('collectionKey')),
+          readNativeNode(scope.getChild('collectionItemDraft')?.getChild('itemKey')),
+          readNativeNode(scope.getChild('collectionItemDraft')?.getChild('current')),
+        ]),
         protectedOperationCount: entry.getChild('pendingProtectedOperationCount')?.getValue() ?? 0,
         protectedOperationRevision: entry.getChild('protectedOperationRevision')?.getValue() ?? 0,
         blocked,

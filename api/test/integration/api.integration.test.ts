@@ -442,6 +442,7 @@ describe('API integration - server and generic SysBO behavior', () => {
         'SysBO / Applications',
         'SysBO / Panoptes Surveillance',
         'SysBO / Licenses',
+        'SysBO / Favored Lists',
         'SysBO Aux / Email Addresses',
         'SysBO Aux / Principal Email Addresses',
         'SysBO Aux / Telephone Numbers',
@@ -466,6 +467,14 @@ describe('API integration - server and generic SysBO behavior', () => {
         'SysBO / Applications',
       ]);
       expect(response.body.paths['/api/v1/SysLicenses'].get.tags).toEqual(['SysBO / Licenses']);
+      expect(Object.keys(response.body.paths['/api/v1/SysFavoredLists'])).toEqual(['get']);
+      expect(Object.keys(response.body.paths['/api/v1/SysFavoredLists/{id}'])).toEqual([
+        'get',
+        'delete',
+      ]);
+      expect(response.body.paths['/api/v1/SysFavoredLists/$bookmarks'].post.tags).toEqual([
+        'SysBO / Favored Lists',
+      ]);
       expect(response.body.paths['/api/v1/SysGuards'].get.tags).toEqual([
         'SysBO / Panoptes Surveillance',
       ]);

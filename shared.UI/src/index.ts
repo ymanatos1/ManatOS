@@ -4,6 +4,11 @@ import type { CompanyInfo } from '@manatos/shared/modern';
 export const MANATOS_UI_BRANDING: CompanyInfo['branding'] = MANATOS_COMPANY.branding;
 
 export * from './runtime/application-contracts.js';
+export {
+  UiTransientOverlayOwnership,
+  placeUiOverlayByParent,
+  type UiTransientOverlayOptions,
+} from './browser/transient-overlay-ownership.js';
 
 export * from './api/api-client.js';
 export * from './api/apiHandler.js';
@@ -69,6 +74,10 @@ export * from './browser/font-scale.js';
 export * from './browser/native-component-events.js';
 export * from './browser/rich-tooltip-content.js';
 export * from './browser/rich-tooltip.js';
+export {
+  createUiTransientPanel,
+  type UiPanelOverlayLauncher,
+} from './components/panels/TransientPanel.js';
 
 export * from './runtime/component.js';
 export * from './runtime/effect-dispatcher.js';
@@ -129,6 +138,10 @@ export * from './components/list/ListMetadata.js';
 export * from './components/list/ListContentRuntime.js';
 export * from './components/list/ListSuperFilters.js';
 export * from './components/list/Ctx2ListRuntime.js';
+export {
+  mountUiFavoredLists,
+  UI_FAVORED_LIST_PANEL_WIDTH,
+} from './components/list/FavoredLists.js';
 export * from './components/entry/Ctx2EntryRecordsRuntime.js';
 
 export * from './runtime/surface/ctx2-surface-runtime.js';
@@ -146,6 +159,7 @@ export * from './components/fields/registry.js';
 export * from './components/fields/FieldToolsView.js';
 export * from './components/entry/EntryMetadata.js';
 export * from './components/entry/CollectionEditorPresentation.js';
+export * from './components/entry/AvailabilityPresentation.js';
 export * from './components/entry/EntryActionConfirmation.js';
 export * from './components/entry/EntryContextualHelp.js';
 export * from './components/entry/EntryInformationPanel.js';
@@ -155,10 +169,18 @@ export * from './components/list/ExpandableList.js';
 export * from './components/list/MultiViewExpandableList.js';
 export * from './browser/multi-view-selector.js';
 export * from './components/entry/ReadonlyObject.js';
+export * from './components/entry/ReadonlyJson.js';
 export * from './components/entry/EntryEditState.js';
 export * from './components/entry/EntryContentRuntime.js';
 
 export { EnumFieldBehavior } from './components/fields/types/EnumFieldBehavior.js';
+export {
+  toggleWeekday,
+  uiWeekdayLabels,
+  uiWeekdayOptions,
+  uiWeekdayControlInput,
+} from './components/fields/types/WeekdaysFieldBehavior.js';
+export { timeText, timeFromText } from './components/fields/types/TimeFieldBehavior.js';
 export { uiDateInputValue } from './components/fields/types/DateFieldBehavior.js';
 export { uiDatetimeInputValue } from './components/fields/types/DatetimeFieldBehavior.js';
 export {

@@ -1,4 +1,10 @@
-import type { MetadataLanguage } from '@manatos/shared/modern';
+import {
+  resolveOwnedRecordBinding,
+  type MetadataLanguage,
+  type SysBOMetadata,
+  type SysBOEntity,
+} from '@manatos/shared/modern';
+import { ownedRecordFieldState } from '../components/entry/OwnedRecordEditor.js';
 import type { UiEntryLevel } from '../components/entry/EntryContentRuntime.js';
 import { createUiFieldBehavior } from '../components/fields/registry.js';
 import { uiDateInputValue } from '../components/fields/types/DateFieldBehavior.js';
@@ -54,19 +60,55 @@ function slots(
     const kind = node.dataset.entryTypedField;
     if (!field || !layout || !kind) unavailable();
     const item = node.closest('.manatos-collection-draft');
-    const draft = item ? level.data.collectionItemDraft : undefined;
+    // The logical record/draft remains in native CTX2. The rendered scope
+    // identifies it; never match a private Field against the root Entry.
+    const relationship = node.closest<HTMLElement>('[data-entry-owned-relationship]')?.dataset
+      .entryOwnedRelationship;
+    const resource = relationship ? level.data.ownedRecords?.[relationship] : undefined;
+    const binding = relationship
+      ? resolveOwnedRecordBinding(
+          entity,
+          relationship,
+          (key) => runtime?.entityMetadata(key) as SysBOMetadata<SysBOEntity> | undefined,
+        )
+      : null;
+    if (
+      relationship &&
+      (!binding ||
+        resource?.status !== 'ready' ||
+        !resource.current ||
+        resource.entityKey !== binding.target.key)
+    )
+      unavailable();
+    const draft = item
+      ? relationship
+        ? resource?.collectionItemDraft
+        : level.data.collectionItemDraft
+      : undefined;
     if (item && !draft) unavailable();
-    const entityKey = draft?.entityKey ?? entity;
-    const state = (draft?.fields ?? level.state.fields)[field];
+    const entityKey = draft?.entityKey ?? binding?.target.key ?? entity;
+    const fields =
+      binding && resource
+        ? ownedRecordFieldState(binding, resource, runtime)?.fields
+        : level.state.fields;
+    const state = (draft?.fields ?? fields)?.[field];
     const definition = runtime?.entityMetadata(entityKey)?.fieldDefinition[field];
     if (
       !definition ||
       (definition.type !== kind && !(definition.type === 'string' && kind === 'enum'))
     )
       unavailable();
-    const key = JSON.stringify([tab, layout, draft?.collectionKey, entityKey, field, kind]);
+    const key = JSON.stringify([
+      tab,
+      layout,
+      draft?.collectionKey,
+      entityKey,
+      field,
+      kind,
+      ...(relationship ? [relationship] : []),
+    ]);
     if (result.has(key)) unavailable();
-    const value = (draft?.current ?? level.data.current)?.[field];
+    const value = (draft?.current ?? resource?.current ?? level.data.current)?.[field];
     const editable = state?.visible && state.editable && !form?.classList.contains('is-readonly');
     if (definition.sensitive) {
       // Protected input is owned by the private operation service. Never
@@ -80,7 +122,10 @@ function slots(
     result.set(key, slot);
     // Selectors and checkboxes publish atomic changes through the normal owner.
     // Pictures have their own private resource and editor recovery boundary.
-    if (!editable || ['enum', 'reference', 'boolean', 'picture', 'pictures'].includes(kind))
+    if (
+      !editable ||
+      ['enum', 'reference', 'boolean', 'picture', 'pictures', 'weekdays'].includes(kind)
+    )
       continue;
     const parts: Record<string, string> | null =
       kind === 'version'
@@ -142,7 +187,7 @@ export function flushEntryEditors(owner: UiEntryRenderer) {
 }
 
 const focusTarget =
-  '.manatos-enum-trigger, .manatos-reference-trigger, input[type="checkbox"][data-entry-control], select[data-entry-control]';
+  '.manatos-enum-trigger, .manatos-reference-trigger, input[type="checkbox"][data-entry-control], select[data-entry-control], button[data-entry-control]';
 
 export function readEntryRenderer(
   owner: UiEntryRenderer,
@@ -177,7 +222,12 @@ export function readEntryRenderer(
         };
       }
     }
-    if (active && node.contains(active) && active.matches(focusTarget)) focus = { key, part: null };
+    if (active && node.contains(active) && active.matches(focusTarget)) {
+      const buttonIndex = active.matches('button[data-entry-control]')
+        ? Array.from(node.querySelectorAll('button[data-entry-control]')).indexOf(active)
+        : -1;
+      focus = { key, part: null, ...(buttonIndex >= 0 ? { buttonIndex } : {}) };
+    }
   }
   return { inputs, editors, focus };
 }
@@ -235,9 +285,13 @@ export async function restoreEntryRenderer(
     const slot = typeof key === 'string' && targets.get(key);
     if (!slot || !stillOwned(slot)) unavailable();
     if (part === null) {
+      const buttonIndex = state.focus.buttonIndex;
       const target =
-        slot.node.querySelector<HTMLElement>('.manatos-enum-trigger, .manatos-reference-trigger') ??
-        slot.node.querySelector<HTMLElement>(focusTarget);
+        typeof buttonIndex === 'number'
+          ? slot.node.querySelectorAll<HTMLButtonElement>('button[data-entry-control]')[buttonIndex]
+          : (slot.node.querySelector<HTMLElement>(
+              '.manatos-enum-trigger, .manatos-reference-trigger',
+            ) ?? slot.node.querySelector<HTMLElement>(focusTarget));
       if (!target) unavailable();
       target.focus({ preventScroll: true });
     } else {

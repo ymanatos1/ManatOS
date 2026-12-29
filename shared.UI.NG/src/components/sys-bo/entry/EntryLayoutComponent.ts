@@ -7,6 +7,7 @@ import { EntryLayoutContextualHelpComponent } from './EntryLayoutContextualHelpC
 import { EntryLayoutInformationPanelComponent } from './EntryLayoutInformationPanelComponent';
 import { EntryLayoutWorkflowInputComponent } from './EntryLayoutWorkflowInputComponent';
 import { EntryLayoutCollectionEditorComponent } from './EntryLayoutCollectionEditorComponent';
+import { EntryLayoutAvailabilityComponent } from './EntryLayoutAvailabilityComponent';
 import { Org } from '../complex/org/Org';
 
 type ComponentItem = Extract<UiEntryLayoutItem, { kind: 'component' }>;
@@ -17,6 +18,7 @@ const semanticComponents: Readonly<Record<string, Type<unknown>>> = {
   'information-panel': EntryLayoutInformationPanelComponent,
   'workflow-input': EntryLayoutWorkflowInputComponent,
   'collection-editor': EntryLayoutCollectionEditorComponent,
+  availability: EntryLayoutAvailabilityComponent,
   org: Org,
 };
 

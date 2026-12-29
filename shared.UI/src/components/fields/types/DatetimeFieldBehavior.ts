@@ -41,17 +41,18 @@ export class DatetimeFieldBehavior extends UiSimpleFieldBehavior {
     const local = localWallTime(now).slice(0, 10) + 'T00:00';
     return localDatetimeInstant(local) ?? local;
   }
-  protected override formatValueHtml(value: unknown, language: MetadataLanguage): string {
-    if (value === null || value === undefined || value === '') return '—';
+  override formatDisplayText(value: unknown, language: MetadataLanguage): string {
+    if (value === null || value === undefined || value === '') return '';
     const date = new Date(String(value));
     return !Number.isNaN(date.getTime())
-      ? escapeFieldHtml(
-          new Intl.DateTimeFormat(language === 'EL' ? 'el-GR' : 'en-GB', {
-            dateStyle: 'medium',
-            timeStyle: 'short',
-          }).format(date),
-        )
-      : escapeFieldHtml(value);
+      ? new Intl.DateTimeFormat(language === 'EL' ? 'el-GR' : 'en-GB', {
+          dateStyle: 'medium',
+          timeStyle: 'short',
+        }).format(date)
+      : super.formatDisplayText(value, language);
+  }
+  protected override formatValueHtml(value: unknown, language: MetadataLanguage): string {
+    return escapeFieldHtml(this.formatDisplayText(value, language) || '—');
   }
 }
 

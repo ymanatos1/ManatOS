@@ -1,3 +1,4 @@
+import { ownedRecordCollections } from './OwnedRecordEditor.js';
 /**
  * Step 15E1 — native CTX2 Entry record consumption boundary.
  *
@@ -8,6 +9,9 @@
  */
 import {
   relatedEntryTarget,
+  resolveOwnedRecordBinding,
+  type SysBOMetadata,
+  type SysBOEntity,
   resolveSysBOUIView,
   type ManatOSObjectMetadata,
 } from '@manatos/shared/modern';
@@ -194,6 +198,28 @@ export class Ctx2UiEntryRecordsRuntime {
   readonly #fieldStops: Array<() => void> = [];
   #calculated: Ctx2EntryCalculationPilot | null = null;
   #disposed = false;
+
+  /** Native storage resolves relationship metadata from the same effective
+   * catalogue as the root Fields; the Entry business runtime grants access. */
+  ownedRecordBinding(relationshipKey: string) {
+    return resolveOwnedRecordBinding(
+      this.entityKey,
+      relationshipKey,
+      (key) => this.#root.entityMetadata(key) as SysBOMetadata<SysBOEntity> | null,
+    );
+  }
+
+  ownedCollectionBinding(relationshipKey: string, collectionKey: string) {
+    const scope = this.ownedRecordBinding(relationshipKey);
+    if (!scope) return null;
+    return (
+      ownedRecordCollections(
+        scope,
+        this.#root.entityUIMetadata(scope.target.key),
+        (key) => this.#root.entityMetadata(key) as SysBOMetadata<SysBOEntity> | null,
+      ).get(collectionKey)?.binding ?? null
+    );
+  }
 
   constructor(
     root: Ctx2UiRoot,

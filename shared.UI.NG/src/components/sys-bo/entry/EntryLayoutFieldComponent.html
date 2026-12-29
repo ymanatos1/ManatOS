@@ -27,6 +27,8 @@
     <span class="manatos-audit-id-chip" [title]="display.text"
       ><code>{{ display.text }}</code></span
     >
+    } @else if (display.kind === 'json') {
+    <div #jsonViewer class="manatos-entry-json" role="group" tabindex="0"></div>
     } @else if (display.kind !== 'portrait') {
     <span
       [class]="display.auditKind === 'actor' ? 'manatos-audit-actor-chip' : (display.kind === 'badge' ? 'manatos-field-badge manatos-field-badge--' + (display.tone ?? 'secondary') : '')"

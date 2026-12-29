@@ -1,0 +1,116 @@
+import {
+  SHARED_FAVORED_FILTERS_MAX_LENGTH,
+  FAVORED_LIST_ENTITY,
+  FAVORED_LIST_FOLDER_TREE_ENTITY,
+  FAVORED_LIST_VISIBILITY_ENUM,
+  type SysBOFavoredList,
+  type SysBOFavoredListFolderTree,
+} from '../../../../domain/favored-lists.js';
+import { commonSysBOFields } from '../../common.js';
+import type { SysBOMetadata } from '../../types.js';
+
+export const sysBOFavoredListsMetadata: SysBOMetadata<SysBOFavoredList> = {
+  key: FAVORED_LIST_ENTITY,
+  name: 'sysFavoredLists',
+  subsystem: 'systemic',
+  label: '@UIS.FavoredList',
+  labelForms: { genitive: '@UIS.FavoredListGenitive' },
+  pluralLabel: '@UIS.FavoredLists',
+  primaryField: 'name',
+  fieldDefinition: {
+    ...commonSysBOFields,
+    name: { ...commonSysBOFields.name!, unique: false, minLength: 1 },
+    entityKey: {
+      key: 'entityKey',
+      label: '@UIS.FavoredListTargetList',
+      type: 'string',
+      order: 20,
+      required: true,
+      readOnly: true,
+    },
+    visibility: {
+      key: 'visibility',
+      label: '@UIS.FavoredListVisibility',
+      type: 'enum',
+      enum: FAVORED_LIST_VISIBILITY_ENUM,
+      order: 30,
+      required: true,
+    },
+    folderPath: {
+      key: 'folderPath',
+      label: '@UIS.FavoredListFolder',
+      type: 'string',
+      order: 40,
+      required: true,
+      maxLength: 1024,
+    },
+    payload: {
+      key: 'payload',
+      label: '@UIS.ListFilters',
+      type: 'string',
+      order: 50,
+      required: true,
+      sensitive: true,
+      maxLength: SHARED_FAVORED_FILTERS_MAX_LENGTH,
+    },
+    content: {
+      key: 'content',
+      label: '@UIS.FavoredListContent',
+      type: 'string',
+      order: 51,
+      readOnly: true,
+      generated: true,
+      persistent: false,
+    },
+    updatedById: {
+      ...commonSysBOFields.createdById!,
+      key: 'updatedById',
+      label: '@EN.common.label.UpdatedBy',
+      order: 922,
+    },
+    createdByLinkId: {
+      key: 'createdByLinkId',
+      label: '@EN.common.label.CreatedBy',
+      type: 'guid',
+      order: 913,
+      generated: true,
+      readOnly: true,
+      persistent: false,
+    },
+    updatedByLinkId: {
+      key: 'updatedByLinkId',
+      label: '@EN.common.label.UpdatedBy',
+      type: 'guid',
+      order: 923,
+      generated: true,
+      readOnly: true,
+      persistent: false,
+    },
+  },
+};
+
+/** Private organization for one creator, platform and target List. */
+export const sysBOFavoredListFolderTreesMetadata: SysBOMetadata<SysBOFavoredListFolderTree> = {
+  key: FAVORED_LIST_FOLDER_TREE_ENTITY,
+  name: 'sysFavoredListFolderTrees',
+  subsystem: 'systemic',
+  exposure: 'internal',
+  label: '@UIS.FavoredListFolder',
+  pluralLabel: '@UIS.FavoredLists',
+  primaryField: 'name',
+  fieldDefinition: {
+    ...commonSysBOFields,
+    name: { ...commonSysBOFields.name!, unique: false },
+    entityKey: { ...sysBOFavoredListsMetadata.fieldDefinition.entityKey! },
+    tree: {
+      key: 'tree',
+      label: '@UIS.FavoredListFolder',
+      type: 'string',
+      order: 30,
+      required: true,
+      sensitive: true,
+      readOnly: true,
+      maxLength: 262144,
+    },
+  },
+};

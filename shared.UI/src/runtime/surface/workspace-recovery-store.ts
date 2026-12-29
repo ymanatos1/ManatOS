@@ -1,4 +1,5 @@
 import type { MetadataLanguage } from '@manatos/shared/modern';
+import { openUiIndexedDb, uiIndexedDbTransaction } from '../../browser/indexed-db.js';
 import { uiBrowserUuid } from '../../browser/browser-uuid.js';
 import type { UiChangeReport } from '../../components/common/change-report/change-report.js';
 import {
@@ -153,97 +154,22 @@ export class UiWorkspaceRecoveryStore {
     return [this.#scope.userId, this.#scope.host, workspaceId];
   }
 
-  async #open(): Promise<IDBDatabase> {
-    return await new Promise((resolve, reject) => {
-      const request = indexedDB.open(DATABASE, 1);
-      let blocked = false;
-      request.onupgradeneeded = () => {
-        const store = request.result.createObjectStore(STORE, {
-          keyPath: ['userId', 'host', 'workspaceId'],
-        });
-        store.createIndex(OWNER_INDEX, ['userId', 'host']);
-      };
-      request.onblocked = () => {
-        blocked = true;
-        reject(new Error('Workspace recovery database upgrade is blocked'));
-      };
-      request.onerror = () => reject(request.error);
-      request.onsuccess = () => {
-        const database = request.result;
-        if (blocked) {
-          database.close();
-          return;
-        }
-        database.onversionchange = () => database.close();
-        resolve(database);
-      };
+  #open(): Promise<IDBDatabase> {
+    return openUiIndexedDb(DATABASE, (database) => {
+      const store = database.createObjectStore(STORE, {
+        keyPath: ['userId', 'host', 'workspaceId'],
+      });
+      store.createIndex(OWNER_INDEX, ['userId', 'host']);
     });
   }
 
-  /** All operations use one read request. Its success handler runs inside the
-   * active transaction, so the compare and any write/delete cannot race another
-   * tab. Never resolve a write on request success (a later abort is possible). */
-  async #transaction<Input, Output>(
+  #transaction<Input, Output>(
     mode: 'readonly' | 'readwrite',
     read: (store: IDBObjectStore) => IDBRequest<Input>,
     apply: (value: Input, store: IDBObjectStore) => Output,
     signal?: AbortSignal,
   ): Promise<Output> {
-    signal?.throwIfAborted();
-    const database = await this.#open();
-    try {
-      signal?.throwIfAborted();
-      return await new Promise((resolve, reject) => {
-        const transaction = database.transaction(
-          STORE,
-          mode,
-          mode === 'readwrite' ? { durability: 'strict' } : undefined,
-        );
-        let result: Output;
-        let failure: unknown;
-        const abort = () => {
-          try {
-            transaction.abort();
-          } catch {
-            // The transaction may already have committed. Its completion
-            // event, not the signal, determines durable ownership transfer.
-          }
-        };
-        const release = () => signal?.removeEventListener('abort', abort);
-        signal?.addEventListener('abort', abort, { once: true });
-        transaction.oncomplete = () => {
-          release();
-          resolve(result);
-        };
-        transaction.onabort = () => {
-          release();
-          reject(
-            failure ??
-              signal?.reason ??
-              transaction.error ??
-              new Error('Workspace recovery transaction aborted'),
-          );
-        };
-        try {
-          const store = transaction.objectStore(STORE);
-          const request = read(store);
-          request.onsuccess = () => {
-            try {
-              signal?.throwIfAborted();
-              result = apply(request.result, store);
-            } catch (error) {
-              failure = error;
-              abort();
-            }
-          };
-        } catch (error) {
-          failure = error;
-          abort();
-        }
-      });
-    } finally {
-      database.close();
-    }
+    return uiIndexedDbTransaction(() => this.#open(), STORE, mode, read, apply, signal);
   }
 
   #current(value: unknown, workspaceId: string): UiWorkspaceRecoveryPackage | null {

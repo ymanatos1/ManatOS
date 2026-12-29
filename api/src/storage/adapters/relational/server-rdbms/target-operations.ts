@@ -227,6 +227,10 @@ function sqlServerType(column: RdbmsDesiredColumn): string {
       return 'nvarchar(36)';
     case 'boolean':
       return 'bit';
+    case 'time':
+      return 'smallint';
+    case 'weekdays':
+      return 'char(7)';
     case 'number':
       return 'decimal(38,10)';
     case 'date':
@@ -252,6 +256,10 @@ function mariaDbType(column: RdbmsDesiredColumn): string {
       return 'varchar(36)';
     case 'boolean':
       return 'boolean';
+    case 'time':
+      return 'smallint';
+    case 'weekdays':
+      return 'char(7)';
     case 'number':
       return 'decimal(38,10)';
     case 'date':
@@ -305,6 +313,10 @@ function postgresqlType(column: RdbmsDesiredColumn): string {
       return 'varchar(36)';
     case 'boolean':
       return 'boolean';
+    case 'time':
+      return 'smallint';
+    case 'weekdays':
+      return 'char(7)';
     case 'number':
       return 'numeric(38,10)';
     case 'date':

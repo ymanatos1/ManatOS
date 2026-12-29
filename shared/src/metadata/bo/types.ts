@@ -15,6 +15,8 @@ export type SysBOFieldType =
   | 'date'
   | 'datetime'
   | 'duration'
+  | 'weekdays'
+  | 'time'
   | 'version'
   | 'enum'
   | 'reference'
@@ -150,6 +152,9 @@ export interface SysBOFieldMetadata {
   /** Date Field value format (storage representation is independent). Default: yyyy-mm-dd. */
   dateFormat?: 'yyyy-mm-dd';
 
+  /** Time Field may represent the exclusive end-of-day boundary (24:00). */
+  allowEndOfDay?: boolean;
+
   /** Calendar duration units exposed by a duration field. Defaults to all units. */
   durationUnits?: readonly ('years' | 'months' | 'days')[];
 
@@ -243,7 +248,16 @@ export interface ManatOSRelationshipDeletePolicy {
 /** Opt-in write policy on the actual relationship owner. Related Lists without
  * this declaration remain informational, irrespective of their UI presentation. */
 export type ManatOSCollectionWritePolicy = Readonly<
-  | { kind: 'children'; remove: 'unlink' | 'delete'; allowAttach?: boolean }
+  | {
+      kind: 'children';
+      remove: 'unlink' | 'delete';
+      allowAttach?: boolean;
+      /** Delegate child mutations to the authorized owning Entry, not to an
+       * independent child CRUD grant. Requires a private owned-record parent,
+       * removal by deletion, a managed FK and no attachment/reparenting.
+       * Omission preserves normal direct-child authorization. */
+      authority?: 'owner';
+    }
   | {
       kind: 'junction';
       targetRelationship: string;
@@ -293,6 +307,14 @@ export interface ManatOSRelationshipMetadata {
   policies?: Readonly<{
     delete?: ManatOSRelationshipDeletePolicy;
     collectionWrite?: ManatOSCollectionWritePolicy;
+    /** Exclusive lifecycle ownership of a private stored Entity. Declared on
+     * the owner's nullable, unique, application-managed one-to-one FK.
+     * The owner Entry loads, edits and saves the target (and its private children)
+     * in the same aggregate; no independent target Save or attach-existing action.
+     * Keep delete.action = 'restrict': that policy governs deletion of the
+     * referenced target, not cleanup when the owning Entry is deleted.
+     * An ineffective target subsystem leaves the stored FK untouched. */
+    ownedRecord?: true;
   }>;
 }
 

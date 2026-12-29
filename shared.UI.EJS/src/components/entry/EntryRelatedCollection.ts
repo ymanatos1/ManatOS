@@ -118,7 +118,7 @@ export function bindRelatedIntents(mount: HTMLElement): void {
       const overlays = EjsTransientMenus.forDocument(mount.ownerDocument);
       const menu = overlays.panelFor(mount, '.manatos-entry-related-view-menu');
       if (menu && !trigger.disabled) {
-        if (overlays.isOpen(menu)) overlays.close();
+        if (overlays.isOpen(menu)) overlays.close(menu);
         else {
           revealChoiceLabels(menu);
           // Menu options are portaled outside the mount: bind to their own menu,
@@ -129,7 +129,7 @@ export function bindRelatedIntents(mount: HTMLElement): void {
             const option = target.closest<HTMLButtonElement>('[data-entry-related-view-option]');
             if (!option || !menu.contains(option)) return;
             selection.preventDefault();
-            overlays.close();
+            overlays.close(menu);
             if (relatedContexts.get(mount)?.level.data.relatedCollections?.[key]?.loading) return;
             emitEntryChildIntent(mount, {
               kind: 'related-view',

@@ -18,6 +18,8 @@ import { RichTextField } from './types/RichTextField.js';
 import { TelephoneField } from './types/TelephoneField.js';
 import { TextField } from './types/TextField.js';
 import { VersionField } from './types/VersionField.js';
+import { TimeField } from './types/TimeField.js';
+import { WeekdaysField } from './types/WeekdaysField.js';
 
 import { EntryFieldComponent, type EjsFieldControlDispatch } from './EntryFieldComponent.js';
 
@@ -41,7 +43,16 @@ export const entryFieldComponents: ReadonlyMap<
   ['telephone', TelephoneField],
   ['string', TextField],
   ['version', VersionField],
+  ['time', TimeField],
+  ['weekdays', WeekdaysField],
 ]);
+
+/** Templates are supplied by registered native EJS Fields, not semantic Field Behaviors. */
+export function ejsEntryFieldTemplateNames(): readonly string[] {
+  return [...entryFieldComponents.keys()].map((type) =>
+    type === 'string' ? 'TextField' : `${type.charAt(0).toUpperCase()}${type.slice(1)}Field`,
+  );
+}
 
 const mounted = new WeakMap<HTMLElement, EntryFieldComponent>();
 

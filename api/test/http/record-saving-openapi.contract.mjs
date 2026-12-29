@@ -12,8 +12,7 @@ test('every generic Entity exposes the same ordinary Record Saving contract', ()
   let count = 0;
   for (const entity of Object.values(allManatOSEntityDeclarations)) {
     const path = `/api/v1/${apiPathFor(entity.key)}${RECORD_SAVING_PATH}`;
-    // Existing dedicated configuration administration has no generic Entry router.
-    if (entity.key === 'sys-configurations') {
+    if (entity.apiResource === 'dedicated') {
       assert.equal(paths[path], undefined);
       continue;
     }

@@ -1,4 +1,7 @@
-import { canonicalEnumItems } from '../metadata/subsystems/enum-registry.js';
+import {
+  canonicalEnumMetadata,
+  enumItemsFromDefinition,
+} from '../metadata/subsystems/enum-registry.js';
 import { MANATOS_COMPANY, resolvePlatform } from '../domain/company-platform.js';
 import {
   allManatOSEntityDeclarations,
@@ -15,7 +18,10 @@ import {
   objectSubsystemOwner,
 } from '../metadata/subsystems/registry.js';
 import type { ManatOSSubsystemContextProjection } from '../metadata/subsystems/registry.js';
-import type { ManatOSSubsystemMetadata } from '../metadata/subsystems/types.js';
+import type {
+  ManatOSEnumValueMetadata,
+  ManatOSSubsystemMetadata,
+} from '../metadata/subsystems/types.js';
 import type { CompanyInfo, SysPlatform } from '../platforms/types.js';
 import type {
   ManatOSCompanyContext,
@@ -156,7 +162,18 @@ export function createEnumsContext(
   const effective = effectiveEnumKeys(company, currentPlatform);
   const selected = selectedExtensions(company, currentPlatform);
   const overrides = new Map<string, Record<string, Record<string, unknown>>>();
+  const additions = new Map<string, Map<string, ManatOSEnumValueMetadata>>();
   for (const subsystem of selected) {
+    for (const [enumKey, items] of Object.entries(subsystem.enumValueAdditions ?? {})) {
+      if (!canonicalEnumMetadata(enumKey)) throw new Error(`Unknown extended enum: ${enumKey}`);
+      if (!effective.has(enumKey)) continue;
+      const members = additions.get(enumKey) ?? new Map<string, ManatOSEnumValueMetadata>();
+      for (const [name, value] of Object.entries(items)) {
+        if (members.has(name)) throw new Error(`Duplicate enum addition: ${enumKey}.${name}`);
+        members.set(name, value);
+      }
+      additions.set(enumKey, members);
+    }
     for (const [enumKey, items] of Object.entries(subsystem.enumValueOverrides ?? {})) {
       const existing = overrides.get(enumKey) ?? {};
       for (const [name, patch] of Object.entries(items)) {
@@ -172,7 +189,16 @@ export function createEnumsContext(
         Object.values(subsystem.enums ?? {})
           .filter((definition) => effective.has(definition.key))
           .map((definition) => {
-            const memberNames = Object.keys(definition.values);
+            const values = { ...definition.values };
+            const codes = new Set(Object.values(values).map((value) => String(value.value)));
+            for (const [name, value] of additions.get(definition.key) ?? []) {
+              const code = String(value.value);
+              if (Object.hasOwn(values, name) || codes.has(code))
+                throw new Error(`Duplicate enum member: ${definition.key}.${name}`);
+              values[name] = value;
+              codes.add(code);
+            }
+            const memberNames = Object.keys(values);
             return [
               definition.name,
               Object.freeze({
@@ -182,7 +208,7 @@ export function createEnumsContext(
                 label: definition.label,
                 values: Object.freeze(
                   Object.fromEntries(
-                    canonicalEnumItems(definition.key).map((value, index) => [
+                    enumItemsFromDefinition({ ...definition, values }).map((value, index) => [
                       String(value.value),
                       // Keep value-based indexing for existing CTX consumers;
                       // also retain the symbolic member for numeric comparisons.

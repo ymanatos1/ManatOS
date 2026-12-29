@@ -15,6 +15,10 @@ import type { InMemoryDataStore } from '../storage/in-memory-data-store.js';
 import type { DatabaseState } from '../storage/types.js';
 import { apiContextRuntime } from '../context/api-context-runtime.js';
 import { panoptesAuthorizationModule } from './platforms/panoptes-authorization-module.js';
+import type {
+  FavoredListAudienceReadPredicate,
+  FavoredListPlatformAudience,
+} from './favored-list-policy.js';
 
 /** Undefined preserves the baseline rule, including its scope. */
 export interface PlatformAuthorizationDecision {
@@ -85,6 +89,11 @@ export interface PlatformMutationAccess {
 
 export interface PlatformAuthorizationModule {
   readonly authorization: PlatformAuthorizationPolicy;
+  favoredListAudience?(
+    subject: AuthorizationSubject,
+    store: InMemoryDataStore,
+    readPredicate: FavoredListAudienceReadPredicate,
+  ): FavoredListPlatformAudience;
   validateIntegrity?(before: Readonly<DatabaseState>, after: Readonly<DatabaseState>): void;
   createDefaults?(
     subject: AuthorizationSubject,
@@ -109,6 +118,19 @@ export interface PlatformAuthorizationModule {
 const platformPolicies = new Map<string, PlatformAuthorizationModule>([
   [PANOPTES_PLATFORM_ID, panoptesAuthorizationModule],
 ]);
+
+/** Bookmark audiences apply to all eligible roles, independently of delegated entity policy. */
+export function resolvePlatformFavoredListAudience(
+  subject: AuthorizationSubject,
+  store: InMemoryDataStore,
+  platformId: string | null,
+  hasPlatformAccess: boolean,
+  readPredicate: FavoredListAudienceReadPredicate,
+): FavoredListPlatformAudience | undefined {
+  return platformId && hasPlatformAccess
+    ? platformPolicies.get(platformId)?.favoredListAudience?.(subject, store, readPredicate)
+    : undefined;
+}
 
 function resolvePlatformModule(
   subject: AuthorizationSubject,

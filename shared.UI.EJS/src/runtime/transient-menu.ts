@@ -1,15 +1,21 @@
-/** Native EJS1 counterpart to the NG transient-menu coordinator.
- * A floating Filters panel can retain one open field menu. The coordinator owns placement.
- */
-interface ActiveMenu {
+import {
+  UI_FAVORED_LIST_PANEL_WIDTH,
+  UiTransientOverlayOwnership,
+  placeUiOverlayByParent,
+  type UiTransientOverlayOptions,
+} from '@manatos/shared-ui';
+
+/** Native placement for clipping-safe EJS overlays. */
+interface ActiveMenu extends UiTransientOverlayOptions {
   readonly panel: HTMLElement;
   readonly anchor: HTMLElement;
   readonly owner: HTMLElement;
+  readonly alternateTrigger?: HTMLElement;
+  readonly focusTarget?: HTMLElement;
   readonly parent: HTMLElement;
   readonly next: Node | null;
   readonly style: string | null;
   readonly dismiss: () => void;
-  readonly document: Document;
 }
 
 const coordinators = new WeakMap<Document, EjsTransientMenus>();
@@ -24,54 +30,41 @@ export class EjsTransientMenus {
     return coordinator;
   }
 
-  private active: ActiveMenu | null = null;
-  private filterParent: ActiveMenu | null = null;
+  private readonly ownership = new UiTransientOverlayOwnership<ActiveMenu>((entry) =>
+    this.restore(entry),
+  );
   private constructor(private readonly document: Document) {}
 
   panelFor(owner: HTMLElement, selector: string): HTMLElement | null {
-    const active = this.active;
-    if (active && owner.contains(active.owner) && active.panel.matches(selector))
-      return active.panel;
-    const parent = this.filterParent;
-    if (parent && owner.contains(parent.owner) && parent.panel.matches(selector))
-      return parent.panel;
-    return owner.querySelector<HTMLElement>(selector);
-  }
-
-  owns(owner: HTMLElement, node: Node): boolean {
-    const active = this.active;
-    const parent = this.filterParent;
     return (
-      (!!active &&
-        (owner.contains(active.owner) ||
-          (!!parent && owner.contains(parent.owner) && parent.panel.contains(active.anchor))) &&
-        active.panel.contains(node)) ||
-      (!!parent && owner.contains(parent.owner) && parent.panel.contains(node))
+      this.ownership.findOwned(owner, (entry) => entry.panel.matches(selector))?.panel ??
+      owner.querySelector<HTMLElement>(selector)
     );
   }
 
-  isOpen(panel: HTMLElement): boolean {
-    return this.active?.panel === panel;
+  owns(owner: HTMLElement, node: Node): boolean {
+    return this.ownership.owns(owner, node);
   }
 
-  open(panel: HTMLElement, anchor: HTMLElement, owner: HTMLElement, dismiss: () => void): void {
-    if (this.active?.panel === panel) {
-      this.position();
+  isOpen(panel: HTMLElement): boolean {
+    return this.ownership.panelEntry(panel) !== undefined;
+  }
+
+  open(
+    panel: HTMLElement,
+    anchor: HTMLElement,
+    owner: HTMLElement,
+    dismiss: () => void,
+    options: UiTransientOverlayOptions & Pick<ActiveMenu, 'alternateTrigger' | 'focusTarget'> = {},
+  ): void {
+    const existing = this.ownership.panelEntry(panel);
+    if (existing) {
+      this.place(existing);
       return;
     }
-    if (this.filterParent) this.close();
-    if (
-      this.active?.panel.matches('[data-list-filter-panel]') &&
-      this.active.panel.contains(anchor)
-    )
-      this.filterParent = this.active;
-    else this.close();
     const parent = panel.parentElement;
-    if (!parent || !anchor.isConnected || !panel.isConnected) {
-      this.filterParent = null;
-      return;
-    }
-    const active: ActiveMenu = {
+    if (!parent || !anchor.isConnected || !panel.isConnected) return;
+    const entry: ActiveMenu = {
       panel,
       anchor,
       owner,
@@ -79,9 +72,10 @@ export class EjsTransientMenus {
       next: panel.nextSibling,
       style: panel.getAttribute('style'),
       dismiss,
-      document: this.document,
+      ...options,
     };
-    this.active = active;
+    const depth = this.ownership.open(entry);
+    if (depth < 0) return;
     this.document.defaultView?.dispatchEvent(new Event('manatos:transient-menu-open'));
     const styles = this.document.defaultView?.getComputedStyle(anchor);
     if (styles) {
@@ -106,9 +100,9 @@ export class EjsTransientMenus {
     panel.hidden = false;
     panel.style.position = 'fixed';
     if (panel.classList.contains('manatos-field-tool-menu')) panel.style.display = 'grid';
-    panel.style.zIndex = this.filterParent ? '2147483001' : '2147483000';
-    this.position();
-    if (this.active !== active) return;
+    panel.style.zIndex = String(2147483000 + depth);
+    this.place(entry);
+    if (this.ownership.panelEntry(panel) !== entry) return;
     this.document.addEventListener('pointerdown', this.outside, true);
     this.document.addEventListener('keydown', this.escape, true);
     this.document.defaultView?.addEventListener('resize', this.position);
@@ -116,35 +110,29 @@ export class EjsTransientMenus {
     this.document.defaultView?.addEventListener('manatos:navigation-menu-open', this.closeAll);
   }
 
-  close = (): void => this.restore(true);
+  close = (panel?: HTMLElement): void => this.ownership.dismiss(panel);
 
-  private readonly closeAll = (): void => {
-    while (this.active) this.close();
-  };
+  private readonly closeAll = (): void => this.ownership.dismissAll();
 
   /** Restore placement for an owner-driven transition without requesting dismissal. */
   release(panel: HTMLElement): void {
-    if (this.filterParent?.panel === panel) this.close();
-    if (this.active?.panel === panel) this.restore(false);
+    const entry = this.ownership.panelEntry(panel);
+    if (entry) this.ownership.release(entry, (released) => this.restore(released));
   }
 
   closeChildOf(panel: HTMLElement): void {
-    if (this.active && panel.contains(this.active.anchor)) this.close();
+    this.ownership.dismissChildrenOf(panel);
   }
 
-  private restore(dismiss: boolean): void {
-    const active = this.active;
-    if (!active) return;
-    this.active = this.filterParent;
-    this.filterParent = null;
-    if (!this.active) {
+  private restore(entry: ActiveMenu): void {
+    if (!this.ownership.active) {
       this.document.removeEventListener('pointerdown', this.outside, true);
       this.document.removeEventListener('keydown', this.escape, true);
       this.document.defaultView?.removeEventListener('resize', this.position);
       this.document.defaultView?.removeEventListener('scroll', this.position, true);
       this.document.defaultView?.removeEventListener('manatos:navigation-menu-open', this.closeAll);
     }
-    const { panel, parent, next, style } = active;
+    const { panel, parent, next, style } = entry;
     panel.hidden = true;
     delete panel.dataset['manatosTransientOverlay'];
     delete panel.dataset['uiOverlayField'];
@@ -154,49 +142,23 @@ export class EjsTransientMenus {
     // Do not resurrect a retired child template during a host's disposal.
     if (parent.isConnected) parent.insertBefore(panel, next?.parentNode === parent ? next : null);
     else panel.remove();
-    if (dismiss) active.dismiss();
   }
 
   closeOwned(owner: HTMLElement): void {
-    if (this.filterParent && owner.contains(this.filterParent.owner)) this.close();
-    if (this.active && owner.contains(this.active.owner)) this.close();
+    this.ownership.dismissOwned(owner);
   }
 
-  private readonly outside = (event: PointerEvent): void => {
-    const active = this.active;
-    if (!active || !(event.target instanceof Node)) return;
-    if (active.panel.contains(event.target) || active.anchor.contains(event.target)) return;
-    // The ReferenceField's separate chevron toggles the same menu, even though
-    // the primary value button is the positioning anchor.
-    if (
-      active.panel.classList.contains('manatos-reference-quick-panel') &&
-      event.target instanceof Element &&
-      active.owner.contains(event.target) &&
-      event.target.closest('[data-entry-reference-open-arrow]')
-    )
-      return;
-    // A click in the parent closes only the field menu.
-    const parent = this.filterParent;
-    this.close();
-    if (parent && this.active === parent) this.outside(event);
-  };
+  private readonly outside = (event: PointerEvent): void => this.ownership.outside(event);
 
-  private readonly escape = (event: KeyboardEvent): void => {
-    if (event.key !== 'Escape' || !this.active) return;
-    const anchor = this.active.anchor;
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    this.close();
-    if (anchor.isConnected) anchor.focus({ preventScroll: true });
-  };
+  private readonly escape = (event: KeyboardEvent): void => this.ownership.escape(event);
 
-  private readonly position = (): void => {
-    const active = this.active;
-    if (!active) return;
-    const { panel, anchor } = active;
+  private readonly position = (): void => this.ownership.reposition((entry) => this.place(entry));
+  private place(entry: ActiveMenu | undefined): void {
+    if (!entry) return;
+    const { panel, anchor } = entry;
     const view = this.document.defaultView;
     if (!view || !panel.isConnected || !anchor.isConnected) {
-      this.close();
+      this.close(panel);
       return;
     }
     const rect = anchor.getBoundingClientRect();
@@ -206,7 +168,7 @@ export class EjsTransientMenus {
       rect.right <= 0 ||
       rect.left >= view.innerWidth
     ) {
-      this.close();
+      this.close(panel);
       return;
     }
     const margin = 8;
@@ -214,8 +176,10 @@ export class EjsTransientMenus {
     const reference = panel.classList.contains('manatos-reference-quick-panel');
     const filters =
       panel.classList.contains('manatos-list-filters') ||
+      panel.classList.contains('manatos-favored-list-super-filters') ||
       panel.hasAttribute('data-list-super-filter-panel');
     const views = panel.classList.contains('manatos-list-view-menu');
+    const favored = panel.hasAttribute('data-list-favored-panel');
     const maxWidth = Math.max(0, view.innerWidth - margin * 2);
     const illustratedChoices =
       panel.classList.contains('manatos-enum-menu') &&
@@ -228,8 +192,15 @@ export class EjsTransientMenus {
           ? 420
           : filters
             ? 500
-            : Math.max(rect.width, views ? 150 : illustratedChoices ? 304 : 180),
+            : favored
+              ? UI_FAVORED_LIST_PANEL_WIDTH
+              : Math.max(rect.width, views ? 150 : illustratedChoices ? 304 : 180),
     );
+    if (
+      entry.placement === 'centered-on-parent' &&
+      placeUiOverlayByParent(panel, anchor, width, 440, margin)
+    )
+      return;
     panel.style.width = `${width}px`;
     panel.style.minWidth = '0';
     panel.style.maxWidth = `${maxWidth}px`;
@@ -252,11 +223,11 @@ export class EjsTransientMenus {
     panel.style.maxHeight = `${Math.max(0, Math.min(heightCap, available))}px`;
     panel.style.overflowY = reference
       ? 'hidden'
-      : filters || desired > available
+      : filters || favored || desired > available
         ? 'auto'
         : 'visible';
     panel.style.left = `${left}px`;
     panel.style.insetInlineStart = `${left}px`;
     panel.style.top = `${Math.max(margin, Math.min(flip ? rect.top - height - 4 : rect.bottom + 4, view.innerHeight - margin - height))}px`;
-  };
+  }
 }

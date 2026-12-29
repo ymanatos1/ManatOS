@@ -2,6 +2,7 @@ import type {
   RecordSavingPayload,
   RecordSavingRecoveryRequest,
   RecordSavingDeletionConfirmation,
+  SharedFavoredListIntent,
 } from '@manatos/shared/modern';
 
 /** The mutation committed, but its authorized Entry projection must be refreshed.
@@ -39,6 +40,11 @@ export type UiEntryActionIntent =
 
 export type UiSurfaceResourceRequest =
   | Readonly<{ kind: 'sysbo.provider-definitions' }>
+  | Readonly<{
+      kind: 'sysbo.shared-favored-lists';
+      intent: SharedFavoredListIntent;
+      listPlatformId?: string;
+    }>
   | Readonly<{ kind: 'sysbo.list'; entityKey: string; query: Readonly<Record<string, string>> }>
   | Readonly<{
       kind: 'sysbo.entry';

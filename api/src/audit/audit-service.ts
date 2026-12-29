@@ -46,6 +46,7 @@ export interface CreateAuditStamp {
 
   updatedAt: string;
   updatedBy: string;
+  updatedById?: string | null;
 }
 
 /**
@@ -54,6 +55,7 @@ export interface CreateAuditStamp {
 export interface UpdateAuditStamp {
   updatedAt: string;
   updatedBy: string;
+  updatedById?: string | null;
 }
 
 /** Creator identity is an immutable server-assigned User ID, never a username. */
@@ -97,8 +99,9 @@ export class AuditService {
    * Creation initializes both the creation and latest-update fields
    * to the same actor and timestamp.
    */
-  createStamp(actor: AuditActor): CreateAuditStamp {
+  createStamp(actor: AuditActor, stampUpdaterId = false): CreateAuditStamp {
     const now = new Date().toISOString();
+    const userId = actor.source === 'user' ? (actor.userId ?? null) : null;
 
     return {
       // Creation origin is trusted request state, never a caller-controlled field.
@@ -107,22 +110,26 @@ export class AuditService {
       createdAt: now,
 
       createdBy: actor.userName,
-      createdById: actor.source === 'user' ? (actor.userId ?? null) : null,
+      createdById: userId,
 
       updatedAt: now,
 
       updatedBy: actor.userName,
+      ...(stampUpdaterId ? { updatedById: userId } : {}),
     };
   }
 
   /**
    * Generate audit information for an entity update.
    */
-  updateStamp(actor: AuditActor): UpdateAuditStamp {
+  updateStamp(actor: AuditActor, stampUpdaterId = false): UpdateAuditStamp {
     return {
       updatedAt: new Date().toISOString(),
 
       updatedBy: actor.userName,
+      ...(stampUpdaterId
+        ? { updatedById: actor.source === 'user' ? (actor.userId ?? null) : null }
+        : {}),
     };
   }
 

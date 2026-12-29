@@ -8,7 +8,11 @@ import { uiEntryUIViewOptions } from '../../dist/components/entry/EntryViews.js'
 test('all declared Entry views resolve their layouts for every Entry mode', () => {
   let checked = 0;
   for (const [entityKey, metadata] of Object.entries(allSysBOUIMetadata)) {
-    if (!Object.hasOwn(allSysBOMetadata, entityKey)) continue;
+    if (
+      !Object.hasOwn(allSysBOMetadata, entityKey) ||
+      allSysBOMetadata[entityKey].exposure === 'internal'
+    )
+      continue;
     const defaultView = resolveSysBOUIView(metadata).key;
     assert.ok(metadata.uiViews?.[defaultView], `${entityKey}: missing default view`);
     for (const mode of ['view', 'edit', 'create']) {

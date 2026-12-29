@@ -177,12 +177,15 @@ export class ReferenceField extends EntryFieldRendererBase {
     return this.field().relatedIcons ?? [];
   }
 
-  protected open(): void {
+  protected opener: HTMLButtonElement | null = null;
+
+  protected open(opener: HTMLButtonElement): void {
     if (!this.canSelect()) return;
     if (this.opened()) {
       this.close();
       return;
     }
+    this.opener = opener;
     this.search.set('');
     this.selectionError.set('');
     const field = this.field();
@@ -252,6 +255,7 @@ export class ReferenceField extends EntryFieldRendererBase {
 
   protected close(restoreFocus = false): void {
     // Dismiss even during a pending API call; late completions cannot reopen this menu.
+    this.opener = null;
     ++this.selectionGeneration;
     ++this.browseGeneration;
     this.browseReady.set(false);

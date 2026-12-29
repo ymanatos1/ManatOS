@@ -4,9 +4,11 @@ import type { UiFieldOption } from '../fields/field-types.js';
 import { uiEntryFieldPresentation, type UiEntryFieldPresentation } from '../entry/EntryMetadata.js';
 import type { UiListPageLevel } from './ListContentRuntime.js';
 import { uiListSuperFilterGroups } from './ListSuperFilters.js';
+import { uiInvocationEntityKey } from '../../runtime/surface/invocation.js';
 import {
   allSysBOMetadata,
   allSysBOUIMetadata,
+  listFilterValueAllowed,
   resolveMetadataText,
   resolveSysBOUIListView,
   type MetadataLanguage,
@@ -17,6 +19,20 @@ import {
 /** One localized count caption for every List surface. */
 export function uiListCountLabel(count: number, language: MetadataLanguage): string {
   return resolveMetadataText(count === 1 ? '@CM.EntryCountOne' : '@CM.EntryCountMany', language);
+}
+
+/** A List view can explicitly suppress Add while the entity retains its normal creation policy. */
+export function uiListAllowsAddAction(
+  level: UiListPageLevel,
+  runtime?: UiRuntimeCatalogue,
+): boolean {
+  const key = uiInvocationEntityKey(level.control.invocation.entityName);
+  if (!key) return false;
+  const metadata = runtime?.entityUIMetadata(key) ?? allSysBOUIMetadata[key];
+  return (
+    !metadata ||
+    resolveSysBOUIListView(metadata, level.state.list.view).metadata.addAction.visible !== false
+  );
 }
 
 export interface UiListColumn {
@@ -159,6 +175,8 @@ export function uiListFilterNativeKind(
   return filter.type === 'enum' || filter.type === 'reference' ? filter.type : null;
 }
 
+export const uiListFilterValueAllowed = listFilterValueAllowed;
+
 export function uiListFilterSizing(filter: UiListFilterField): string {
   const kind = uiListFilterNativeKind(filter);
   if (kind === 'enum' || kind === 'reference') return kind;
@@ -221,12 +239,11 @@ export function uiListAvailableViews(
   language: MetadataLanguage,
   runtime?: UiRuntimeCatalogue,
 ): Array<{ key: string; label: string }> {
-  const ui = runtime
-    ? runtime.entityUIMetadata(entityKey)
-    : (allSysBOUIMetadata as unknown as Readonly<Record<string, UiEntitySpec>>)[entityKey];
-  return Object.entries(ui?.list.views ?? {}).map(([key, view]) => ({
+  const ui = runtime ? runtime.entityUIMetadata(entityKey) : allSysBOUIMetadata[entityKey];
+  if (!ui) return [];
+  return Object.keys(ui.list.views).map((key) => ({
     key,
-    label: resolveMetadataText(view.label, language),
+    label: resolveMetadataText(resolveSysBOUIListView(ui, key).label, language),
   }));
 }
 

@@ -45,7 +45,7 @@ export class EnumField extends EntryFieldComponent {
         trigger.setAttribute('aria-expanded', 'false');
       });
     } else {
-      if (coordinator.isOpen(menu)) coordinator.close();
+      if (coordinator.isOpen(menu)) coordinator.close(menu);
       menu.hidden = true;
     }
     trigger.setAttribute('aria-expanded', String(open && !this.readOnly));
@@ -165,7 +165,7 @@ export class EnumField extends EntryFieldComponent {
     this.root.removeEventListener('keydown', this.onKeydown);
     if (this.menuElement) {
       const coordinator = EjsTransientMenus.forDocument(this.root.ownerDocument);
-      if (coordinator.isOpen(this.menuElement)) coordinator.close();
+      if (coordinator.isOpen(this.menuElement)) coordinator.close(this.menuElement);
       this.menuElement.removeEventListener('click', this.onPortalClick);
     }
     this.menuElement = null;

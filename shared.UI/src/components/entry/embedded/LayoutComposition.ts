@@ -51,6 +51,9 @@ registerEntryLayoutKind('field', (item, context, selector, id, runtime) => {
     kind: `field-${type}`,
     entityKey: context.entityKey,
     field: item.field,
+    ownedRelationshipKey: context.ownedRelationshipKey,
+    ownerEntityKey: context.ownerEntityKey,
+    ownedLayoutId: context.ownedLayoutId,
     tabIndex: context.tabIndex,
     // Exactly one CTX layout node per entire Field, including its Tools and control.
     selector,
@@ -91,6 +94,15 @@ registerEntryLayoutKind('column', group);
 registerEntryLayoutKind('inline', group);
 registerEntryLayoutKind('component', (item, context, selector, id) => {
   if (item.kind !== 'component') throw new Error('Invalid Entry component declaration.');
+  if (item.component.key === 'availability')
+    return {
+      id: `Component${id}`,
+      kind: 'entry-availability',
+      entityKey: context.entityKey,
+      tabIndex: context.tabIndex,
+      availabilityItem: item,
+      selector,
+    };
   if (item.component.key === 'org')
     return { id: `Component${id}`, kind: 'entry-org', entityKey: context.entityKey, selector };
   if (item.component.key === 'collection-editor') {
@@ -100,6 +112,9 @@ registerEntryLayoutKind('component', (item, context, selector, id) => {
       id: `Component${id}`,
       kind: 'entry-collection-editor',
       entityKey: context.entityKey,
+      ownedRelationshipKey: context.ownedRelationshipKey,
+      ownerEntityKey: context.ownerEntityKey,
+      ownedLayoutId: context.ownedLayoutId,
       collectionReference: source,
       collectionLayoutId: item.layoutId,
       collectionComponent: item.component,

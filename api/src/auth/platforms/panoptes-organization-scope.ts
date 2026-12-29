@@ -1,5 +1,6 @@
 import { panoptesDelegatedParentTypes, SysBOPrincipalType } from '@manatos/shared/modern';
 import type { InMemoryDataStore } from '../../storage/in-memory-data-store.js';
+import { indexPrincipalOrganization, principalCompanyAncestry } from '../principal-organization.js';
 
 export type PanoptesOrganizationStore = Pick<InMemoryDataStore, 'committedAuthorizationRows'> &
   Partial<Pick<InMemoryDataStore, 'committedExtensionRecord'>>;
@@ -28,27 +29,7 @@ export function resolvePanoptesOrganizationScope(
   const principals = store.committedAuthorizationRows('sys-principals');
   if (!principals || !userId) return null;
 
-  const links = new Map<string, string | null>();
-  const children = new Map<string, string[]>();
-  for (const [id, principal] of principals) {
-    const linkedUser = principal.userId;
-    if (typeof linkedUser === 'string' && linkedUser) {
-      links.set(
-        linkedUser,
-        links.has(linkedUser) ||
-          !id ||
-          principal.id !== id ||
-          principal.principalType !== SysBOPrincipalType.Person
-          ? null
-          : id,
-      );
-    }
-    if (!id || principal.id !== id || typeof principal.parentId !== 'string' || !principal.parentId)
-      continue;
-    const siblings = children.get(principal.parentId);
-    if (siblings) siblings.push(id);
-    else children.set(principal.parentId, [id]);
-  }
+  const { links, children } = indexPrincipalOrganization(principals);
 
   const personId = links.get(userId);
   if (!personId) return null;
@@ -62,24 +43,9 @@ export function resolvePanoptesOrganizationScope(
 
   // Find the nearest Company, but validate the complete ancestry before granting
   // membership. Never trust the materialized rootId or an incomplete/cyclic chain.
-  let companyId: string | null = null;
-  let id = personId;
-  const ancestors = new Set<string>();
-  for (;;) {
-    const principal = principals.get(id);
-    if (!principal || principal.id !== id || ancestors.has(id)) return null;
-    ancestors.add(id);
-    if (companyId === null && principal.principalType === SysBOPrincipalType.Company)
-      companyId = id;
-    const parentId = principal.parentId;
-    // Stored top-level Principals may omit parentId or use null or the empty string.
-    if (parentId == null || parentId === '') break;
-    if (typeof parentId !== 'string') return null;
-    const parent = principals.get(parentId);
-    if (!parent || !validParent(principal.principalType, parent.principalType)) return null;
-    id = parentId;
-  }
-  if (!companyId) return null;
+  const ancestry = principalCompanyAncestry(principals, personId, validParent);
+  if (!ancestry) return null;
+  const { companyId, ancestors, rootId } = ancestry;
 
   // Compute descendants once, iteratively, so list checks are constant-time and
   // the resulting scope cannot change underneath an operation.
@@ -105,7 +71,7 @@ export function resolvePanoptesOrganizationScope(
     companyId,
     ...(typeof companyName === 'string' && companyName ? { companyName } : {}),
     ...(typeof companyRole === 'string' ? { companyRole } : {}),
-    rootId: id,
+    rootId,
     containsPrincipal: (principalId: string) => members.has(principalId),
     canReadPrincipal: (principalId: string) =>
       members.has(principalId) || ancestors.has(principalId),

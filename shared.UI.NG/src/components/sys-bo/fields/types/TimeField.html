@@ -1,0 +1,15 @@
+<!-- HH:mm is text so the admitted 24:00 boundary is not sanitized by a native time input. -->
+<manatos-field-control-shell [field]="field()">
+  <input
+    [manatosNativeFieldInteraction]="field()"
+    data-entry-control="time"
+    class="manatos-form-input"
+    type="text"
+    autocomplete="off"
+    spellcheck="false"
+    [attr.placeholder]="field().placeholder ?? 'HH:mm'"
+    [value]="displayText()"
+    [readOnly]="field().readOnly"
+    [attr.aria-label]="field().label"
+  />
+</manatos-field-control-shell>

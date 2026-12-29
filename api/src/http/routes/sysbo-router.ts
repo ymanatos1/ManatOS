@@ -2,6 +2,7 @@ import { hasIndependentIdentityAuthority } from '../../auth/authorization-rule.j
 import { Router, type Request, type RequestHandler } from 'express';
 
 import {
+  ownedRecordForeignKeys,
   AuthenticationError,
   ForbiddenAppError,
   SysBOUserRole,
@@ -31,7 +32,13 @@ import type { GenericSysBOService } from '../../services/sysbo/generic-service.j
 
 import { parseListQuery } from '../query.js';
 import { readOrganization } from '../../services/sysbo/organization-read.js';
+import { resolveOwnedRecords } from '../../services/sysbo/owned-record-resolution.js';
+import { assertNoOwnedRecordInputs } from '../../services/sysbo/owned-record-ownership.js';
 import { sanitize } from '../../services/sysbo/public-record.js';
+import {
+  expandSysBOInspection,
+  type SysBOInspection,
+} from '../../services/sysbo/inspection-projection.js';
 import {
   resolveEntityReferences,
   type ReferenceRecordReader,
@@ -121,8 +128,57 @@ export function createSysBORouter<T extends SysBOEntity>(
         notify(id: string): Promise<string | undefined>;
       }
     | undefined,
+  inspection?: SysBOInspection<T>,
 ): Router {
   const router = Router();
+  const readReferences = (
+    rows: readonly { source: T; record: Record<string, unknown> }[],
+    subject: AuthorizationSubject,
+    mode: 'list' | 'entry',
+    includeReferences: boolean,
+  ) => {
+    const lookup =
+      includeReferences && referenceReader
+        ? (records: readonly Record<string, unknown>[]) =>
+            resolveEntityReferences(
+              metadata.key,
+              records,
+              subject,
+              authorization,
+              referenceReader,
+              readBridgeTarget,
+            )
+        : undefined;
+    return inspection
+      ? expandSysBOInspection(metadata, inspection, mode, rows, lookup)
+      : lookup?.(rows.map(({ record }) => record));
+  };
+
+  /** Rich Entry expansion remains within the root read authorization and
+   * response budget. Internal targets have no independent Entry endpoint. */
+  const readOwnedRecords = (subject: AuthorizationSubject, owner: SysBOEntity | null) =>
+    resolveOwnedRecords(metadata.key, owner, {
+      authorization,
+      subject,
+      readers: relatedReaders ?? new Map(),
+      ...(relationshipServices && relatedReaders && referenceReader
+        ? { savingServices: relationshipServices }
+        : {}),
+      ...(referenceReader
+        ? {
+            readTarget: referenceReader,
+            resolveReferences: (key, rows) =>
+              resolveEntityReferences(
+                key,
+                rows,
+                subject,
+                authorization,
+                referenceReader,
+                readBridgeTarget,
+              ),
+          }
+        : {}),
+    });
 
   // The normal authenticated route retains the revision captured by middleware.
   // A directly mounted router captures its own read operation before any await.
@@ -164,6 +220,24 @@ export function createSysBORouter<T extends SysBOEntity>(
   ): Promise<void> => {
     await authorization.assertCanUpdate(subject, entityKey, existing, changes);
   };
+
+  /** Owned deletion shares ordinary record authority for unrelated dependents. */
+  const deletionAccess = (subject: AuthorizationSubject) =>
+    relationshipServices
+      ? {
+          services: relationshipServices,
+          ...(persistRelatedRecord ? { persist: persistRelatedRecord } : {}),
+          authorize: (
+            action: Parameters<AuthorizationService['assertCan']>[0],
+            key: string,
+            record?: SysBOEntity,
+            changes?: Readonly<Record<string, unknown>>,
+          ) =>
+            action === 'update' && record && changes
+              ? assertUpdatePolicy(subject, record, changes, key)
+              : authorization.assertCan(action, subject, key, record),
+        }
+      : undefined;
 
   /** Independent Save owns its transaction on the server, never in the caller's workspace. */
   router.post(RECORD_SAVING_PATH, async (req, res) => {
@@ -227,6 +301,17 @@ export function createSysBORouter<T extends SysBOEntity>(
                 action === 'update' && record && changes
                   ? assertUpdatePolicy(subject, record, changes, key)
                   : authorization.assertCan(action, subject, key, record),
+            },
+          }
+        : {}),
+      // Admit private writes only through the same trusted services and
+      // authorized Rich Entry reader used for the ordinary root Save.
+      ...(relationshipServices && relatedReaders && referenceReader
+        ? {
+            ownedRecordAccess: {
+              authorization,
+              subject,
+              readOwnedRecords: (root: T) => readOwnedRecords(subject, root),
             },
           }
         : {}),
@@ -352,18 +437,17 @@ export function createSysBORouter<T extends SysBOEntity>(
         if (includeMetadata && !effectiveMetadata)
           throw new NotFoundError('SysBO metadata', metadata.key);
 
-        const items = result.items.map((item) => sanitize(item, metadata, true));
-        const references =
-          req.query.includeReferences === 'true' && referenceReader
-            ? await resolveEntityReferences(
-                metadata.key,
-                items,
-                subject,
-                authorization,
-                referenceReader,
-                readBridgeTarget,
-              )
-            : undefined;
+        const rows = result.items.map((source) => ({
+          source,
+          record: sanitize(source, metadata, true),
+        }));
+        const references = await readReferences(
+          rows,
+          subject,
+          'list',
+          req.query.includeReferences === 'true',
+        );
+        const items = rows.map(({ record }) => record);
         const variant = readImageVariant(req.query.variant);
         if (req.query.variant !== undefined && variant === null)
           throw new ValidationAppError(
@@ -430,11 +514,13 @@ export function createSysBORouter<T extends SysBOEntity>(
       : Object.values(metadata.fieldDefinition);
     // Only explicitly prepared public read-only facts may be included for
     // application-managed Fields; never expose sensitive or resource inputs.
+    const ownedFields = ownedRecordForeignKeys(metadata);
     const record = Object.fromEntries(
       fields
         .filter(
           (field) =>
             !field.sensitive &&
+            !ownedFields.has(field.key) &&
             (!field.applicationManaged || (field.readOnly && Object.hasOwn(prepared, field.key))),
         )
         .map((field) => [field.key, prepared[field.key] ?? null]),
@@ -445,12 +531,26 @@ export function createSysBORouter<T extends SysBOEntity>(
       subject,
       authorization,
     );
-    res.set('Cache-Control', 'no-store');
-    assertCurrent();
-    sendQuery(res, {
+    const ownedRecords =
+      req.query.includeOwned === 'true' ? await readOwnedRecords(subject, null) : undefined;
+    const projection = {
       record,
       ...(Object.keys(relatedCollections).length ? { relatedCollections } : {}),
-    });
+      ...(ownedRecords && Object.keys(ownedRecords).length ? { ownedRecords } : {}),
+    };
+    if (ownedRecords && !fitRichResponseBudget(projection, relatedCollections, ownedRecords)) {
+      sendFailure(
+        res,
+        413,
+        'RELATED_RESPONSE_TOO_LARGE',
+        'Rich draft response is too large.',
+        false,
+      );
+      return;
+    }
+    res.set('Cache-Control', 'no-store');
+    assertCurrent();
+    sendQuery(res, projection);
   });
 
   /** Authoritative reference eligibility: no List-page limit and no client permission flags. */
@@ -876,19 +976,15 @@ export function createSysBORouter<T extends SysBOEntity>(
         const subject = securityContext(req);
         await authorization.assertCan('read', subject, metadata.key, item);
 
-        const record = sanitize(item, metadata);
-        const revision = service.savingRevision(record);
-        const references =
-          req.query.includeReferences === 'true' && referenceReader
-            ? await resolveEntityReferences(
-                metadata.key,
-                [record],
-                subject,
-                authorization,
-                referenceReader,
-                readBridgeTarget,
-              )
-            : undefined;
+        const safeRecord = sanitize(item, metadata);
+        const revision = service.savingRevision(safeRecord);
+        const record = { ...safeRecord };
+        const references = await readReferences(
+          [{ source: item, record }],
+          subject,
+          'entry',
+          req.query.includeReferences === 'true',
+        );
         const variant = readImageVariant(req.query.variant);
         if (req.query.variant !== undefined && variant === null)
           throw new ValidationAppError(
@@ -924,7 +1020,9 @@ export function createSysBORouter<T extends SysBOEntity>(
                 referenceReader,
                 readBridgeTarget,
               );
-        if (relatedCollections && service.savingRevision(record) !== revision)
+        const ownedRecords =
+          req.query.includeOwned === 'true' ? await readOwnedRecords(subject, item) : undefined;
+        if ((relatedCollections || ownedRecords) && service.savingRevision(safeRecord) !== revision)
           throw new ConflictError(
             'RECORD_LOAD_REVISION_CONFLICT',
             'Related records changed during loading.',
@@ -936,10 +1034,14 @@ export function createSysBORouter<T extends SysBOEntity>(
           ...record,
           [RECORD_SAVING_REVISION]: revision,
           ...(relatedCollections ? { relatedCollections } : {}),
+          ...(ownedRecords && Object.keys(ownedRecords).length ? { ownedRecords } : {}),
           ...(references ? { references } : {}),
           ...(imageVariants ? { imageVariants } : {}),
         };
-        if (relatedCollections && !fitRichResponseBudget(payload, relatedCollections)) {
+        if (
+          (relatedCollections || ownedRecords) &&
+          !fitRichResponseBudget(payload, relatedCollections ?? {}, ownedRecords)
+        ) {
           sendFailure(
             res,
             413,
@@ -1038,6 +1140,7 @@ export function createSysBORouter<T extends SysBOEntity>(
         await authorization.assertCan('create', subject, metadata.key);
 
         const changes = (req.body ?? {}) as Record<string, unknown>;
+        assertNoOwnedRecordInputs(metadata, changes);
         await assertReadableReferenceTargets(subject, changes, {
           ...service.prepareCreateDraft(),
           ...changes,
@@ -1132,6 +1235,7 @@ export function createSysBORouter<T extends SysBOEntity>(
       entriesOriginal.map((row) => [String(row[identityField] ?? ''), row] as const),
     );
     for (const row of entries) {
+      assertNoOwnedRecordInputs(metadata, row);
       const id = String(row[identityField] ?? '');
       const baseline = originals.get(id);
       const changed = Object.fromEntries(
@@ -1145,7 +1249,11 @@ export function createSysBORouter<T extends SysBOEntity>(
     const result = await service.commitAggregate(
       { entries, entriesOriginal, identityField },
       actor,
-      (root) => authorization.creatorDeletionEffects(subject, metadata.key, root),
+      async (root) => {
+        await authorization.assertCan('delete', subject, metadata.key, root);
+        return authorization.creatorDeletionEffects(subject, metadata.key, root);
+      },
+      deletionAccess(subject),
     );
     sendCommand(res, `${metadata.label} aggregate committed successfully.`, {
       items: result.items.map((item) => sanitize(item, metadata)),
@@ -1175,6 +1283,7 @@ export function createSysBORouter<T extends SysBOEntity>(
         }
 
         const changes = (req.body ?? {}) as Record<string, unknown>;
+        assertNoOwnedRecordInputs(metadata, changes);
         await assertUpdatePolicy(subject, existing, changes);
         await assertReadableReferenceTargets(
           subject,
@@ -1245,7 +1354,16 @@ export function createSysBORouter<T extends SysBOEntity>(
       return;
     }
 
-    const impact = service.deleteImpact(id);
+    const predicates = new Map<string, (record: SysBOEntity) => boolean>();
+    const impact = service.deleteImpact(id, (key, record) => {
+      if (subject.role !== SysBOUserRole.Admin) return false;
+      let predicate = predicates.get(key);
+      if (!predicate) {
+        predicate = authorization.readPredicate(subject, key);
+        predicates.set(key, predicate);
+      }
+      return predicate(record);
+    });
     // Only Administrators can inspect all dependent records of a given Entity.
     // Collection-level read permission is NOT sufficient to disclose counts.
     // Keep global execute/confirmation facts accurate; DELETE independently
@@ -1289,8 +1407,14 @@ export function createSysBORouter<T extends SysBOEntity>(
           });
 
           try {
-            await service.delete(id, actor, (root) =>
-              authorization.creatorDeletionEffects(subject, metadata.key, root),
+            await service.delete(
+              id,
+              actor,
+              async (root) => {
+                await authorization.assertCan('delete', subject, metadata.key, root);
+                return authorization.creatorDeletionEffects(subject, metadata.key, root);
+              },
+              deletionAccess(subject),
             );
           } catch (error) {
             // A non-Admin may delete an audit-related record without being

@@ -1,6 +1,6 @@
 import { sysBOLicensesMetadata } from '../bo/manatos/licensing/bo-licenses.js';
 import type { ManatOSObjectMetadata } from '../bo/types.js';
-import type { SysBOUIRecordTabMetadata } from './types.js';
+import type { SysBOUIRecordTabMetadata, SysBOUITabContentMetadata } from './types.js';
 /**
  * Framework-neutral SysBO UI metadata registry used by the metadata-driven
  * administration renderer.
@@ -124,6 +124,17 @@ export const generalTab = (content: readonly import('./types.js').SysBOUITabCont
     layout: 'form',
     content,
   });
+
+/** Compose two ordinary Time Fields horizontally without introducing another data value. */
+export function timeRange(startField: string, endField: string): SysBOUITabContentMetadata {
+  return {
+    kind: 'inline',
+    content: [
+      { kind: 'field', field: startField, span: 6 },
+      { kind: 'field', field: endField, span: 6 },
+    ],
+  };
+}
 
 /** Canonical UIS loaded-empty visibility rule for ordinary List View selectors.
  * As in Related Entries, Refresh remains in the header across all states.

@@ -18,7 +18,11 @@ import { disposeEntryFieldControls } from '../../entry/fields/FieldComponents.js
  * updateListFilter() and renderListFilterField(); intents route through
  * ListNativeInteractions.
  */
-export function renderListFilter(language: MetadataLanguage = 'EN', superFilters = ''): string {
+export function renderListFilter(
+  language: MetadataLanguage = 'EN',
+  superFilters = '',
+  views = '',
+): string {
   return renderNativeComponent(
     'ListFilter',
     {
@@ -28,7 +32,7 @@ export function renderListFilter(language: MetadataLanguage = 'EN', superFilters
       RefreshTitle: resolveMetadataText('@UIS.ListRefresh', language),
       RefreshLabel: resolveMetadataText('@UIS.ListRefreshList', language),
     },
-    { SuperFilters: superFilters },
+    { Views: views, SuperFilters: superFilters },
   );
 }
 
@@ -57,6 +61,7 @@ export function updateListFilter(
   }
   const toggle = filter.querySelector<HTMLButtonElement>('[data-list-toggle-filters]');
   if (toggle) {
+    toggle.title = resolveMetadataText('@UIS.ListFiltersHelp', language);
     toggle.setAttribute('aria-expanded', String(level.state.list.filtersVisible));
     toggle.toggleAttribute('data-filters-active', filterCount > 0);
     toggle.setAttribute(

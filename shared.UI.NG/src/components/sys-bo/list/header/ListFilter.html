@@ -15,6 +15,7 @@
   >
     <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>
   </button>
+  <ng-content select="manatos-list-views" />
   <div class="manatos-list-filter-toggles">
     <ng-content select="manatos-list-super-filters" />
     @if (context.filterFields().length || filterCount()) {
@@ -23,6 +24,7 @@
       class="manatos-list-btn position-relative"
       #filterToggle
       data-list-toggle-filters
+      [attr.title]="uiText('ListFiltersHelp', context.language())"
       [attr.data-filters-active]="filterCount() ? '' : null"
       [attr.aria-label]="filterCount() ? uiText('ListFilters', context.language()) + ' (' + filterCount() + ')' : null"
       [attr.aria-expanded]="context.level()?.state?.list?.filtersVisible ?? false"

@@ -79,11 +79,29 @@ export function confirmEntryFooterAction(
       ],
     };
   };
+  return confirmEntryAction(surfaces, caption, message(), {
+    allowed,
+    deleting,
+  });
+}
+
+/** The existing Entry alert lifecycle, shared by footer and staged actions.
+ * Confirmation is only an intent; the caller must revalidate before mutation. */
+export function confirmEntryAction(
+  surfaces: Pick<UiSurfaceManager, 'open'>,
+  caption: UiPopupText,
+  text: UiPopupText | UiPopupFormattedText,
+  { allowed = true, deleting = false }: { allowed?: boolean; deleting?: boolean } = {},
+): Promise<boolean> {
+  const translate = (key: string) => ({
+    EN: resolveMetadataText(key, 'EN'),
+    EL: resolveMetadataText(key, 'EL'),
+  });
   return new Promise((resolve) => {
     const popup = surfaces.open('message.alert', {
       params: {
         caption,
-        text: message(),
+        text,
         buttons: [
           { id: 'dismiss', label: translate('@UIS.EntryCancelAction') },
           ...(allowed

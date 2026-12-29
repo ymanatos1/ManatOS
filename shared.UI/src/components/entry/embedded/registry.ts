@@ -6,6 +6,7 @@ import {
   EntryTabEmbedded,
   EntryDeferredEmbedded,
   EntryCollectionEditorEmbedded,
+  EntryAvailabilityEmbedded,
   EntryRelatedCollectionEmbedded,
   EntryRelatedListEmbedded,
   EntryRelatedListColumnsEmbedded,
@@ -33,16 +34,28 @@ import { RichTextFieldEmbedded } from './types/RichTextField.js';
 import { TelephoneFieldEmbedded } from './types/TelephoneField.js';
 import { TextFieldEmbedded } from './types/TextField.js';
 import { VersionFieldEmbedded } from './types/VersionField.js';
+import { TimeFieldEmbedded } from './types/TimeField.js';
+import { WeekdaysFieldEmbedded } from './types/WeekdaysField.js';
+
+function recordScope(
+  definition: import('../../../runtime/component.js').UiSemanticContentDefinition,
+): string {
+  const key = (definition as EntryDefinition).ownedRelationshipKey;
+  // Canonical relationship keys are single CTX members.
+  return key ? `data.ownedRecords.${key}` : 'data';
+}
 
 const fieldBinding = {
   dataPath: (definition: import('../../../runtime/component.js').UiSemanticContentDefinition) =>
     (definition as EntryDefinition).collectionItem
-      ? 'data.collectionItemDraft.current'
-      : 'data.current',
+      ? `${recordScope(definition)}.collectionItemDraft.current`
+      : `${recordScope(definition)}.current`,
   statusPath: (definition: import('../../../runtime/component.js').UiSemanticContentDefinition) =>
     (definition as EntryDefinition).collectionItem
-      ? 'data.collectionItemDraft.fields'
-      : 'state.fields',
+      ? `${recordScope(definition)}.collectionItemDraft.fields`
+      : (definition as EntryDefinition).ownedRelationshipKey
+        ? recordScope(definition)
+        : 'state.fields',
 };
 
 /** Auth, List and Entry all use this one Surface-managed embedded lifecycle.
@@ -103,8 +116,23 @@ export function createEntryEmbeddedRegistry(): UiEmbeddedComponentRegistry {
       statusPath: 'state.entry',
       create: (definition) => new OrgEmbedded(definition as EntryDefinition),
     })
+    .register('entry-availability', {
+      dataPath: (definition) => {
+        const key = (definition as EntryDefinition).availabilityItem?.component.options?.[
+          'relationship'
+        ];
+        return `data.ownedRecords.${String(key)}.current`;
+      },
+      statusPath: (definition) => {
+        const key = (definition as EntryDefinition).availabilityItem?.component.options?.[
+          'relationship'
+        ];
+        return `data.ownedRecords.${String(key)}.status`;
+      },
+      create: (definition) => new EntryAvailabilityEmbedded(definition as EntryDefinition),
+    })
     .register('entry-collection-editor', {
-      dataPath: 'data.collectionItemDraft',
+      dataPath: (definition) => `${recordScope(definition)}.collectionItemDraft`,
       create: (definition) => new EntryCollectionEditorEmbedded(definition as EntryDefinition),
     })
     .register('entry-deferred', {
@@ -181,6 +209,14 @@ export function createEntryEmbeddedRegistry(): UiEmbeddedComponentRegistry {
   registry.register('field-version', {
     ...fieldBinding,
     create: (definition) => new VersionFieldEmbedded(definition as EntryDefinition),
+  });
+  registry.register('field-time', {
+    ...fieldBinding,
+    create: (definition) => new TimeFieldEmbedded(definition as EntryDefinition),
+  });
+  registry.register('field-weekdays', {
+    ...fieldBinding,
+    create: (definition) => new WeekdaysFieldEmbedded(definition as EntryDefinition),
   });
   return registry;
 }

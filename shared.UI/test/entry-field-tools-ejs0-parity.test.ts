@@ -18,6 +18,8 @@ const expected: Readonly<Record<string, readonly string[]>> = {
   string: ['copy', 'revert', 'trim', 'clear'],
   telephone: ['copy', 'revert', 'clear'],
   version: ['copy', 'revert', 'clear'],
+  weekdays: ['copy', 'revert', 'clear'],
+  time: ['copy', 'revert', 'clear'],
 };
 
 describe('Canonical Entry Field Tools and Greek case presentation', () => {
@@ -33,7 +35,7 @@ describe('Canonical Entry Field Tools and Greek case presentation', () => {
     );
   });
 
-  it('matches the approved tool actions for all 15 canonical Field kinds', () => {
+  it('matches the approved tool actions for all canonical Field kinds', () => {
     const seen = new Set<string>();
     for (const [entityKey, entity] of Object.entries(allSysBOMetadata)) {
       for (const [fieldKey, definition] of Object.entries(entity.fieldDefinition)) {

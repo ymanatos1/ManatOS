@@ -11,6 +11,7 @@ import {
 } from '../../components/common/change-report/change-report.js';
 import { uiInvocationEntityKey } from './invocation.js';
 import { uiListEntityLabel } from '../../components/list/ListMetadata.js';
+import { resolveUiPageRoute } from '../../pages/page.js';
 import type { UiRuntimeCatalogue } from '../ctx2-ui-root.js';
 import type { Ctx2ApplicationState } from '../ctx2-application-state.js';
 import type { Ctx2UiSurfaceRuntime } from './ctx2-surface-runtime.js';
@@ -117,6 +118,23 @@ function blocked(phase: Blocked['phase'], reason: string): Blocked {
   return { status: 'blocked', phase, reason };
 }
 
+function listRecoverySettings(state: UiRecoveryRecord, language: MetadataLanguage): string {
+  const filters = state.filters;
+  const filterValues =
+    filters && typeof filters === 'object' && !Array.isArray(filters) && !(filters instanceof Blob)
+      ? Object.entries(filters)
+      : [];
+  const settings = ['@CM.ListView'];
+  if (filterValues.some(([key, value]) => key === 'search' && value))
+    settings.push('@UIS.ListSearch');
+  if (filterValues.some(([key, value]) => key !== 'search' && value !== ''))
+    settings.push('@UIS.ListFilters');
+  if (state.sort) settings.push('@CM.RecoverySortOrder');
+  if (Array.isArray(state.selectedIds) && state.selectedIds.length)
+    settings.push('@CM.RecoverySelectedRows');
+  return settings.map((key) => resolveMetadataText(key, language)).join(' · ');
+}
+
 function recoveryReport(
   pkg: UiWorkspaceRecoveryPackage,
   language: MetadataLanguage,
@@ -161,11 +179,17 @@ function recoveryReport(
           });
         }
         const entryNode = localized?.nodes.length === 1 ? localized.nodes[0] : undefined;
+        const list = presentation?.layout === 'list';
+        const pageTitle =
+          invocation.kind === 'page' && typeof invocation.path === 'string'
+            ? resolveUiPageRoute(invocation.path, undefined, lang, runtime)?.presentation.title
+            : undefined;
         return {
           id: surfaceId,
           label:
             entryNode?.label ??
-            (presentation?.layout === 'list' && entity
+            pageTitle?.title ??
+            (list && entity
               ? uiListEntityLabel(entity, lang, runtime)
               : resolveMetadataText(
                   presentation?.layout === 'entry'
@@ -175,11 +199,15 @@ function recoveryReport(
                       : '@CM.Page',
                   lang,
                 )),
-          icon: entryNode?.icon ?? (presentation?.layout === 'list' ? 'list-ul' : 'window'),
-          status: resolveMetadataText(
-            snapshot.hasChanges ? '@CM.RecoveryChanged' : '@CM.RecoveryUnchanged',
-            lang,
-          ),
+          icon:
+            entryNode?.icon ??
+            pageTitle?.icon?.replace(/^bi-/, '') ??
+            (list ? 'list-ul' : 'window'),
+          status: snapshot.hasChanges
+            ? resolveMetadataText('@CM.RecoveryChanged', lang)
+            : list
+              ? listRecoverySettings(snapshot.state, lang)
+              : undefined,
           expanded: snapshot.hasChanges,
           ...(localized
             ? { children: entryNode?.children ?? localized.nodes, count: localized.count }
@@ -189,7 +217,10 @@ function recoveryReport(
     );
     return {
       kind: 'recovery',
-      summary: resolveMetadataText('@CM.RecoverySurfaceCount', lang)
+      summary: resolveMetadataText(
+        changed ? '@CM.RecoverySurfaceCount' : '@CM.RecoveryCleanSurfaceCount',
+        lang,
+      )
         .replace('{surfaces}', String(surfaces.length))
         .replace('{changed}', String(changed)),
       count: changed,

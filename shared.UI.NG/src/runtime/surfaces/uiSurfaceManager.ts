@@ -431,7 +431,7 @@ export class NgUiSurfaceManager implements UiSurfaceManager {
       (invocation.behavior?.selection !== 'single' && invocation.behavior?.selection !== 'multiple')
     )
       throw new Error('Invalid record selector invocation');
-    this.transientMenus.dismiss();
+    this.transientMenus.dismissAll();
     const outlet = this.outlet;
     const config = this.presentation;
     if (!outlet || !config) throw new Error('UI Surfaces host is not ready.');

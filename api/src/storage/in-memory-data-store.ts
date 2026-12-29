@@ -10,6 +10,8 @@ import {
   type SysBOFieldMetadata,
   type ManatOSRelationshipMetadata,
   type SysBOApplication,
+  type SysBOAvailability,
+  type SysBOAvailabilityException,
   type SysBOGuard,
   type SysBOProject,
   type SysBOPost,
@@ -115,6 +117,9 @@ export class InMemoryDataStore implements StorageAdapter {
   public sysPrincipalTelephoneNumbers!: InMemoryRepository<SysPrincipalTelephoneNumber>;
   public sysAddresses!: InMemoryRepository<SysAddress>;
   public sysPrincipalAddresses!: InMemoryRepository<SysPrincipalAddress>;
+
+  public sysAvailabilities!: InMemoryRepository<SysBOAvailability>;
+  public sysAvailabilityExceptions!: InMemoryRepository<SysBOAvailabilityException>;
 
   public sysApplications!: InMemoryRepository<SysBOApplication>;
   public sysGuards!: InMemoryRepository<SysBOGuard>;
@@ -550,6 +555,7 @@ export class InMemoryDataStore implements StorageAdapter {
   private readonly explicitTransactionScope = new AsyncLocalStorage<{
     transactionId: string;
     ownerId: string;
+    serverOwned?: true;
   }>();
 
   private readonly transactions: TransactionsSupport;
@@ -625,6 +631,25 @@ export class InMemoryDataStore implements StorageAdapter {
     return this.explicitTransactionScope.run({ transactionId, ownerId }, operation);
   }
 
+  /** Supporting Save writers may run only in the existing server-owned journal,
+   * not in a caller-owned transaction or a detached asynchronous callback. */
+  assertJournaledSavingContext(ownerId: string): void {
+    const context = this.explicitTransactionScope.getStore();
+    if (
+      !context?.serverOwned ||
+      context.ownerId !== ownerId ||
+      context.transactionId !== this.activeExplicitTransaction ||
+      !this.transactionScope.getStore()?.active
+    )
+      throw new Error('Supporting Record Saving requires the owning Save transaction.');
+    this.assertMutationAllowed();
+  }
+
+  /** A nested operation must use the enclosing transaction rather than open a second journal. */
+  hasActiveTransaction(): boolean {
+    return this.transactionScope.getStore()?.active === true;
+  }
+
   hasExplicitTransaction(): boolean {
     return Boolean(this.explicitTransactionScope.getStore());
   }
@@ -649,7 +674,9 @@ export class InMemoryDataStore implements StorageAdapter {
       this.acquireExplicitTransactionOperation(id, ownerId);
       try {
         result = await this.runInExplicitTransaction(id, ownerId, () =>
-          this.executeTransaction(operation),
+          this.explicitTransactionScope.run({ transactionId: id, ownerId, serverOwned: true }, () =>
+            this.executeTransaction(operation),
+          ),
         );
       } finally {
         this.releaseExplicitTransactionOperation(id, ownerId);

@@ -23,8 +23,13 @@ import type { EjsFieldControlDispatch } from './fields/EntryFieldComponent.js';
 
 type ComponentItem = Extract<UiEntryLayoutItem, { kind: 'component' }>;
 export interface EjsCollectionEditorPort {
-  presentation(item: ComponentItem): UiCollectionEditorPresentation | null;
-  action(item: ComponentItem, key: string, action: UiCollectionEditorAction): boolean;
+  presentation(item: ComponentItem, relationship?: string): UiCollectionEditorPresentation | null;
+  action(
+    item: ComponentItem,
+    key: string,
+    action: UiCollectionEditorAction,
+    relationship?: string,
+  ): boolean;
   readonly dispatch: EjsFieldControlDispatch;
 }
 

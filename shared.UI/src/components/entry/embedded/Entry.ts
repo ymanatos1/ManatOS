@@ -10,6 +10,9 @@ import {
   allSysBOUIMetadata,
   equivalentCalculatedValue,
   resolveSysBOUIView,
+  resolveOwnedRecordBinding,
+  type SysBOMetadata,
+  type SysBOEntity,
   type SysBOUIComponentMetadata,
 } from '@manatos/shared/modern';
 import { UI_COMPONENT_RUNTIME_CATALOGUE } from '../../../runtime/component.js';
@@ -39,6 +42,8 @@ import {
   uiEntryFieldTools,
 } from '../EntryMetadata.js';
 import { uiEntryRelatedCollection, uiEntryRelatedViews } from '../EntrySections.js';
+import { resolveAvailabilityLayout } from '../AvailabilityPresentation.js';
+import { ownedRecordFieldState, type UiOwnedRecordResource } from '../OwnedRecordEditor.js';
 import { mountEntryLayoutItems, type EntryLayoutDefinition } from './LayoutComposition.js';
 import type { UiCollectionItemDraft } from '../CollectionItemEditor.js';
 import {
@@ -60,6 +65,14 @@ export interface EntryDefinition extends UiSemanticContentDefinition {
   readonly collectionReference?: string;
   /** Typed Fields beneath a Collection Editor bind to its active local draft. */
   readonly collectionItem?: boolean;
+  /** Optional admitted private scope; the actual typed data remains under the owning Entry. */
+  readonly ownedRelationshipKey?: string;
+  readonly ownerEntityKey?: string;
+  readonly ownedLayoutId?: string;
+  readonly availabilityItem?: Extract<
+    import('../EntryMetadata.js').UiEntryLayoutItem,
+    { kind: 'component' }
+  >;
   readonly collectionLayoutId?: string;
   readonly collectionComponent?: SysBOUIComponentMetadata;
   readonly collectionFieldChoices?: readonly string[];
@@ -584,8 +597,69 @@ export class EntryDeferredEmbedded extends EntryComponent {
   }
 }
 
-/** Registered semantic owner of an inline collection item. The draft itself is
- * owned by EntryContentRuntime; this component only mounts canonical typed Fields. */
+/** Own the private schedule's semantic layout, never its business state.
+ * Watch only schedule presence/values and access status, not its exceptions. */
+export class EntryAvailabilityEmbedded extends EntryComponent {
+  private signature = '';
+
+  private scope() {
+    const item = this.definition.availabilityItem!;
+    return resolveAvailabilityLayout(item, this.definition.entityKey, this.runtimeCatalogue());
+  }
+
+  private present() {
+    // The NativeEntryContentHost already verifies the resource's canonical
+    // target identity. Child collection edits need not reproject this layout.
+    return this.context().readStatus<string>() === 'ready' &&
+      this.context().readData<Readonly<Record<string, unknown>> | null>()
+      ? this.scope()
+      : null;
+  }
+
+  private compose(target: UiSemanticLayoutNode, writer: UiEmbeddedLayoutWriter): void {
+    const scope = this.present();
+    if (!scope) return;
+    mountEntryLayoutItems(
+      target,
+      writer,
+      {
+        ...this.definition,
+        entityKey: scope.binding.target.key,
+        ownerEntityKey: this.definition.entityKey,
+        ownedRelationshipKey: scope.relationship,
+        ownedLayoutId: this.definition.availabilityItem!.layoutId,
+      },
+      scope.layout,
+      [],
+      this.runtimeCatalogue(),
+    );
+  }
+
+  private currentSignature(): string {
+    const scope = this.present();
+    return scope
+      ? uiEntryLayoutStructureSignature(
+          scope.layout,
+          scope.binding.target.key,
+          this.runtimeCatalogue(),
+        )
+      : '';
+  }
+
+  override populateLayout(target: UiSemanticLayoutNode, writer: UiEmbeddedLayoutWriter): void {
+    this.compose(target, writer);
+    this.signature = this.currentSignature();
+  }
+
+  onDataChanged(_paths: readonly string[], writer: UiEmbeddedLayoutWriter): void {
+    const next = this.currentSignature();
+    if (next === this.signature) return;
+    writer.replaceChildren([], (target, scoped) => this.compose(target, scoped));
+    this.signature = next;
+  }
+}
+
+/** Generic collection editor mounted either on the owner or its private record. */
 export class EntryCollectionEditorEmbedded extends EntryComponent {
   private signature = '';
 
@@ -617,6 +691,9 @@ export class EntryCollectionEditorEmbedded extends EntryComponent {
           kind: `field-${metadata.type}`,
           entityKey: draft.entityKey,
           collectionItem: true,
+          ownedRelationshipKey: this.definition.ownedRelationshipKey,
+          ownerEntityKey: this.definition.ownerEntityKey,
+          ownedLayoutId: this.definition.ownedLayoutId,
           collectionReference: draft.collectionKey,
           collectionLayoutId: this.definition.collectionLayoutId,
           ...(choices ? { collectionFieldChoices: choices.map((choice) => choice.value) } : {}),
@@ -668,7 +745,8 @@ export abstract class EntryTypedFieldEmbedded extends EntryComponent {
   /** Feature policy comes from the same presentation contract used by NG/EJS. */
   handleAction(event: UiEmbeddedActionEvent): UiEntryFieldToolEffect | null {
     const field = this.definition.field;
-    if (!field || this.definition.collectionItem) return null;
+    if (!field || this.definition.collectionItem || this.definition.ownedRelationshipKey)
+      return null;
     const current = this.context().readData<Record<string, unknown>>() ?? {};
     const state =
       this.context().readStatus<
@@ -735,9 +813,27 @@ export abstract class EntryTypedFieldEmbedded extends EntryComponent {
   handleEvent(event: UiEmbeddedInteractionEvent): UiEmbeddedInteractionResult | null {
     const field = this.definition.field;
     if (!field || (event.type !== 'control-complete' && event.type !== 'focusout')) return null;
-    const state =
-      this.context().readStatus<Record<string, { editable?: boolean; dirty?: boolean }>>() ?? {};
-    if (!state[field]?.editable || (event.type === 'focusout' && !state[field]?.dirty)) return null;
+    const scope = this.definition.ownedRelationshipKey;
+    let state: Readonly<Record<string, { editable?: boolean; dirty?: boolean }>> | undefined;
+    if (scope && !this.definition.collectionItem) {
+      const runtime = this.runtimeCatalogue();
+      const binding = resolveOwnedRecordBinding(
+        this.definition.ownerEntityKey!,
+        scope,
+        (key) =>
+          (runtime
+            ? runtime.entityMetadata(key)
+            : allSysBOMetadata[
+                key as keyof typeof allSysBOMetadata
+              ]) as SysBOMetadata<SysBOEntity> | null,
+      );
+      const resource = this.context().readStatus<UiOwnedRecordResource>();
+      state =
+        binding && resource ? ownedRecordFieldState(binding, resource, runtime)?.fields : undefined;
+    } else
+      state = this.context().readStatus<Record<string, { editable?: boolean; dirty?: boolean }>>();
+    if (!state?.[field]?.editable || (event.type === 'focusout' && !state[field]?.dirty))
+      return null;
     const current = this.context().readData<Record<string, unknown>>() ?? {};
     const value = current[field];
     const behavior = this.fieldBehavior();

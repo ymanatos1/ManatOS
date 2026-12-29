@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import {
   prepareSysBOCreateDefaults,
   allSysBOMetadata,
+  ownedRecordForeignKeys,
   allManatOSSubsystemMetadata,
   relationshipForField,
   relationshipCandidateMatches,
@@ -20,6 +21,7 @@ import {
   type RecordSavingOperations,
   ForbiddenAppError,
   type RecordSavingResult,
+  type OwnedRecordProjections,
   ValidationAppError,
   NotFoundError,
 } from '@manatos/shared/modern';
@@ -37,9 +39,9 @@ import {
   referenceTargetCandidates,
 } from './reference-policy.js';
 import {
-  saveOrdinaryRecord,
   recordSavingRevision,
   persistRecordValues,
+  preflightRecordValues,
   savingExtensionCollections,
   assertOrdinarySavingValue,
   type OrdinaryRecordSavingOwner,
@@ -54,9 +56,16 @@ import {
 } from './runtime-record-projection.js';
 import {
   relatedCollectionRevisionState,
-  saveRelatedCollections,
+  createSavingEffects,
+  stagePlannedRecordDeletion,
+  confirmSavingEffects,
+  type RecordDeletionAccess,
   type RecordSavingCollectionAccess,
 } from './related-collection-saving.js';
+import { saveOrdinaryRecord } from './independent-record-saving.js';
+import { ownedRecordRevisionState } from './owned-record-revision.js';
+import { assertNoOwnedRecordInputs } from './owned-record-ownership.js';
+import type { OwnedRecordSavingAccess } from './owned-record-saving.js';
 import { saveInverseReferences, type InverseReferenceWriter } from './inverse-reference-saving.js';
 import { sanitize } from './public-record.js';
 import {
@@ -85,7 +94,10 @@ import { DataStoreEntityResolver } from '../relationships/entity-resolver.js';
 import {
   RelationshipIntegrityService,
   type DeleteImpactPlan,
+  type DeleteImpactVisibility,
   type RelatedDeleteAuthorization,
+  type SavingDeleteRecord,
+  savingDeleteKey,
 } from '../relationships/integrity-service.js';
 
 export interface AggregateCommitInput {
@@ -99,13 +111,20 @@ export interface AggregateCommitResult<T extends SysBOEntity> {
   idMap: Record<string, string>;
 }
 
-interface RecordSavingAccess<T extends SysBOEntity> {
+export interface RecordSavingAccess<T extends SysBOEntity> {
   authorizeRead: OrdinaryRecordSavingOwner<T>['authorizeRead'];
   authorizeWrite?: OrdinaryRecordSavingOwner<T>['authorizeWrite'];
   persist?: OrdinaryRecordSavingOwner<T>['persist'];
   inverseWriter?: InverseReferenceWriter;
   authorizeReference?: (key: string, record: SysBOEntity) => Promise<void>;
   authorizeOperation?: RecordSavingOperationAuthority;
+  /** A transaction-local, exact managed endpoint admission; not an Entity grant. */
+  authorizeScopedReference?: (
+    key: string,
+    record: SysBOEntity,
+    relationship: ManatOSRelationshipMetadata,
+    source: Readonly<Record<string, unknown>>,
+  ) => boolean;
 }
 
 /**
@@ -359,11 +378,15 @@ export class GenericSysBOService<T extends SysBOEntity> {
         return !field || !isRecordScopedCalculation(field);
       }),
     );
+    const related = relatedCollectionRevisionState(this.store, this.metadata.key, record);
+    const owned = ownedRecordRevisionState(this.store, this.metadata.key, String(record.id));
     return recordSavingRevision(
       this.metadata.key,
       apiContextRuntime.currentPlatformId(),
       revisionRecord,
-      relatedCollectionRevisionState(this.store, this.metadata.key, record),
+      // Preserve the established revision exactly for Entries with no
+      // effective owned relationship (including inactive subsystems).
+      owned === undefined ? related : { related, owned },
     );
   }
 
@@ -375,38 +398,64 @@ export class GenericSysBOService<T extends SysBOEntity> {
     access: RecordSavingAccess<T> & {
       persist: OrdinaryRecordSavingOwner<T>['persist'];
       collectionAccess?: RecordSavingCollectionAccess;
+      /** Supplied only by an owner with a complete owned-aware Loading and
+       * revision contract. Ordinary callers cannot admit private writes. */
+      ownedRecordAccess?: Omit<OwnedRecordSavingAccess, 'services'> & {
+        readonly readOwnedRecords: (
+          root: T,
+          keys: readonly string[],
+        ) => Promise<OwnedRecordProjections>;
+      };
       readRelatedCollections?: OrdinaryRecordSavingOwner<T>['readRelatedCollections'];
       committedCreate?: NonNullable<OrdinaryRecordSavingOwner<T>['committedCreate']>;
     },
   ): Promise<RecordSavingResult> {
-    const { collectionAccess, readRelatedCollections, inverseWriter, authorizeOperation } = access;
+    const {
+      collectionAccess,
+      ownedRecordAccess,
+      readRelatedCollections,
+      inverseWriter,
+      authorizeOperation,
+    } = access;
+    if (
+      ownedRecordAccess &&
+      (!collectionAccess || !access.authorizeWrite || !access.authorizeReference)
+    )
+      throw new ValidationAppError(
+        'Owned record Saving requires the complete ordinary Save authority.',
+      );
     const owner = this.recordSavingOwner(actor, access);
     return saveOrdinaryRecord<T>(
       this.store,
       {
         ...owner,
         revision: (record) => this.savingRevision(record),
-        ...(collectionAccess
-          ? {
-              applyRelatedCollections: (record, collections, submission) =>
-                saveRelatedCollections(
-                  this.store,
-                  this.metadata.key,
-                  record as unknown as Record<string, unknown>,
-                  collections,
-                  actor,
-                  collectionAccess,
-                  submission,
-                  inverseWriter,
-                  authorizeOperation,
-                ),
-            }
-          : {}),
         ...(readRelatedCollections ? { readRelatedCollections } : {}),
         ...(access.committedCreate ? { committedCreate: access.committedCreate } : {}),
       },
       payload,
       actor,
+      collectionAccess
+        ? {
+            collections: collectionAccess,
+            ...(inverseWriter ? { inverseWriter } : {}),
+            ...(authorizeOperation ? { authorizeOperation } : {}),
+            ...(ownedRecordAccess
+              ? {
+                  owned: {
+                    access: {
+                      authorization: ownedRecordAccess.authorization,
+                      subject: ownedRecordAccess.subject,
+                      services: collectionAccess.services,
+                    },
+                    read: ownedRecordAccess.readOwnedRecords,
+                    rootWithReferenceAuthority: (authorizeScopedReference) =>
+                      this.recordSavingOwner(actor, { ...access, authorizeScopedReference }),
+                  },
+                }
+              : {}),
+          }
+        : undefined,
     );
   }
 
@@ -415,6 +464,13 @@ export class GenericSysBOService<T extends SysBOEntity> {
     Record<string, RecordSavingOperationHandler<T>>
   > {
     return {};
+  }
+
+  /** Specialized services may validate their final domain state at Save
+   * confirmation, after dependent writes and deletions in the same transaction.
+   * No additional domain validation is needed for ordinary generic entities. */
+  protected async validateSavingDomainState(_record: Readonly<T>): Promise<void> {
+    void _record;
   }
 
   private recordSavingOwner(
@@ -428,6 +484,7 @@ export class GenericSysBOService<T extends SysBOEntity> {
       inverseWriter,
       authorizeReference,
       authorizeOperation,
+      authorizeScopedReference,
     } = access;
     const platformId = apiContextRuntime.currentPlatformId();
     const effective = apiContextRuntime.entityMetadata(this.metadata.key);
@@ -440,6 +497,7 @@ export class GenericSysBOService<T extends SysBOEntity> {
           relationship: ManatOSRelationshipMetadata,
           source: Readonly<Record<string, unknown>>,
         ) => {
+          if (authorizeScopedReference?.(key, record, relationship, source)) return;
           if (
             actor.source === 'user' &&
             (this.store.permitsPendingPlatformRecord(actor.userId, key, record.id, 'reference') ||
@@ -597,6 +655,7 @@ export class GenericSysBOService<T extends SysBOEntity> {
           changes,
           authorizeSavingReference,
         );
+        await this.validateSavingDomainState(record as unknown as T);
       },
       ...(inverseWriter
         ? {
@@ -644,6 +703,23 @@ export class GenericSysBOService<T extends SysBOEntity> {
         : this.create(values as SysBOCreateInput<T>, actor, true);
     if (update) return update(current.id, values, actor, true, true);
     return this.update(current.id, values as SysBOUpdateInput<T>, actor, true, true);
+  }
+
+  /** Same admission as persistRelatedRecord, without touching storage or resources. */
+  async preflightRelatedRecord(
+    before: T | null,
+    values: Readonly<Record<string, unknown>>,
+    managedValues: Readonly<Record<string, unknown>>,
+    actor: AuditActor,
+    access: RecordSavingAccess<T>,
+  ): Promise<void> {
+    await preflightRecordValues(
+      this.store,
+      this.recordSavingOwner(actor, access),
+      before,
+      values,
+      managedValues,
+    );
   }
 
   /** The parent owns the Save transaction and the authorization boundary. */
@@ -800,6 +876,7 @@ export class GenericSysBOService<T extends SysBOEntity> {
    * uniqueness constraints.
    */
   async create(input: SysBOCreateInput<T>, actor: AuditActor, preparedValues = false): Promise<T> {
+    if (!preparedValues) assertNoOwnedRecordInputs(this.metadata, input as Record<string, unknown>);
     return this.store.executeTransaction(() =>
       operationContext.run(
         `Create ${this.metadata.label} in data store`,
@@ -856,6 +933,8 @@ export class GenericSysBOService<T extends SysBOEntity> {
     skipUnchangedWrite = false,
     preparedValues = false,
   ): Promise<T> {
+    if (!preparedValues)
+      assertNoOwnedRecordInputs(this.metadata, changes as Record<string, unknown>);
     return this.store.executeTransaction(() =>
       operationContext.run(
         `Update ${this.metadata.label} in data store`,
@@ -1290,7 +1369,10 @@ export class GenericSysBOService<T extends SysBOEntity> {
   async commitAggregate(
     input: AggregateCommitInput,
     actor: AuditActor,
-    authorizeRelatedDeletion?: (root: T) => RelatedDeleteAuthorization | undefined,
+    authorizeRelatedDeletion?: (
+      root: T,
+    ) => RelatedDeleteAuthorization | undefined | Promise<RelatedDeleteAuthorization | undefined>,
+    ownedDeletionAccess?: RecordDeletionAccess,
   ): Promise<AggregateCommitResult<T>> {
     const identityField = String(input.identityField || 'id');
     const current = input.entries.map((row) => ({ ...row }));
@@ -1342,7 +1424,8 @@ export class GenericSysBOService<T extends SysBOEntity> {
       return this.normalizeFields(values);
     };
 
-    return this.store.executeTransaction(() =>
+    const deletionRoots = deletedIds.map((id) => ({ objectKey: this.metadata.key, id }));
+    return this.executeLifecycleTransaction(deletionRoots, actor, () =>
       operationContext.run(`Commit ${this.metadata.label} aggregate`, async (scope) => {
         scope.addContext({
           created: draftRows.length,
@@ -1356,11 +1439,15 @@ export class GenericSysBOService<T extends SysBOEntity> {
         // happen to be processed in the wrong order. Repository uniqueness stays
         // enabled throughout; all stages share this datastore transaction.
         const deletedIdSet = new Set(deletedIds);
+        const ownedFields = ownedRecordForeignKeys(this.metadata);
+        // Keep private endpoints attached until the complete deletion closure
+        // has been planned. Releasing a unique owned FK here would orphan it.
         const exclusiveFields = Object.values(this.metadata.fieldDefinition)
           .filter(
             (field) =>
               field.unique === true &&
               field.persistent !== false &&
+              !ownedFields.has(field.key) &&
               Boolean(relationshipForField(this.metadata, field.key)),
           )
           .map((field) => field.key);
@@ -1490,46 +1577,63 @@ export class GenericSysBOService<T extends SysBOEntity> {
         // Delete members removed from the working aggregate after reparenting
         // and updates have already been applied. Relationship policies remain
         // authoritative for every deletion.
-        // Delete dependents before their referenced records, independent of
-        // original row order. A queue avoids recursion for deep aggregates.
-        const deletions = deletedIdSet;
-        const blocked = new Map(deletedIds.map((id) => [id, 0]));
-        const references = new Map<string, string[]>();
-        const collection = this.store.collectionForObjectKey(this.metadata.key);
-        for (const id of deletedIds) {
-          const record = collection?.get(id);
-          if (!record) continue;
-          for (const field of sameEntityReferenceFields) {
-            const target = record[field];
-            if (typeof target !== 'string' || !deletions.has(target)) continue;
-            blocked.set(target, (blocked.get(target) ?? 0) + 1);
-            references.set(id, [...(references.get(id) ?? []), target]);
+        const finishAggregate = async () => {
+          await this.validateAggregateFinalState(actor);
+          await this.refreshPersistedCalculatedCollection();
+        };
+        const integrity = new RelationshipIntegrityService(this.store);
+        if (integrity.planOwnedLifecycleDeletion(deletionRoots)) {
+          for (const id of deletedIds) {
+            const root = await this.repository.getById(id);
+            if (!root) throw new NotFoundError(this.metadata.label, id);
+            await authorizeRelatedDeletion?.(root);
           }
-        }
-        const ready = deletedIds.filter((id) => blocked.get(id) === 0);
-        let deleted = 0;
-        while (ready.length) {
-          const id = ready.pop()!;
-          const root = await this.repository.getById(id);
-          await new RelationshipIntegrityService(this.store).applyDeletePolicies(
-            this.metadata.key,
-            id,
-            root ? authorizeRelatedDeletion?.(root) : undefined,
+          await this.deleteOwnedLifecycle(
+            deletionRoots,
+            actor,
+            ownedDeletionAccess,
+            finishAggregate,
           );
-          this.store.deleteRecordExtensions(this.metadata.key, id);
-          await this.repository.delete(id, actor);
-          deleted += 1;
-          for (const target of references.get(id) ?? []) {
-            const remaining = (blocked.get(target) ?? 1) - 1;
-            blocked.set(target, remaining);
-            if (remaining === 0) ready.push(target);
+        } else {
+          // Delete dependents before their referenced records, independent of
+          // original row order. A queue avoids recursion for deep aggregates.
+          const deletions = deletedIdSet;
+          const blocked = new Map(deletedIds.map((id) => [id, 0]));
+          const references = new Map<string, string[]>();
+          const collection = this.store.collectionForObjectKey(this.metadata.key);
+          for (const id of deletedIds) {
+            const record = collection?.get(id);
+            if (!record) continue;
+            for (const field of sameEntityReferenceFields) {
+              const target = record[field];
+              if (typeof target !== 'string' || !deletions.has(target)) continue;
+              blocked.set(target, (blocked.get(target) ?? 0) + 1);
+              references.set(id, [...(references.get(id) ?? []), target]);
+            }
           }
+          const ready = deletedIds.filter((id) => blocked.get(id) === 0);
+          let deleted = 0;
+          while (ready.length) {
+            const id = ready.pop()!;
+            const root = await this.repository.getById(id);
+            await new RelationshipIntegrityService(this.store).applyDeletePolicies(
+              this.metadata.key,
+              id,
+              root ? await authorizeRelatedDeletion?.(root) : undefined,
+            );
+            this.store.deleteRecordExtensions(this.metadata.key, id);
+            await this.repository.delete(id, actor);
+            deleted += 1;
+            for (const target of references.get(id) ?? []) {
+              const remaining = (blocked.get(target) ?? 1) - 1;
+              blocked.set(target, remaining);
+              if (remaining === 0) ready.push(target);
+            }
+          }
+          if (deleted !== deletions.size)
+            throw new Error(`Aggregate ${this.metadata.label} contains cyclic deletions.`);
+          await finishAggregate();
         }
-        if (deleted !== deletions.size)
-          throw new Error(`Aggregate ${this.metadata.label} contains cyclic deletions.`);
-
-        await this.validateAggregateFinalState(actor);
-        await this.refreshPersistedCalculatedCollection();
         const finalIds: string[] = current
           .map((row) => {
             const id = String(row[identityField] ?? '');
@@ -1546,6 +1650,76 @@ export class GenericSysBOService<T extends SysBOEntity> {
         return { items, idMap };
       }),
     );
+  }
+
+  /** Standalone owned Delete uses the existing resource journal. Nested
+   * operations join their enclosing transaction; an unjournaled resource
+   * deletion is rejected before mutation by the planned executor. */
+  private async executeLifecycleTransaction<R>(
+    roots: readonly SavingDeleteRecord[],
+    actor: AuditActor,
+    execute: () => Promise<R>,
+  ): Promise<R> {
+    if (
+      actor.userId &&
+      !this.store.hasActiveTransaction() &&
+      !this.store.hasExplicitTransaction() &&
+      new RelationshipIntegrityService(this.store).planOwnedLifecycleDeletion(roots)
+    )
+      return this.store.executeJournaledTransaction(actor.userId, execute);
+    return this.store.executeTransaction(execute);
+  }
+
+  /** Replan inside the transaction. The exact owned target and its children
+   * derive cleanup authority only from the authorized deletion of their owner. */
+  private async deleteOwnedLifecycle(
+    roots: readonly SavingDeleteRecord[],
+    actor: AuditActor,
+    suppliedAccess?: RecordDeletionAccess,
+    finishAggregate?: () => Promise<void>,
+  ): Promise<void> {
+    if (actor.source === 'user' && !suppliedAccess)
+      throw new ForbiddenAppError(
+        'Owned record deletion requires authenticated deletion authority.',
+      );
+    const plan = new RelationshipIntegrityService(this.store).planSavingDeletes(roots);
+    const services = new Map(suppliedAccess?.services);
+    services.set(this.metadata.key, this as unknown as GenericSysBOService<SysBOEntity>);
+    // Use existing registered services whenever available. Private cleanup is
+    // also required in inactive subsystems, and can use their physical repo.
+    // Unrelated unsupported services must not silently acquire a writer.
+    for (const target of plan.records) {
+      if (services.has(target.objectKey) || !plan.ownedCleanupKeys.has(savingDeleteKey(target)))
+        continue;
+      const metadata = allSysBOMetadata[target.objectKey] as SysBOMetadata<SysBOEntity> | undefined;
+      const repository = this.store.repositoryForObjectKey(target.objectKey);
+      if (metadata && repository)
+        services.set(target.objectKey, new GenericSysBOService(this.store, repository, metadata));
+    }
+    const access: RecordDeletionAccess = suppliedAccess
+      ? { ...suppliedAccess, services }
+      : {
+          services,
+          authorize: async () => {
+            throw new ForbiddenAppError('Additional dependent deletion requires authorization.');
+          },
+        };
+    // Authorize every explicit root independently, not merely the closure.
+    for (const root of roots) {
+      const row = await services.get(root.objectKey)?.get(root.id);
+      if (!row) throw new NotFoundError(this.metadata.label, root.id);
+      if (suppliedAccess) await access.authorize('delete', root.objectKey, row);
+    }
+    const effects = createSavingEffects();
+    await stagePlannedRecordDeletion(
+      this.store,
+      plan,
+      new Set(roots.map(savingDeleteKey)),
+      actor,
+      access,
+      effects,
+    );
+    await confirmSavingEffects(access, effects, finishAggregate);
   }
 
   /** Inspect canonical resource descriptors, including inactive-platform extensions. */
@@ -1594,8 +1768,12 @@ export class GenericSysBOService<T extends SysBOEntity> {
   }
 
   /** Preview relationship-driven consequences before deleting this record. */
-  deleteImpact(id: string): DeleteImpactPlan {
-    return new RelationshipIntegrityService(this.store).previewDelete(this.metadata.key, id);
+  deleteImpact(id: string, canRead?: DeleteImpactVisibility): DeleteImpactPlan {
+    return new RelationshipIntegrityService(this.store).previewDelete(
+      this.metadata.key,
+      id,
+      canRead,
+    );
   }
 
   /**
@@ -1606,7 +1784,10 @@ export class GenericSysBOService<T extends SysBOEntity> {
   async delete(
     id: string,
     actor: AuditActor,
-    authorizeRelatedDeletion?: (root: T) => RelatedDeleteAuthorization | undefined,
+    authorizeRelatedDeletion?: (
+      root: T,
+    ) => RelatedDeleteAuthorization | undefined | Promise<RelatedDeleteAuthorization | undefined>,
+    ownedDeletionAccess?: RecordDeletionAccess,
   ): Promise<void> {
     const existing = await this.repository.getById(id);
     const resources = existing
@@ -1624,7 +1805,9 @@ export class GenericSysBOService<T extends SysBOEntity> {
           })
       : [];
 
-    await this.store.executeTransaction(() =>
+    const roots = [{ objectKey: this.metadata.key, id }];
+    let usedOwnedLifecycle = false;
+    await this.executeLifecycleTransaction(roots, actor, () =>
       operationContext.run(
         `Delete ${this.metadata.label} from data store`,
 
@@ -1635,17 +1818,22 @@ export class GenericSysBOService<T extends SysBOEntity> {
           });
 
           const root = await this.repository.getById(id);
-          await new RelationshipIntegrityService(this.store).applyDeletePolicies(
-            this.metadata.key,
-            id,
-            root ? authorizeRelatedDeletion?.(root) : undefined,
-          );
+          const integrity = new RelationshipIntegrityService(this.store);
+          const relatedAuthority = root ? await authorizeRelatedDeletion?.(root) : undefined;
+          if (integrity.planOwnedLifecycleDeletion(roots)) {
+            await this.deleteOwnedLifecycle(roots, actor, ownedDeletionAccess);
+            usedOwnedLifecycle = true;
+            return;
+          }
+          await integrity.applyDeletePolicies(this.metadata.key, id, relatedAuthority);
           this.store.deleteRecordExtensions(this.metadata.key, id);
           await this.repository.delete(id, actor);
         },
       ),
     );
 
+    // Owned deletion has already registered every resource in the journal.
+    if (usedOwnedLifecycle) return;
     // Keep resources intact until the enclosing transaction commits.
     await Promise.all(
       resources.map(({ field, pictures }) =>

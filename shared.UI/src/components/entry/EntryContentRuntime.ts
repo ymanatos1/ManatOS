@@ -33,6 +33,8 @@ import {
   isRecordSavingField,
   isPermissionReportRows,
   resolveRelatedCollectionWriteBinding,
+  resolveOwnedRecordBinding,
+  type SysBOUIRelatedCollectionMetadata,
   isOwnerCollectionWriteBinding,
   type RelatedCollectionWriteBinding,
   assertRecordSavingOperations,
@@ -112,20 +114,61 @@ import {
 } from '../picture/PictureEditor.js';
 import { normalizeUiFieldEditValue } from '../fields/field-types.js';
 import {
+  collectionChildIdentityState,
   collectionItemBinding,
   collectionItemDraftModified,
   collectionItemMembers,
   createCollectionItemDraft,
   editCollectionItemField,
   prepareCollectionItemAcceptance,
+  prepareCollectionItemRemoval,
+  type CollectionChildIdentityState,
   type UiCollectionItemDraft,
 } from './CollectionItemEditor.js';
+
+import {
+  decodeOwnedRecordResources,
+  ownedRecordsModified,
+  ownedRecordModified,
+  ownedRecordDraftFields,
+  ownedRecordSavingIntent,
+  ownedRecordFieldState,
+  ownedRecordCollections,
+  editOwnedRecordField,
+  initializeOwnedRecord,
+  resetOwnedRecord,
+  type UiOwnedRecordResource,
+  unavailableOwnedRecords,
+  type UiOwnedRecordResources,
+} from './OwnedRecordEditor.js';
+
+/** Recovery carries only authorized input deltas, exact membership evidence
+ * and local editor identity. Fresh Rich GET supplies the actual read projection. */
+interface OwnedRecoveryCollection extends CollectionChildIdentityState {
+  readonly key: string;
+  readonly baseline: readonly Readonly<Record<string, unknown>>[];
+  readonly pendingRows?: readonly Readonly<Record<string, unknown>>[];
+}
+type RecoveryItem = Pick<
+  UiCollectionItemDraft,
+  'collectionKey' | 'entityKey' | 'itemKey' | 'original' | 'current' | 'issue'
+>;
+interface OwnedRecoveryResource {
+  readonly key: string;
+  readonly entityKey: string;
+  readonly originalId: string | null;
+  readonly present: boolean;
+  readonly fields: Readonly<Record<string, unknown>>;
+  readonly collections: readonly OwnedRecoveryCollection[];
+  readonly draft?: RecoveryItem;
+}
 
 interface EntryContentHost extends UiSurfaceContentContext<UiEntryLevel> {
   /** Native storage owns typed item Fields, never business admission. */
   setCollectionItemDraft?(
     draft: UiCollectionItemDraft | null,
     metadata?: SysBOMetadata<SysBOEntity>,
+    ownedRelationshipKey?: string,
   ): void;
 }
 
@@ -194,6 +237,8 @@ export interface UiEntryLevel {
       Record<string, 'unavailable' | 'unauthorized' | 'partial'>
     >;
     readonly imageVariants: Readonly<Record<string, unknown>>;
+    /** Private singular records, addressed by admitted relationship key. */
+    readonly ownedRecords?: UiOwnedRecordResources;
     readonly relatedCollections?: Readonly<
       Record<
         string,
@@ -202,6 +247,10 @@ export interface UiEntryLevel {
           references: Readonly<Record<string, readonly Readonly<Record<string, unknown>>[]>>;
           /** Complete intended membership, separate from the loaded projection. */
           pendingRows?: readonly Readonly<Record<string, unknown>>[];
+          /** Direct-child identities, in pending row order; not submitted with record values. */
+          pendingRowKeys?: readonly string[];
+          /** Next owner-local identity sequence; never a persisted record ID. */
+          nextItemSequence?: number;
           /** Original membership retained solely as evidence of a blocked draft.
            * The rows and references above always represent the latest authorized read. */
           draftBaselineRows?: readonly Readonly<Record<string, unknown>>[];
@@ -384,6 +433,8 @@ export class UiEntryContentRuntime {
     version: number;
     current: UiEntryLevel['data']['current'];
     action: 'recover' | 'confirm';
+    /** Authorization invalidation retired private draft data, not the Save receipt. */
+    ownedDraftRetired?: boolean;
   } | null = null;
   constructor(
     private readonly host: EntryContentHost,
@@ -1005,9 +1056,25 @@ export class UiEntryContentRuntime {
       .sort(([a], [b]) => a.localeCompare(b))
       .flatMap(([key, collection]) => {
         try {
-          const { pendingRows, draftBaselineRows } = collection;
-          if (draftBaselineRows !== undefined)
+          const { pendingRows, draftBaselineRows, pendingRowKeys, nextItemSequence } = collection;
+          if (draftBaselineRows !== undefined || this.childProtectedOperations.has(key))
             throw new Error('Entry recovery collection baseline blocked');
+          const directChildren =
+            (pendingRows !== undefined ||
+              pendingRowKeys !== undefined ||
+              nextItemSequence !== undefined) &&
+            this.collectionWriteBinding(key)?.policy.kind === 'children';
+          if (
+            (directChildren && pendingRows !== undefined) ||
+            pendingRowKeys !== undefined ||
+            nextItemSequence !== undefined
+          ) {
+            if (!directChildren) throw new Error('Entry recovery collection identity unavailable');
+            collectionChildIdentityState(pendingRows ?? null, 1, {
+              pendingRowKeys,
+              nextItemSequence,
+            });
+          }
           const changed = pendingRows !== undefined || collectionItemDraft?.collectionKey === key;
           const baseline = changed
             ? this.recoveryCollectionBaseline(key, collection.rows, pendingRows)
@@ -1021,6 +1088,8 @@ export class UiEntryContentRuntime {
             sortDirection: collection.sortDirection,
             baseline,
             pendingRows,
+            ...(pendingRowKeys === undefined ? {} : { pendingRowKeys }),
+            ...(nextItemSequence === undefined ? {} : { nextItemSequence }),
           };
           assertUiRecoveryValue(projection);
           Object.assign(
@@ -1049,13 +1118,12 @@ export class UiEntryContentRuntime {
         : undefined;
     if (draft) {
       try {
-        const definition =
-          this.runtime?.entityMetadata(draft.entityKey) ??
-          allSysBOMetadata[draft.entityKey as keyof typeof allSysBOMetadata];
+        const itemBinding = collectionItemBinding(this.collectionWriteBinding(draft.collectionKey));
         if (
-          !definition ||
+          !itemBinding ||
+          itemBinding.target.key !== draft.entityKey ||
           [...Object.keys(draft.original), ...Object.keys(draft.current)].some(
-            (field) => definition.fieldDefinition[field]?.sensitive,
+            (field) => !itemBinding.inputFields.includes(field),
           )
         )
           throw new Error('Sensitive collection item');
@@ -1073,6 +1141,7 @@ export class UiEntryContentRuntime {
       }
     }
     if (collectionItemDraft && !draft) partial = true;
+    const ownedRecords = this.captureOwnedRecordRecovery();
     if (partial) {
       // Derived outputs are recalculated from retained input changes.
       for (let index = fields.length - 1; index >= 0; index--)
@@ -1090,11 +1159,13 @@ export class UiEntryContentRuntime {
         fields.length ||
         renderer?.inputs.length ||
         collections.some((item) => item.pendingRows !== undefined) ||
-        draft
+        draft ||
+        ownedRecords.length
           ? this.recordRevision
           : null,
       fields: fields as unknown as UiRecoveryValue,
       collections: collections as unknown as UiRecoveryValue,
+      ...(ownedRecords.length ? { ownedRecords: ownedRecords as unknown as UiRecoveryValue } : {}),
       draft: draft as unknown as UiRecoveryValue,
       resources: resources as unknown as UiRecoveryRecord,
     };
@@ -1106,15 +1177,23 @@ export class UiEntryContentRuntime {
     key: string,
     rows: readonly Readonly<Record<string, unknown>>[],
     pending: readonly Readonly<Record<string, unknown>>[] | undefined,
+    relationshipKey?: string,
   ) {
-    const binding = this.collectionWriteBinding(key);
+    const scope = relationshipKey === undefined ? null : this.ownedBinding(relationshipKey);
+    const binding =
+      relationshipKey === undefined
+        ? this.collectionWriteBinding(key)
+        : scope
+          ? this.ownedCollections(scope).get(key)?.binding
+          : null;
     if (!binding) throw new Error('Entry recovery collection is unavailable');
     const target = binding.policy.kind === 'junction' ? binding.target : binding.source;
     if (!target) throw new Error('Entry recovery collection target is unavailable');
     const fields = new Set(['id']);
-    for (const field of binding.policy.kind === 'junction'
-      ? (binding.policy.resolveOrCreate?.inputFields ?? [])
-      : [])
+    for (const field of collectionItemBinding(binding)?.inputFields ??
+      (binding.policy.kind === 'junction'
+        ? (binding.policy.resolveOrCreate?.inputFields ?? [])
+        : []))
       fields.add(field);
     for (const row of pending ?? []) for (const field of Object.keys(row)) fields.add(field);
     for (const field of fields)
@@ -1132,6 +1211,244 @@ export class UiEntryContentRuntime {
           .map((field) => [field, row[field]]),
       ),
     );
+  }
+
+  /** Owned recovery is all-or-nothing. A partially captured private membership
+   * could turn a later replacement into deletion, so block incomplete capture. */
+  private captureOwnedRecordRecovery(): OwnedRecoveryResource[] {
+    return Object.entries(this.level.data.ownedRecords ?? {})
+      .sort(([a], [b]) => a.localeCompare(b))
+      .flatMap(([key, resource]) => {
+        if (!ownedRecordModified(resource) && !resource.collectionItemDraft) return [];
+        const scope = this.ownedBinding(key);
+        if (
+          !scope ||
+          resource.status !== 'ready' ||
+          !resource.writeAllowed ||
+          resource.entityKey !== scope.target.key ||
+          (resource.original !== null && typeof resource.original.id !== 'string')
+        )
+          throw new Error('Private record recovery unavailable.');
+        const collections: OwnedRecoveryCollection[] = [];
+        for (const [collectionKey, collection] of Object.entries(
+          resource.current ? resource.relatedCollections : {},
+        ).sort(([a], [b]) => a.localeCompare(b))) {
+          const { pendingRows, pendingRowKeys, nextItemSequence } = collection;
+          if (
+            pendingRows === undefined &&
+            nextItemSequence === undefined &&
+            resource.collectionItemDraft?.collectionKey !== collectionKey
+          )
+            continue;
+          const binding = collectionItemBinding(
+            this.ownedCollections(scope).get(collectionKey)?.binding ?? null,
+          );
+          if (
+            !binding ||
+            binding.kind !== 'children' ||
+            !collection.complete ||
+            collection.loading ||
+            collection.error ||
+            collection.writeAllowed !== true ||
+            collection.draftBaselineRows !== undefined
+          )
+            throw new Error('Private collection recovery unavailable.');
+          if (
+            pendingRows !== undefined ||
+            nextItemSequence !== undefined ||
+            pendingRowKeys !== undefined
+          )
+            collectionChildIdentityState(pendingRows ?? null, 1, {
+              pendingRowKeys,
+              nextItemSequence,
+            });
+          collectionItemMembers(binding, collection.rows, pendingRows, pendingRowKeys);
+          collections.push({
+            key: collectionKey,
+            baseline: this.recoveryCollectionBaseline(
+              collectionKey,
+              collection.rows,
+              pendingRows,
+              key,
+            ),
+            ...(pendingRows === undefined ? {} : { pendingRows }),
+            ...(pendingRowKeys === undefined ? {} : { pendingRowKeys }),
+            ...(nextItemSequence === undefined ? {} : { nextItemSequence }),
+          });
+        }
+        let draft: RecoveryItem | undefined;
+        if (resource.collectionItemDraft) {
+          const item = resource.collectionItemDraft;
+          const binding = collectionItemBinding(
+            this.ownedCollections(scope).get(item.collectionKey)?.binding ?? null,
+          );
+          if (
+            !binding ||
+            binding.target.key !== item.entityKey ||
+            !collections.some((collection) => collection.key === item.collectionKey) ||
+            [...Object.keys(item.original), ...Object.keys(item.current)].some(
+              (field) => !binding.inputFields.includes(field),
+            )
+          )
+            throw new Error('Private collection item recovery unavailable.');
+          draft = {
+            collectionKey: item.collectionKey,
+            entityKey: item.entityKey,
+            itemKey: item.itemKey,
+            original: item.original,
+            current: item.current,
+            ...(item.issue ? { issue: item.issue } : {}),
+          };
+        }
+        const projection: OwnedRecoveryResource = {
+          key,
+          entityKey: scope.target.key,
+          originalId: resource.original ? String(resource.original.id) : null,
+          present: resource.current !== null,
+          fields: ownedRecordDraftFields(scope, resource),
+          collections,
+          ...(draft ? { draft } : {}),
+        };
+        assertUiRecoveryValue(projection);
+        return [projection];
+      });
+  }
+
+  /** Replay the same presence, Field and collection edit commands as the live
+   * editor. The server-issued root revision already covers hidden membership;
+   * never install old private records or projections from a recovery package. */
+  private restoreOwnedRecordRecovery(
+    items: readonly OwnedRecoveryResource[],
+    check: () => void,
+  ): void {
+    if (
+      !Array.isArray(items as unknown) ||
+      new Set(items.map((item) => item.key)).size !== items.length ||
+      items.filter((item) => item.draft !== undefined).length > 1
+    )
+      throw new Error('Invalid private record recovery.');
+    for (const item of items) {
+      check();
+      const scope = this.writableOwnedRecord(item.key);
+      if (
+        !scope ||
+        scope.binding.target.key !== item.entityKey ||
+        (scope.resource.original?.id ?? null) !== item.originalId ||
+        typeof item.present !== 'boolean' ||
+        !item.fields ||
+        typeof item.fields !== 'object' ||
+        Array.isArray(item.fields) ||
+        !Array.isArray(item.collections as unknown) ||
+        new Set(item.collections.map((collection) => collection.key)).size !==
+          item.collections.length ||
+        (!item.present &&
+          (Object.keys(item.fields).length || item.collections.length || item.draft))
+      )
+        throw new Error('Private record recovery baseline changed.');
+      if (!this.setOwnedRecordPresent(item.key, item.present))
+        throw new Error('Private record presence denied.');
+      for (const [field, value] of Object.entries(item.fields)) {
+        const current = this.level.data.ownedRecords?.[item.key]?.current;
+        if (
+          current &&
+          Object.hasOwn(current, field) &&
+          equivalentCalculatedValue(current[field], value)
+        )
+          continue;
+        if (!this.setOwnedRecordField(item.key, field, value))
+          throw new Error('Private record recovery Field denied.');
+      }
+      for (const collection of item.collections) {
+        const current = this.collectionResource(collection.key, item.key);
+        if (
+          !current ||
+          !equivalentCalculatedValue(
+            collection.baseline,
+            this.recoveryCollectionBaseline(
+              collection.key,
+              current.rows,
+              collection.pendingRows,
+              item.key,
+            ),
+          )
+        )
+          throw new Error('Private membership recovery baseline changed.');
+        const identity = {
+          pendingRowKeys: collection.pendingRowKeys,
+          nextItemSequence: collection.nextItemSequence,
+        };
+        if (collection.pendingRows !== undefined) {
+          if (
+            !this.stageRelatedCollectionRows(
+              collection.key,
+              collection.pendingRows,
+              identity,
+              item.key,
+            )
+          )
+            throw new Error('Private membership recovery denied.');
+        } else if (
+          collection.nextItemSequence !== undefined ||
+          collection.pendingRowKeys !== undefined
+        ) {
+          if (!this.writableCollectionBinding(collection.key, true, item.key))
+            throw new Error('Private collection recovery denied.');
+          this.publishCollectionResource(
+            collection.key,
+            {
+              ...current,
+              ...collectionChildIdentityState(null, current.nextItemSequence ?? 1, identity),
+            },
+            item.key,
+          );
+        }
+      }
+      // Restoring an open item must use the native typed Field lifecycle. Defer
+      // until all scoped presence and membership commands are complete below.
+    }
+    const active = items.find((item) => item.draft);
+    if (!active?.draft) return;
+    const { key, draft } = active;
+    if (
+      !this.beginCollectionItem(draft.collectionKey, draft.itemKey, key) ||
+      this.collectionDraft(key)?.entityKey !== draft.entityKey ||
+      !equivalentCalculatedValue(this.collectionDraft(key)?.original, draft.original)
+    )
+      throw new Error('Private item recovery baseline changed.');
+    for (const [field, value] of Object.entries(draft.current)) {
+      const current = this.collectionDraft(key)?.current;
+      if (
+        current &&
+        Object.hasOwn(current, field) &&
+        equivalentCalculatedValue(current[field], value)
+      )
+        continue;
+      if (!this.setCollectionItemField(field, value, key))
+        throw new Error('Private item recovery Field denied.');
+    }
+    if (draft.issue !== undefined) {
+      const binding = collectionItemBinding(
+        this.writableCollectionBinding(draft.collectionKey, true, key),
+      );
+      const collection = this.collectionResource(draft.collectionKey, key);
+      const restored = this.collectionDraft(key);
+      if (
+        !binding ||
+        !collection ||
+        !restored ||
+        prepareCollectionItemAcceptance(
+          binding,
+          restored,
+          collection.rows,
+          collection.pendingRows,
+          this.runtime,
+          collection,
+        ).draft.issue !== draft.issue
+      )
+        throw new Error('Private item recovery issue changed.');
+      this.publishCollectionItemDraft({ ...restored, issue: draft.issue }, binding.target, key);
+    }
+    check();
   }
 
   private validRecoveryJournal(journal: UiEntryFieldHistory, current: unknown): boolean {
@@ -1270,6 +1587,7 @@ export class UiEntryContentRuntime {
               (item) => item.pendingRows !== undefined,
             ) ||
             state.draft !== undefined ||
+            (Array.isArray(state.ownedRecords) && state.ownedRecords.length > 0) ||
             !!renderer?.inputs.length,
         },
       };
@@ -1401,13 +1719,25 @@ export class UiEntryContentRuntime {
       sortDirection?: 'asc' | 'desc';
       baseline?: readonly Readonly<Record<string, unknown>>[];
       pendingRows?: readonly Readonly<Record<string, unknown>>[];
+      pendingRowKeys?: readonly string[];
+      nextItemSequence?: number;
     }>;
     if (new Set(collections.map((item) => item.key)).size !== collections.length)
       throw new Error('Duplicate Entry recovery collection');
     for (const item of collections) {
       check();
-      const { key, baseline, pendingRows, viewKey, page, pageSize, sortField, sortDirection } =
-        item;
+      const {
+        key,
+        baseline,
+        pendingRows,
+        pendingRowKeys,
+        nextItemSequence,
+        viewKey,
+        page,
+        pageSize,
+        sortField,
+        sortDirection,
+      } = item;
       const current = this.level.data.relatedCollections?.[key];
       if (
         !current ||
@@ -1418,8 +1748,28 @@ export class UiEntryContentRuntime {
           ))
       )
         throw new Error('Entry recovery collection baseline changed');
-      if (pendingRows !== undefined && !this.setRelatedCollectionRows(key, pendingRows))
-        throw new Error('Entry recovery collection denied');
+      const identity =
+        pendingRowKeys !== undefined || nextItemSequence !== undefined
+          ? { pendingRowKeys, nextItemSequence }
+          : undefined;
+      if (pendingRows !== undefined) {
+        if (
+          baseline === undefined ||
+          (this.collectionWriteBinding(key)?.policy.kind === 'children' && !identity) ||
+          pendingRows.some((row) => Object.hasOwn(row, RECORD_SAVING_CHILD_OPERATIONS)) ||
+          !this.stageRelatedCollectionRows(key, pendingRows, identity)
+        )
+          throw new Error('Entry recovery collection denied');
+      } else if (identity) {
+        if (this.collectionWriteBinding(key)?.policy.kind !== 'children')
+          throw new Error('Entry recovery collection identity unavailable');
+        const restored = collectionChildIdentityState(
+          null,
+          current.nextItemSequence ?? 1,
+          identity,
+        );
+        this.setOwned(`data.relatedCollections.${key}`, { ...current, ...restored });
+      }
       if (viewKey !== undefined && viewKey !== current.viewKey) this.setRelatedView(key, viewKey);
       const collection = uiEntryRelatedCollection(
         this.entityKey,
@@ -1456,6 +1806,16 @@ export class UiEntryContentRuntime {
         });
       }
     }
+    if (state.ownedRecords !== undefined) {
+      const ownedRecords = state.ownedRecords as unknown as readonly OwnedRecoveryResource[];
+      if (
+        !Array.isArray(ownedRecords) ||
+        (ownedRecords.length && this.recordId !== 'new' && state.revision === null) ||
+        (state.draft !== undefined && ownedRecords.some((item) => item.draft))
+      )
+        throw new Error('Invalid private record recovery baseline.');
+      this.restoreOwnedRecordRecovery(ownedRecords, check);
+    }
     if (state.draft !== undefined) {
       const draft = state.draft as unknown as Pick<
         UiCollectionItemDraft,
@@ -1467,9 +1827,19 @@ export class UiEntryContentRuntime {
         !equivalentCalculatedValue(this.level.data.collectionItemDraft?.original, draft.original)
       )
         throw new Error('Entry recovery collection item baseline changed');
-      for (const [field, value] of Object.entries(draft.current))
+      for (const [field, value] of Object.entries(draft.current)) {
+        const current = this.level.data.collectionItemDraft?.current;
+        // A persisted child may contain unchanged read-only Fields. Restore only
+        // actual edits through ordinary Field admission, never re-submit the baseline.
+        if (
+          current &&
+          Object.hasOwn(current, field) &&
+          equivalentCalculatedValue(current[field], value)
+        )
+          continue;
         if (!this.setCollectionItemField(field, value))
           throw new Error('Entry recovery collection item Field denied');
+      }
       if (draft.issue !== undefined) {
         const binding = collectionItemBinding(this.writableCollectionBinding(draft.collectionKey));
         const collection = this.level.data.relatedCollections?.[draft.collectionKey];
@@ -1481,6 +1851,7 @@ export class UiEntryContentRuntime {
           collection.rows,
           collection.pendingRows,
           this.runtime,
+          collection,
         );
         if (result.draft.issue !== draft.issue)
           throw new Error('Entry recovery item issue changed');
@@ -1768,7 +2139,7 @@ export class UiEntryContentRuntime {
     )
       throw new Error('Entry is not ready for a view change.');
     if (viewKey === entry.uiViewKey) return Promise.resolve();
-    if (this.level.data.collectionItemDraft)
+    if (this.hasOpenCollectionItemDraft())
       throw new Error('Accept or cancel the collection item before changing Entry view.');
     // The selector is disabled while calculations are pending. Programmatic
     // view changes obey the same guard and never snapshot an unfinished draft.
@@ -1872,7 +2243,7 @@ export class UiEntryContentRuntime {
         uiViewKey: viewKey,
         activeTab,
         switching: true,
-        valid: derived.aggregate.valid,
+        valid: derived.aggregate.valid && this.ownedRecordDraftsValid(),
         blocked:
           derived.aggregate.blocked ||
           this.failedCalculations.size > 0 ||
@@ -2105,7 +2476,7 @@ export class UiEntryContentRuntime {
             caption: liveEntry.caption,
             permissions,
             dirty: recovered.aggregate.dirty || this.hasPendingSaveIntents(),
-            valid: recovered.aggregate.valid,
+            valid: recovered.aggregate.valid && this.ownedRecordDraftsValid(),
             blocked:
               recovered.aggregate.blocked ||
               this.authorizationRefreshPending ||
@@ -2173,7 +2544,7 @@ export class UiEntryContentRuntime {
         this.setOwned('state.entry', {
           ...nextEntry,
           dirty: aggregate.dirty || this.hasPendingSaveIntents(),
-          valid: aggregate.valid,
+          valid: aggregate.valid && this.ownedRecordDraftsValid(),
           ...status,
           ...(recoveryFailed
             ? {
@@ -2331,6 +2702,13 @@ export class UiEntryContentRuntime {
     if (authorizationChanged) {
       this.relatedGeneration++;
       const { state, data } = this.level;
+      const ownedConflict =
+        ownedRecordsModified(data.ownedRecords) ||
+        Object.values(data.ownedRecords ?? {}).some((resource) => !!resource.collectionItemDraft);
+      if (ownedConflict && this.pendingSave) {
+        if (this.pendingSave.action === 'recover') this.pendingSave.ownedDraftRetired = true;
+        else this.pendingSave = null;
+      }
       this.publishOwned(
         {
           ...state,
@@ -2346,6 +2724,20 @@ export class UiEntryContentRuntime {
             permissions: {},
             caption: uiEntryCaption(this.entityKey, null, 'EN', this.runtime),
             saveReady: false,
+            ...(ownedConflict
+              ? {
+                  blocked: true,
+                  recoveryFailed: true,
+                  saveRecoveryAction:
+                    this.pendingSave?.action === 'recover'
+                      ? ('recover' as const)
+                      : ('reload' as const),
+                  error:
+                    this.pendingSave?.action === 'recover'
+                      ? 'Authorization changed. Resolve the original Save before reloading.'
+                      : 'Authorization changed. The private record draft cannot be recovered; reload to continue.',
+                }
+              : {}),
           },
         },
         {
@@ -2355,6 +2747,7 @@ export class UiEntryContentRuntime {
             Object.keys(data.references).map((key) => [key, 'unavailable' as const]),
           ),
           relatedCollections: this.refreshCollectionProjections({}, true),
+          ownedRecords: unavailableOwnedRecords(data.ownedRecords),
           organizations: {},
         },
       );
@@ -2439,7 +2832,7 @@ export class UiEntryContentRuntime {
       this.disposed ||
       !this.resourcePort ||
       this.recordId === 'new' ||
-      (!invalidated && !reloadBlockedDraft && this.level.data.collectionItemDraft !== undefined) ||
+      (!invalidated && !reloadBlockedDraft && this.hasOpenCollectionItemDraft()) ||
       this.pendingSave ||
       this.level.state.entry.saving ||
       this.viewTransition ||
@@ -2462,7 +2855,7 @@ export class UiEntryContentRuntime {
       invalidated &&
       !!originalDraft &&
       (entry.dirty ||
-        this.level.data.collectionItemDraft !== undefined ||
+        this.hasOpenCollectionItemDraft() ||
         (entry.recoveryFailed && entry.saveRecoveryAction === 'reload'));
     const userId = this.host.savingUserId;
     const platformId = this.host.savingPlatformId;
@@ -2598,6 +2991,7 @@ export class UiEntryContentRuntime {
       __surfaceCapabilities: _capabilities,
       __referenceCatalogueStatus: _catalogueStatus,
       relatedCollections: richRelated,
+      ownedRecords: richOwned,
       [RECORD_SAVING_REPLAY_CHANGED]: _replayChanged,
       [RECORD_SAVING_NOTICE]: _saveNotice,
       [UI_ENTRY_SAVE_REFRESH_REQUIRED]: _refreshRequired,
@@ -2743,6 +3137,7 @@ export class UiEntryContentRuntime {
         references: referenceGroups,
         imageVariants: variants,
         relatedCollections: loadedRelated,
+        ownedRecords: this.loadedOwnedRecords(richOwned),
         organizations: {},
         history: {},
         referenceCatalogueStatus: this.catalogueStatus(_catalogueStatus),
@@ -2822,23 +3217,28 @@ export class UiEntryContentRuntime {
     preservePresentation: boolean,
   ): NonNullable<UiEntryLevel['data']['relatedCollections']> {
     const loaded = { ...this.decodeRelatedCollections(raw) };
-    if (preservePresentation) {
-      for (const [key, collection] of Object.entries(loaded)) {
-        const previous = this.level.data.relatedCollections?.[key];
-        if (!previous) continue;
-        const pageSize = previous.pageSize ?? collection.pageSize ?? 10;
-        loaded[key] = {
-          ...collection,
-          viewKey: previous.viewKey ?? collection.viewKey,
-          pageSize,
-          page: Math.min(
-            previous.page ?? 1,
-            Math.max(1, Math.ceil(collection.rows.length / pageSize)),
-          ),
-          sortField: previous.sortField,
-          sortDirection: previous.sortDirection,
-        };
-      }
+    for (const [key, collection] of Object.entries(loaded)) {
+      const previous = this.level.data.relatedCollections?.[key];
+      if (!previous) continue;
+      const pageSize = previous.pageSize ?? collection.pageSize ?? 10;
+      loaded[key] = {
+        ...collection,
+        ...(previous.nextItemSequence === undefined
+          ? {}
+          : { nextItemSequence: previous.nextItemSequence }),
+        ...(preservePresentation
+          ? {
+              viewKey: previous.viewKey ?? collection.viewKey,
+              pageSize,
+              page: Math.min(
+                previous.page ?? 1,
+                Math.max(1, Math.ceil(collection.rows.length / pageSize)),
+              ),
+              sortField: previous.sortField,
+              sortDirection: previous.sortDirection,
+            }
+          : {}),
+      };
     }
     return loaded;
   }
@@ -2938,6 +3338,11 @@ export class UiEntryContentRuntime {
       ? permissions.create !== true
       : state.entry.mode === 'edit' && permissions.update !== true;
     const refreshedCollections = this.loadedCollections(record.relatedCollections, true);
+    const refreshedOwned = this.loadedOwnedRecords(record.ownedRecords);
+    const { resources: owned, conflict: ownedConflict } = this.refreshOwnedRecordProjections(
+      refreshedOwned,
+      writeDenied,
+    );
     const previousCollections = data.relatedCollections ?? {};
     const staged = (key: string) =>
       previousCollections[key]?.pendingRows !== undefined ||
@@ -2963,6 +3368,7 @@ export class UiEntryContentRuntime {
       writeDenied ||
       collectionWriteDenied ||
       collectionChanged ||
+      ownedConflict ||
       (state.entry.recoveryFailed === true && !retrying);
     // Never use retained draft evidence as an authorized read projection. Even
     // a conflicted Entry must display only the newly authorized collection rows.
@@ -2983,8 +3389,9 @@ export class UiEntryContentRuntime {
                 blocked: true,
                 recoveryFailed: true,
                 saveRecoveryAction: 'reload' as const,
-                error:
-                  writeDenied || collectionWriteDenied
+                error: ownedConflict
+                  ? 'The private record draft cannot be recovered. Reload to continue.'
+                  : writeDenied || collectionWriteDenied
                     ? 'Save permission changed. Your draft is retained; reload to continue.'
                     : state.entry.recoveryFailed && !retrying && state.entry.error
                       ? state.entry.error
@@ -3001,6 +3408,7 @@ export class UiEntryContentRuntime {
         references,
         referenceCatalogueStatus: this.catalogueStatus(record.__referenceCatalogueStatus),
         relatedCollections: related,
+        ownedRecords: owned,
       },
     );
     if (!owns()) return;
@@ -3029,6 +3437,72 @@ export class UiEntryContentRuntime {
     this.externalRefreshPending = false;
     this.externalPresentationSignature = this.currentPresentationSignature();
     this.flushExternalCalculationInvalidations();
+  }
+
+  /** Keep staged private edits only over an identical, freshly authorized
+   * baseline. Never merge an older private projection into a revoked grant. */
+  private refreshOwnedRecordProjections(
+    refreshed: UiOwnedRecordResources,
+    writeDenied: boolean,
+  ): { resources: UiOwnedRecordResources; conflict: boolean } {
+    const resources = { ...refreshed };
+    let conflict = false;
+    for (const [key, previous] of Object.entries(this.level.data.ownedRecords ?? {})) {
+      if (!ownedRecordModified(previous) && !previous.collectionItemDraft) continue;
+      const next = refreshed[key];
+      const binding = this.ownedBinding(key);
+      if (
+        writeDenied ||
+        !binding ||
+        next?.status !== 'ready' ||
+        !next.writeAllowed ||
+        previous.entityKey !== next.entityKey ||
+        !equivalentCalculatedValue(previous.original, next.original)
+      ) {
+        conflict = true;
+        continue;
+      }
+      const baseline = previous.relatedCollections;
+      const projected = next.relatedCollections;
+      const keys = Object.keys(baseline);
+      const expected = [...this.ownedCollections(binding).keys()];
+      if (
+        keys.length !== expected.length ||
+        expected.some((child) => !Object.hasOwn(baseline, child)) ||
+        (previous.original !== null && Object.keys(projected).length !== keys.length) ||
+        keys.some((child) => {
+          const old = baseline[child];
+          const fresh = projected[child];
+          return (
+            !old.complete ||
+            !!old.error ||
+            (previous.original === null
+              ? old.rows.length !== 0
+              : !fresh?.complete ||
+                !!fresh.error ||
+                !fresh.writeAllowed ||
+                !equivalentCalculatedValue(old.rows, fresh.rows))
+          );
+        })
+      ) {
+        conflict = true;
+        continue;
+      }
+      resources[key] = {
+        ...next,
+        current: previous.current,
+        ...(previous.collectionItemDraft
+          ? { collectionItemDraft: previous.collectionItemDraft }
+          : {}),
+        relatedCollections:
+          previous.original === null
+            ? baseline
+            : Object.fromEntries(
+                keys.map((child) => [child, { ...baseline[child], ...projected[child] }]),
+              ),
+      };
+    }
+    return { resources, conflict };
   }
 
   /** Refresh presentation and retain staged evidence independently. An omitted
@@ -3067,6 +3541,12 @@ export class UiEntryContentRuntime {
           ? { writeAllowed: !blocked && current.writeAllowed === true }
           : {}),
         ...(previous?.pendingRows === undefined ? {} : { pendingRows: previous.pendingRows }),
+        ...(previous?.pendingRowKeys === undefined
+          ? {}
+          : { pendingRowKeys: previous.pendingRowKeys }),
+        ...(previous?.nextItemSequence === undefined
+          ? {}
+          : { nextItemSequence: previous.nextItemSequence }),
         ...(staged && blocked
           ? { draftBaselineRows: previous?.draftBaselineRows ?? previous?.rows ?? [] }
           : {}),
@@ -3085,6 +3565,10 @@ export class UiEntryContentRuntime {
       return;
     }
     const { state, data } = this.level;
+    const privateDraftLost =
+      denied &&
+      (ownedRecordsModified(data.ownedRecords) ||
+        Object.values(data.ownedRecords ?? {}).some((resource) => !!resource.collectionItemDraft));
     this.relatedGeneration++;
     const related = this.refreshCollectionProjections({}, true);
     // A transient read failure is not a permission denial or a draft conflict.
@@ -3103,7 +3587,9 @@ export class UiEntryContentRuntime {
                 blocked: true,
                 recoveryFailed: true,
                 saveRecoveryAction: 'reload' as const,
-                error: 'Create permission changed. Your draft is retained.',
+                error: privateDraftLost
+                  ? 'Create permission changed. The private record draft cannot be recovered; reload to continue.'
+                  : 'Create permission changed. Your draft is retained.',
               }
             : keepConflict
               ? {}
@@ -3122,13 +3608,191 @@ export class UiEntryContentRuntime {
           Object.keys(data.references).map((key) => [key, 'unavailable' as const]),
         ),
         relatedCollections: related,
+        ownedRecords:
+          denied || this.authorizationRefreshPending
+            ? unavailableOwnedRecords(data.ownedRecords, denied ? 'forbidden' : 'unavailable')
+            : data.ownedRecords,
       },
     );
     if (!denied && data.original && data.current) this.publishEdited(data.original, data.current);
   }
 
+  private ownedMetadata(entityKey: string): SysBOMetadata<SysBOEntity> | null {
+    return (
+      this.runtime
+        ? this.runtime.entityMetadata(entityKey)
+        : allSysBOMetadata[entityKey as keyof typeof allSysBOMetadata]
+    ) as SysBOMetadata<SysBOEntity> | null;
+  }
+
+  private loadedOwnedRecords(raw: unknown): UiOwnedRecordResources {
+    return decodeOwnedRecordResources(
+      this.entityKey,
+      raw,
+      (key) => this.ownedMetadata(key),
+      (binding, value, present) => {
+        const definitions = this.ownedCollections(binding);
+        const collections = this.decodeRelatedCollections(
+          value,
+          (key) => definitions.get(key)?.definition ?? null,
+        );
+        if (
+          present &&
+          (Object.keys(collections).length !== definitions.size ||
+            [...definitions.keys()].some((key) => !Object.hasOwn(collections, key)))
+        )
+          throw new Error('Private collection projection is incomplete.');
+        return collections;
+      },
+    );
+  }
+
+  private ownedBinding(key: string) {
+    return resolveOwnedRecordBinding(this.entityKey, key, (entity) => this.ownedMetadata(entity));
+  }
+
+  private ownedCollections(
+    binding: NonNullable<ReturnType<UiEntryContentRuntime['ownedBinding']>>,
+  ) {
+    const entityKey = binding.target.key;
+    const ui = this.runtime
+      ? this.runtime.entityUIMetadata(entityKey)
+      : allSysBOUIMetadata[entityKey as keyof typeof allSysBOUIMetadata];
+    return ownedRecordCollections(binding, ui, (entity) => this.ownedMetadata(entity));
+  }
+
+  private writableOwnedRecord(key: string) {
+    const binding = this.ownedBinding(key);
+    const resource = this.level.data.ownedRecords?.[key];
+    return this.canStageEntryMutation() &&
+      binding &&
+      resource?.status === 'ready' &&
+      resource.entityKey === binding.target.key &&
+      resource.writeAllowed
+      ? { binding, resource }
+      : null;
+  }
+
+  /** The component uses this admitted scope rather than opening a nested Entry.
+   * The same Field policy determines visibility, editability and validity. */
+  ownedRecordFields(key: string): UiEntryFieldsState {
+    const resource = this.level.data.ownedRecords?.[key];
+    const binding = this.ownedBinding(key);
+    if (
+      this.authorizationRefreshPending ||
+      !resource ||
+      !binding ||
+      resource.entityKey !== binding.target.key
+    )
+      return {};
+    return (
+      ownedRecordFieldState(
+        binding,
+        {
+          ...resource,
+          writeAllowed: !!this.writableOwnedRecord(key),
+        },
+        this.runtime,
+      )?.fields ?? {}
+    );
+  }
+
+  private publishOwnedRecord(key: string, resource: UiOwnedRecordResource): void {
+    this.setOwned('data.ownedRecords', { ...this.level.data.ownedRecords, [key]: resource });
+    const { original, current } = this.level.data;
+    if (original && current) this.publishEdited(original, current, undefined, true);
+  }
+
+  /** Presentation capability for presence controls; the mutation rechecks it. */
+  canSetOwnedRecordPresent(key: string): boolean {
+    return !!this.writableOwnedRecord(key) && !this.hasOpenCollectionItemDraft();
+  }
+
+  /** Presence is lifecycle intent, never a user-written database ID.
+   * Turning a saved record off discards child edits but retains the authorized
+   * baseline for cancellation. Turning it back on cancels that removal. */
+  setOwnedRecordPresent(key: string, present: boolean): boolean {
+    const scope = this.writableOwnedRecord(key);
+    if (!scope || this.hasOpenCollectionItemDraft()) return false;
+    const { binding, resource } = scope;
+    if (present === (resource.current !== null)) return true;
+    const reset = resetOwnedRecord(resource);
+    if (!present) {
+      this.publishOwnedRecord(key, { ...reset, current: null });
+      return true;
+    }
+    if (resource.original) {
+      this.publishOwnedRecord(key, reset);
+      return true;
+    }
+    let next: UiOwnedRecordResource;
+    try {
+      const current = initializeOwnedRecord(binding);
+      // A genuinely new private record has no persisted children. Derive
+      // complete empty memberships from the admitted collection declarations.
+      const relatedCollections = Object.fromEntries(
+        [...this.ownedCollections(binding)].map(([collectionKey, { definition }]) => [
+          collectionKey,
+          {
+            rows: [],
+            references: {},
+            loading: false,
+            error: null,
+            total: 0,
+            complete: true,
+            writeAllowed: true,
+            viewKey: definition.relatedListView,
+          },
+        ]),
+      );
+      next = { ...reset, current, relatedCollections };
+    } catch {
+      return false;
+    }
+    this.publishOwnedRecord(key, next);
+    return true;
+  }
+
+  setOwnedRecordField(key: string, field: string, value: unknown): boolean {
+    const scope = this.writableOwnedRecord(key);
+    if (!scope || this.hasOpenCollectionItemDraft()) return false;
+    const next = editOwnedRecordField(scope.binding, scope.resource, field, value, this.runtime);
+    if (!next) return false;
+    if (next !== scope.resource) this.publishOwnedRecord(key, next);
+    return true;
+  }
+
+  cancelOwnedRecordChanges(key: string): boolean {
+    const scope = this.writableOwnedRecord(key);
+    if (!scope || this.hasOpenCollectionItemDraft()) return false;
+    this.publishOwnedRecord(key, resetOwnedRecord(scope.resource));
+    return true;
+  }
+
+  private ownedRecordDraftsValid(): boolean {
+    return Object.entries(this.level.data.ownedRecords ?? {}).every(([key, resource]) => {
+      if (!ownedRecordModified(resource)) return true;
+      if (!resource.writeAllowed || resource.status !== 'ready') return false;
+      const binding = this.ownedBinding(key);
+      if (!binding) return false;
+      if (resource.current === null) return true;
+      return (
+        ownedRecordFieldState(binding, resource, this.runtime)?.aggregate.valid === true &&
+        Object.values(resource.relatedCollections).every(
+          (collection) =>
+            collection.complete &&
+            !collection.error &&
+            !collection.loading &&
+            collection.draftBaselineRows === undefined &&
+            (collection.pendingRows === undefined || collection.writeAllowed === true),
+        )
+      );
+    });
+  }
+
   private decodeRelatedCollections(
     richRelated: unknown,
+    scopedDefinition?: (key: string) => SysBOUIRelatedCollectionMetadata | null,
   ): NonNullable<UiEntryLevel['data']['relatedCollections']> {
     const loadedRelated: Record<
       string,
@@ -3144,12 +3808,15 @@ export class UiEntryContentRuntime {
                 !!row && typeof row === 'object' && !Array.isArray(row),
             )
           : [];
-        const definition = uiEntryRelatedCollection(
-          this.entityKey,
-          key,
-          this.level.state.entry.uiViewKey,
-          this.runtime,
-        );
+        const definition = scopedDefinition
+          ? scopedDefinition(key)
+          : uiEntryRelatedCollection(
+              this.entityKey,
+              key,
+              this.level.state.entry.uiViewKey,
+              this.runtime,
+            );
+        if (scopedDefinition && !definition) continue;
         const collectionReferences: Record<string, readonly Readonly<Record<string, unknown>>[]> =
           {};
         if (
@@ -3247,6 +3914,7 @@ export class UiEntryContentRuntime {
             retryable: undefined,
             total: this.level.data.relatedCollections?.[key]?.total ?? null,
             complete: this.level.data.relatedCollections?.[key]?.complete ?? false,
+            nextItemSequence: this.level.data.relatedCollections?.[key]?.nextItemSequence,
             page: this.level.data.relatedCollections?.[key]?.page ?? 1,
             pageSize: this.level.data.relatedCollections?.[key]?.pageSize ?? 10,
             sortField: this.level.data.relatedCollections?.[key]?.sortField,
@@ -3389,7 +4057,11 @@ export class UiEntryContentRuntime {
           String(this.level.data.current?.id ?? '') !== String(record.id ?? '')
         )
           return;
-        this.setOwned(`data.relatedCollections.${key}`, result);
+        const nextItemSequence = this.level.data.relatedCollections?.[key]?.nextItemSequence;
+        this.setOwned(`data.relatedCollections.${key}`, {
+          ...result,
+          ...(nextItemSequence === undefined ? {} : { nextItemSequence }),
+        });
       }),
     );
   }
@@ -3466,6 +4138,7 @@ export class UiEntryContentRuntime {
   private hasPendingSaveIntents(): boolean {
     return (
       this.protectedOperations.size > 0 ||
+      ownedRecordsModified(this.level.data.ownedRecords) ||
       collectionItemDraftModified(this.level.data.collectionItemDraft) ||
       Object.values(this.level.data.relatedCollections ?? {}).some(
         (item) => item.pendingRows !== undefined,
@@ -3533,12 +4206,8 @@ export class UiEntryContentRuntime {
     return true;
   }
 
-  /** A collection editor submits canonical intended rows to the same Entry owner.
-   * Never stage a replacement from an incomplete or still-loading collection. */
-  private writableCollectionBinding(
-    key: string,
-    replacing = true,
-  ): RelatedCollectionWriteBinding | null {
+  /** A root or scoped editor must obey the owning Entry's actual write admission. */
+  private canStageEntryMutation(): boolean {
     const { state, data } = this.level;
     const entry = state.entry;
     if (
@@ -3557,16 +4226,68 @@ export class UiEntryContentRuntime {
         ? this.host.canCommit === false || !entry.permissions.create
         : !this.host.canUpdate || !entry.permissions.update || !this.recordRevision)
     )
-      return null;
+      return false;
     const ui = this.runtime
       ? this.runtime.entityUIMetadata(this.entityKey)
       : allSysBOUIMetadata[this.entityKey as keyof typeof allSysBOUIMetadata];
     if (!ui || resolveSysBOUIView(ui, entry.uiViewKey).metadata.record.readOnly === true)
-      return null;
+      return false;
+    return true;
+  }
+
+  private collectionResource(key: string, relationshipKey?: string) {
+    return relationshipKey === undefined
+      ? this.level.data.relatedCollections?.[key]
+      : this.level.data.ownedRecords?.[relationshipKey]?.relatedCollections[key];
+  }
+
+  collectionDraft(relationshipKey?: string): UiCollectionItemDraft | undefined {
+    return relationshipKey === undefined
+      ? this.level.data.collectionItemDraft
+      : this.level.data.ownedRecords?.[relationshipKey]?.collectionItemDraft;
+  }
+
+  /** Exactly one active inline item editor per Entry, regardless of scope. */
+  private hasOpenCollectionItemDraft(): boolean {
+    return (
+      !!this.level.data.collectionItemDraft ||
+      Object.values(this.level.data.ownedRecords ?? {}).some(
+        (resource) => !!resource.collectionItemDraft,
+      )
+    );
+  }
+
+  private writableCollectionBinding(
+    key: string,
+    replacing = true,
+    relationshipKey?: string,
+  ): RelatedCollectionWriteBinding | null {
+    if (!this.canStageEntryMutation()) return null;
+    if (relationshipKey !== undefined) {
+      const scope = this.writableOwnedRecord(relationshipKey);
+      const collection = this.collectionResource(key, relationshipKey);
+      if (
+        !scope?.resource.current ||
+        !collection ||
+        collection.writeAllowed !== true ||
+        !collection.complete ||
+        collection.loading ||
+        collection.error ||
+        collection.draftBaselineRows !== undefined
+      )
+        return null;
+      return this.ownedCollections(scope.binding).get(key)?.binding ?? null;
+    }
+    const { state, data } = this.level;
+    const entry = state.entry;
     const binding = this.collectionWriteBinding(key);
     if (!binding) return null;
     const existing = data.relatedCollections?.[key];
-    if (existing?.draftBaselineRows !== undefined) return null;
+    if (
+      existing?.draftBaselineRows !== undefined ||
+      (replacing && existing?.writeAllowed === false)
+    )
+      return null;
     if (
       replacing &&
       isOwnerCollectionWriteBinding(binding) &&
@@ -3602,23 +4323,52 @@ export class UiEntryContentRuntime {
   }
 
   /** The inline editor shares the owner's write admission and staged membership. */
-  collectionItemMembers(key: string) {
+  collectionItemMembers(key: string, relationshipKey?: string) {
     if (this.disposed) return null;
-    const binding = collectionItemBinding(this.writableCollectionBinding(key));
-    const collection = this.level.data.relatedCollections?.[key];
-    if (!binding || !collection || !this.host.setCollectionItemDraft) return null;
+    const binding = collectionItemBinding(
+      this.writableCollectionBinding(key, true, relationshipKey),
+    );
+    const collection = this.collectionResource(key, relationshipKey);
+    if (
+      !binding ||
+      !collection ||
+      !this.host.setCollectionItemDraft ||
+      (relationshipKey === undefined && this.childProtectedOperations.has(key))
+    )
+      return null;
+    if (
+      binding.kind === 'children' &&
+      (!collection.complete ||
+        collection.loading ||
+        collection.error ||
+        collection.writeAllowed === false)
+    )
+      return null;
     try {
-      return collectionItemMembers(binding, collection.rows, collection.pendingRows);
+      if (binding.kind === 'children' && collection.pendingRows !== undefined)
+        collectionChildIdentityState(collection.pendingRows, 1, collection);
+      return collectionItemMembers(
+        binding,
+        collection.rows,
+        collection.pendingRows,
+        collection.pendingRowKeys,
+      );
     } catch {
       return null;
     }
   }
 
-  beginCollectionItem(key: string, itemKey: string | null = null): boolean {
-    if (this.disposed || !this.host.setCollectionItemDraft || this.level.data.collectionItemDraft)
+  beginCollectionItem(
+    key: string,
+    itemKey: string | null = null,
+    relationshipKey?: string,
+  ): boolean {
+    if (this.disposed || !this.host.setCollectionItemDraft || this.hasOpenCollectionItemDraft())
       return false;
-    const binding = collectionItemBinding(this.writableCollectionBinding(key));
-    const members = this.collectionItemMembers(key);
+    const binding = collectionItemBinding(
+      this.writableCollectionBinding(key, true, relationshipKey),
+    );
+    const members = this.collectionItemMembers(key, relationshipKey);
     if (!binding || !members) return false;
     const member = itemKey === null ? undefined : members.find((item) => item.key === itemKey);
     if (itemKey !== null && !member) return false;
@@ -3628,74 +4378,110 @@ export class UiEntryContentRuntime {
     } catch {
       return false;
     }
-    this.publishCollectionItemDraft(draft, binding.target);
+    this.publishCollectionItemDraft(draft, binding.target, relationshipKey);
     return true;
   }
 
-  setCollectionItemField(field: string, value: unknown): boolean {
+  setCollectionItemField(field: string, value: unknown, relationshipKey?: string): boolean {
     if (this.disposed) return false;
-    const draft = this.level.data.collectionItemDraft;
+    const draft = this.collectionDraft(relationshipKey);
     if (!draft || !this.host.setCollectionItemDraft) return false;
-    const binding = collectionItemBinding(this.writableCollectionBinding(draft.collectionKey));
-    if (!binding || binding.target.key !== draft.entityKey) return false;
+    const binding = collectionItemBinding(
+      this.writableCollectionBinding(draft.collectionKey, true, relationshipKey),
+    );
+    if (
+      !binding ||
+      binding.target.key !== draft.entityKey ||
+      !this.collectionItemMembers(draft.collectionKey, relationshipKey)
+    )
+      return false;
     const next = editCollectionItemField(binding, draft, field, value, this.runtime);
     if (!next) return false;
-    this.publishCollectionItemDraft(next, binding.target);
+    this.publishCollectionItemDraft(next, binding.target, relationshipKey);
     return true;
   }
 
-  acceptCollectionItem(): boolean {
+  acceptCollectionItem(relationshipKey?: string): boolean {
     if (this.disposed) return false;
-    const draft = this.level.data.collectionItemDraft;
+    const draft = this.collectionDraft(relationshipKey);
     if (!draft || !this.host.setCollectionItemDraft) return false;
-    const binding = collectionItemBinding(this.writableCollectionBinding(draft.collectionKey));
-    const collection = this.level.data.relatedCollections?.[draft.collectionKey];
-    if (!binding || binding.target.key !== draft.entityKey || !collection) return false;
+    const binding = collectionItemBinding(
+      this.writableCollectionBinding(draft.collectionKey, true, relationshipKey),
+    );
+    const collection = this.collectionResource(draft.collectionKey, relationshipKey);
+    if (
+      !binding ||
+      binding.target.key !== draft.entityKey ||
+      !collection ||
+      !this.collectionItemMembers(draft.collectionKey, relationshipKey)
+    )
+      return false;
     const result = prepareCollectionItemAcceptance(
       binding,
       draft,
       collection.rows,
       collection.pendingRows,
       this.runtime,
+      collection,
     );
     if (!result.rows) {
-      this.publishCollectionItemDraft(result.draft, binding.target);
+      this.publishCollectionItemDraft(result.draft, binding.target, relationshipKey);
       return false;
     }
-    if (!this.stageRelatedCollectionRows(draft.collectionKey, result.rows)) return false;
-    this.publishCollectionItemDraft(null);
+    const identity =
+      binding.kind === 'children'
+        ? {
+            pendingRowKeys: result.pendingRowKeys,
+            nextItemSequence: result.nextItemSequence,
+          }
+        : undefined;
+    if (
+      !this.stageRelatedCollectionRows(draft.collectionKey, result.rows, identity, relationshipKey)
+    )
+      return false;
+    this.publishCollectionItemDraft(null, undefined, relationshipKey);
     return true;
   }
 
-  cancelCollectionItem(): boolean {
-    if (this.disposed || !this.level.data.collectionItemDraft || !this.host.setCollectionItemDraft)
-      return false;
-    const key = this.level.data.collectionItemDraft.collectionKey;
-    const collection = this.level.data.relatedCollections?.[key];
+  cancelCollectionItem(relationshipKey?: string): boolean {
+    const draft = this.collectionDraft(relationshipKey);
+    if (this.disposed || !draft || !this.host.setCollectionItemDraft) return false;
+    const key = draft.collectionKey;
+    const collection = this.collectionResource(key, relationshipKey);
     if (collection?.draftBaselineRows !== undefined && collection.pendingRows === undefined) {
       const projection = { ...collection };
       delete projection.draftBaselineRows;
-      this.setOwned(`data.relatedCollections.${key}`, projection);
+      this.publishCollectionResource(key, projection, relationshipKey);
     }
-    this.publishCollectionItemDraft(null);
+    this.publishCollectionItemDraft(null, undefined, relationshipKey);
     return true;
   }
 
-  removeCollectionItem(key: string, itemKey: string): boolean {
-    if (this.disposed || this.level.data.collectionItemDraft) return false;
-    const members = this.collectionItemMembers(key);
-    if (!members?.some((member) => member.key === itemKey)) return false;
-    return this.setRelatedCollectionRows(
-      key,
-      members.filter((member) => member.key !== itemKey).map((member) => member.intent),
+  removeCollectionItem(key: string, itemKey: string, relationshipKey?: string): boolean {
+    if (this.disposed || this.hasOpenCollectionItemDraft()) return false;
+    const binding = collectionItemBinding(
+      this.writableCollectionBinding(key, true, relationshipKey),
     );
+    const members = this.collectionItemMembers(key, relationshipKey);
+    if (!binding || !members) return false;
+    const proposal = prepareCollectionItemRemoval(binding, members, itemKey);
+    if (!proposal) return false;
+    const identity =
+      binding.kind === 'children'
+        ? {
+            pendingRowKeys: proposal.pendingRowKeys,
+            nextItemSequence: this.collectionResource(key, relationshipKey)?.nextItemSequence ?? 1,
+          }
+        : undefined;
+    return this.stageRelatedCollectionRows(key, proposal.rows, identity, relationshipKey);
   }
 
   private publishCollectionItemDraft(
     draft: UiCollectionItemDraft | null,
     metadata?: SysBOMetadata<SysBOEntity>,
+    relationshipKey?: string,
   ): void {
-    this.host.setCollectionItemDraft?.(draft, metadata);
+    this.host.setCollectionItemDraft?.(draft, metadata, relationshipKey);
     const { original, current } = this.level.data;
     if (original && current) this.publishEdited(original, current);
   }
@@ -3704,21 +4490,30 @@ export class UiEntryContentRuntime {
     key: string,
     rows: readonly Readonly<Record<string, unknown>>[] | null,
   ): boolean {
-    if (this.disposed || this.level.data.collectionItemDraft) return false;
+    if (this.disposed || this.hasOpenCollectionItemDraft()) return false;
     return this.stageRelatedCollectionRows(key, rows);
   }
 
   private stageRelatedCollectionRows(
     key: string,
     rows: readonly Readonly<Record<string, unknown>>[] | null,
+    identity?: CollectionChildIdentityState,
+    relationshipKey?: string,
   ): boolean {
     const { data } = this.level;
-    const binding = this.writableCollectionBinding(key, rows !== null);
+    const binding = this.writableCollectionBinding(key, rows !== null, relationshipKey);
     if (!binding || !data.original || !data.current) return false;
     const { source, relationship, policy } = binding;
     const target = policy.kind === 'junction' ? binding.target : source;
     if (!target) return false;
-    const existing = data.relatedCollections?.[key];
+    const existing = this.collectionResource(key, relationshipKey);
+    if (relationshipKey !== undefined && (!identity || policy.kind !== 'children')) return false;
+    if (
+      identity &&
+      (policy.kind !== 'children' ||
+        (relationshipKey === undefined && this.childProtectedOperations.has(key)))
+    )
+      return false;
     const childOperations = new Map<number, RecordSavingOperations>();
     if (rows !== null) {
       const ids = new Set<string>();
@@ -3731,12 +4526,20 @@ export class UiEntryContentRuntime {
             ids.has(row.id)
           )
             return false;
+          if (
+            identity &&
+            policy.kind === 'children' &&
+            !policy.allowAttach &&
+            !existing?.rows.some((member) => member.id === row.id)
+          )
+            return false;
           ids.add(row.id);
         }
         for (const field of Object.keys(row)) {
           if (field === 'id') continue;
           if (field === RECORD_SAVING_CHILD_OPERATIONS) {
-            if (policy.kind !== 'children') return false;
+            if (policy.kind !== 'children' || identity || relationshipKey !== undefined)
+              return false;
             const operations = row[field] as RecordSavingOperations;
             if (!operations || typeof operations !== 'object' || Array.isArray(operations))
               return false;
@@ -3749,7 +4552,9 @@ export class UiEntryContentRuntime {
               childOperations.set(index, structuredClone(operations));
             continue;
           }
-          const definition = target.fieldDefinition[field];
+          const definition = Object.hasOwn(target.fieldDefinition, field)
+            ? target.fieldDefinition[field]
+            : undefined;
           if (
             !definition ||
             !isRecordSavingField(definition) ||
@@ -3761,6 +4566,20 @@ export class UiEntryContentRuntime {
             return false;
         }
       }
+    }
+    let childIdentity: CollectionChildIdentityState | undefined;
+    if (policy.kind === 'children') {
+      try {
+        childIdentity = collectionChildIdentityState(
+          rows,
+          existing?.nextItemSequence ?? 1,
+          identity,
+        );
+      } catch {
+        return false;
+      }
+    }
+    if (rows !== null) {
       // Omit unchanged memberships, including an untouched empty Create collection.
       const baseline = existing?.rows ?? [];
       if (
@@ -3780,11 +4599,6 @@ export class UiEntryContentRuntime {
       )
         rows = null;
     }
-    if (childOperations.size || this.childProtectedOperations.has(key))
-      ++this.protectedOperationRevision;
-    if (rows !== null && childOperations.size)
-      this.childProtectedOperations.set(key, childOperations);
-    else this.childProtectedOperations.delete(key);
     const publicRows = rows?.map((row) => {
       const publicRow = { ...row };
       delete publicRow[RECORD_SAVING_CHILD_OPERATIONS];
@@ -3800,11 +4614,43 @@ export class UiEntryContentRuntime {
         complete: true,
       }),
       ...(rows === null ? {} : { pendingRows: structuredClone(publicRows!) }),
+      ...childIdentity,
     };
-    if (rows === null) delete next.pendingRows;
-    this.setOwned(`data.relatedCollections.${key}`, next);
+    if (rows === null) {
+      delete next.pendingRows;
+      delete next.pendingRowKeys;
+    }
+    // Publish the row intent and its identity sidecar in the same CTX reconciliation.
+    if (relationshipKey === undefined) {
+      if (childOperations.size || this.childProtectedOperations.has(key))
+        ++this.protectedOperationRevision;
+      if (rows !== null && childOperations.size)
+        this.childProtectedOperations.set(key, childOperations);
+      else this.childProtectedOperations.delete(key);
+    }
+    this.publishCollectionResource(key, next, relationshipKey);
     this.publishEdited(data.original, data.current, undefined, true);
     return true;
+  }
+
+  private publishCollectionResource(
+    key: string,
+    collection: NonNullable<ReturnType<UiEntryContentRuntime['collectionResource']>>,
+    relationshipKey?: string,
+  ): void {
+    if (relationshipKey === undefined) {
+      this.setOwned(`data.relatedCollections.${key}`, collection);
+      return;
+    }
+    const resource = this.level.data.ownedRecords?.[relationshipKey];
+    if (!resource) throw new Error('Owned collection scope no longer available.');
+    this.setOwned('data.ownedRecords', {
+      ...this.level.data.ownedRecords,
+      [relationshipKey]: {
+        ...resource,
+        relatedCollections: { ...resource.relatedCollections, [key]: collection },
+      },
+    });
   }
 
   /** Related-list presentation state belongs to the existing Entry CTX, not a nested Surface. */
@@ -3882,7 +4728,7 @@ export class UiEntryContentRuntime {
       this.disposed ||
       !this.resourcePort ||
       this.recordId !== 'new' ||
-      (!invalidated && !reloadBlockedDraft && this.level.data.collectionItemDraft !== undefined) ||
+      (!invalidated && !reloadBlockedDraft && this.hasOpenCollectionItemDraft()) ||
       this.pendingSave ||
       this.level.state.entry.mode === 'view' ||
       this.level.state.entry.saving ||
@@ -3934,6 +4780,7 @@ export class UiEntryContentRuntime {
         __referenceCatalogueStatus: catalogueStatus,
         __preparedDraftProjection: preparedProjection,
         relatedCollections: draftRelated,
+        ownedRecords: draftOwned,
         ...raw
       } = response;
       if (
@@ -4061,6 +4908,7 @@ export class UiEntryContentRuntime {
           references,
           imageVariants: {},
           relatedCollections: this.loadedCollections(draftRelated, false),
+          ownedRecords: this.loadedOwnedRecords(draftOwned),
           history: {},
           referenceCatalogueStatus: this.catalogueStatus(catalogueStatus),
         },
@@ -4480,14 +5328,17 @@ export class UiEntryContentRuntime {
 
   /** A rejected confirmation or a durably closed identity releases the unchanged draft. */
   private releasePendingSave(): void {
+    const retired = this.pendingSave?.ownedDraftRetired === true;
     this.pendingSave = null;
     const { original, current } = this.level.data;
     this.setOwned('state.entry', {
       ...this.level.state.entry,
       saving: false,
-      recoveryFailed: false,
-      saveRecoveryAction: null,
-      error: null,
+      recoveryFailed: retired,
+      saveRecoveryAction: retired ? 'reload' : null,
+      error: retired
+        ? 'The private record draft was retired after authorization changed. Reload to continue.'
+        : null,
     });
     if (original && current) this.publishEdited(original, current, undefined, true);
   }
@@ -4527,8 +5378,9 @@ export class UiEntryContentRuntime {
         (!entry.saveReady ||
           this.authorizationRefreshPending ||
           entry.recoveryFailed ||
-          data.collectionItemDraft !== undefined ||
+          this.hasOpenCollectionItemDraft() ||
           this.collectionWritesBlocked() ||
+          !this.ownedRecordDraftsValid() ||
           [...this.protectedOperations.values()].some((operation) => !operation.ready) ||
           entry.calcsPending ||
           this.host.calculationSaveBlocked ||
@@ -4644,6 +5496,23 @@ export class UiEntryContentRuntime {
               ];
             }),
         );
+        const ownedRecords = Object.fromEntries(
+          Object.entries(data.ownedRecords ?? {})
+            .filter(([, resource]) => ownedRecordModified(resource))
+            .map(([key, resource]) => {
+              const binding = this.ownedBinding(key);
+              if (!binding) throw new Error('Private record relationship unavailable.');
+              return [
+                key,
+                ownedRecordSavingIntent(
+                  binding,
+                  resource,
+                  this.ownedCollections(binding),
+                  this.runtime,
+                ),
+              ];
+            }),
+        );
         const operations = Object.fromEntries(
           [...this.protectedOperations].map(([key, value]) => [key, value.input]),
         );
@@ -4651,6 +5520,7 @@ export class UiEntryContentRuntime {
           !creating &&
           !Object.keys(record).length &&
           !Object.keys(relatedCollections).length &&
+          !Object.keys(ownedRecords).length &&
           !Object.keys(operations).length
         )
           return null;
@@ -4662,6 +5532,7 @@ export class UiEntryContentRuntime {
             submissionId: uiBrowserUuid(),
             record,
             ...(Object.keys(relatedCollections).length ? { relatedCollections } : {}),
+            ...(Object.keys(ownedRecords).length ? { ownedRecords } : {}),
             ...(Object.keys(operations).length ? { operations } : {}),
           },
           savingMetadata?.recordSavingOperations,
@@ -4699,7 +5570,32 @@ export class UiEntryContentRuntime {
       this.host.savingUserId === userId &&
       this.host.savingPlatformId === platformId;
     const retain = (action: 'recover' | 'confirm', message: string, next = payload) => {
-      this.pendingSave = { payload: next, userId, platformId, version, current, action };
+      const retired =
+        pending?.ownedDraftRetired === true ||
+        (Object.keys(payload.ownedRecords ?? {}).length > 0 &&
+          this.authorizationProjectionSuperseded(authorizationRevision));
+      if (retired && action === 'confirm') {
+        this.pendingSave = null;
+        this.setOwned('state.entry', {
+          ...this.level.state.entry,
+          saving: false,
+          blocked: true,
+          saveReady: false,
+          recoveryFailed: true,
+          saveRecoveryAction: 'reload',
+          error: 'Authorization changed. Reload before saving private records.',
+        });
+        return;
+      }
+      this.pendingSave = {
+        payload: next,
+        userId,
+        platformId,
+        version,
+        current,
+        action,
+        ...(retired ? { ownedDraftRetired: true } : {}),
+      };
       this.setOwned('state.entry', {
         ...this.level.state.entry,
         saving: false,
@@ -4775,11 +5671,12 @@ export class UiEntryContentRuntime {
         if (!owned()) return null;
         if (failure?.code === 'RECORD_SAVE_NOT_COMMITTED' && failure.execution !== 'unknown') {
           this.releasePendingSave();
-          this.setOwned('state.entry', {
-            ...this.level.state.entry,
-            saveNotice:
-              'The original Save did not commit. Your changes are retained; you can save again.',
-          });
+          if (!this.level.state.entry.recoveryFailed)
+            this.setOwned('state.entry', {
+              ...this.level.state.entry,
+              saveNotice:
+                'The original Save did not commit. Your changes are retained; you can save again.',
+            });
           return null;
         }
         if (
@@ -4797,7 +5694,8 @@ export class UiEntryContentRuntime {
           failure?.code === 'RECORD_SAVE_DELETE_CONFIRMATION_REQUIRED' &&
           failure.execution !== 'unknown' &&
           failure.deletionConfirmation &&
-          Object.keys(payload.relatedCollections ?? {}).length > 0
+          (Object.keys(payload.relatedCollections ?? {}).length > 0 ||
+            Object.keys(payload.ownedRecords ?? {}).length > 0)
         ) {
           const { token, impacts } = failure.deletionConfirmation;
           const summary = impacts
@@ -4830,7 +5728,11 @@ export class UiEntryContentRuntime {
         const conflict = failure?.code === 'RECORD_SAVE_REVISION_CONFLICT';
         const permissionRejected =
           failure?.status === 403 && failure.execution !== 'rejected-before-dispatch';
-        const reloadRequired = conflict || permissionRejected;
+        const reloadRequired =
+          conflict ||
+          permissionRejected ||
+          (Object.keys(payload.ownedRecords ?? {}).length > 0 &&
+            this.authorizationProjectionSuperseded(authorizationRevision));
         this.setOwned('state.entry', {
           ...this.level.state.entry,
           saving: false,
@@ -4907,7 +5809,11 @@ export class UiEntryContentRuntime {
                 original[key] != null &&
                 !Object.hasOwn(saved, key),
             )));
-      if (readDenied || refreshRequired || incompleteProjection) {
+      const savedOwned = this.loadedOwnedRecords(saved.ownedRecords);
+      const incompleteOwnedProjection = Object.keys(payload.ownedRecords ?? {}).some(
+        (key) => savedOwned[key]?.status !== 'ready',
+      );
+      if (readDenied || refreshRequired || incompleteProjection || incompleteOwnedProjection) {
         this.failCommittedRefresh(
           readDenied
             ? new UiSurfaceResourceFailure(403, 'Entry read permission denied.')
@@ -5339,7 +6245,8 @@ export class UiEntryContentRuntime {
         (aggregate.saveReady || (aggregate.valid && this.hasPendingSaveIntents())) &&
         ![...this.protectedOperations.values()].some((operation) => !operation.ready) &&
         !this.collectionWritesBlocked() &&
-        !this.level.data.collectionItemDraft &&
+        this.ownedRecordDraftsValid() &&
+        !this.hasOpenCollectionItemDraft() &&
         !blocked &&
         !calcsPending &&
         !this.host.calculationSaveBlocked &&
@@ -5395,7 +6302,7 @@ export class UiEntryContentRuntime {
         pendingProtectedOperationCount: this.pendingProtectedOperationCount(),
         protectedOperationRevision: this.protectedOperationRevision,
         dirty: derived.aggregate.dirty || this.hasPendingSaveIntents(),
-        valid: derived.aggregate.valid,
+        valid: derived.aggregate.valid && this.ownedRecordDraftsValid(),
         ...status,
         // The synchronous CTX subscriber must register pending calculations
         // before this newly edited draft can ever become Save-eligible.

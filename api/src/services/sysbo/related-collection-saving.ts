@@ -29,6 +29,7 @@ import {
   RelationshipIntegrityService,
   savingDeleteKey,
   type SavingDeleteRecord,
+  type SavingDeletePlan,
 } from '../relationships/integrity-service.js';
 import {
   assertOrdinarySavingValue,
@@ -65,6 +66,12 @@ export interface RecordSavingCollectionAccess {
     changes?: Row,
   ): Promise<void>;
 }
+
+/** Shared authority and writers for planned physical deletion. */
+export type RecordDeletionAccess = Pick<
+  RecordSavingCollectionAccess,
+  'services' | 'authorize' | 'persist'
+>;
 
 function invalid(message = 'Invalid related collection Saving intent.'): never {
   throw new ValidationAppError(message);
@@ -203,29 +210,93 @@ function identifier(row: Row): string | null {
   return row.id;
 }
 
-/** Canonical desired-membership persistence; no caller-selected operations or
- * object names, no implicit deletion of shared junction targets. The caller
- * owns the single independent Save transaction and parent authorization. */
-export async function saveRelatedCollections(
+/** One accumulator for the whole independent Save, including every collection
+ * and privately owned scope. Only server-derived record identities enter it.
+ * Staging never consumes a deletion confirmation or executes a deletion. */
+export interface SavingEffects {
+  readonly confirmations: Array<() => Promise<unknown>>;
+  readonly deletions: Map<string, SavingDeleteRecord & { authorizeRemoval: () => Promise<void> }>;
+  readonly createdRecords: Map<string, number>;
+  /** A null value means refresh the whole Entity (e.g. after deletion).
+   * Otherwise refresh precisely the records affected by dependent writes. */
+  readonly calculationRefreshes: Map<string, Set<string> | null>;
+}
+
+export function createSavingEffects(): SavingEffects {
+  return {
+    confirmations: [],
+    deletions: new Map(),
+    createdRecords: new Map(),
+    calculationRefreshes: new Map(),
+  };
+}
+
+export function registerSavingCreation(effects: SavingEffects, record: SavingDeleteRecord): void {
+  const key = savingDeleteKey(record);
+  if (effects.createdRecords.has(key)) invalid('Duplicate related creation.');
+  // The ordinal is stable across a rolled-back confirmation retry, even
+  // though the next attempt allocates different GUIDs.
+  effects.createdRecords.set(key, effects.createdRecords.size);
+}
+
+export function registerSavingRemoval(
+  effects: SavingEffects,
+  record: SavingDeleteRecord,
+  authorizeRemoval: () => Promise<void>,
+): void {
+  const key = savingDeleteKey(record);
+  // Never deduplicate away an independently authorized deletion intent.
+  if (effects.deletions.has(key)) invalid('Duplicate related deletion.');
+  effects.deletions.set(key, { ...record, authorizeRemoval });
+}
+
+export function registerSavingRefresh(
+  effects: SavingEffects,
+  objectKey: string,
+  recordId?: string,
+): void {
+  if (recordId === undefined) {
+    effects.calculationRefreshes.set(objectKey, null);
+    return;
+  }
+  const existing = effects.calculationRefreshes.get(objectKey);
+  if (existing === null) return;
+  if (existing) existing.add(recordId);
+  else effects.calculationRefreshes.set(objectKey, new Set([recordId]));
+}
+
+interface RelatedCollectionStagingOptions {
+  readonly bindings?: ReadonlyMap<string, RelatedCollectionWriteBinding>;
+  readonly inverseWriter?: InverseReferenceWriter;
+  readonly authorizeOperation?: RecordSavingOperationAuthority;
+}
+
+/** Canonical desired-membership writes. Child and junction persistence share
+ * this one implementation. The outer Save owns finalization of all effects.
+ * Private collection bindings are available only through the trusted owner
+ * plan; ordinary calls still resolve the normal effective write catalogue. */
+export async function stageRelatedCollectionWrites(
   store: InMemoryDataStore,
   ownerKey: string,
   owner: Row,
   collections: Collections,
   actor: AuditActor,
   access: RecordSavingCollectionAccess,
-  payload: RecordSavingPayload,
-  inverseWriter?: InverseReferenceWriter,
-  authorizeOperation?: RecordSavingOperationAuthority,
+  effects: SavingEffects,
+  options: RelatedCollectionStagingOptions = {},
 ): Promise<void> {
-  const bindings = writableCollections(ownerKey);
-  const confirmations: Array<() => Promise<void>> = [];
-  const deletions: Array<SavingDeleteRecord & { authorizeRemoval: () => Promise<void> }> = [];
-  const createdRecords = new Map<string, number>();
+  const bindings = options.bindings ?? writableCollections(ownerKey);
+  const { inverseWriter, authorizeOperation } = options;
   const serviceFor = (metadata: Metadata) =>
     access.services.get(metadata.key) ?? invalid('Related collection service unavailable.');
-  for (const [key, intent] of Object.entries(collections)) {
+  // Map member order is not part of the immutable JSON submission identity.
+  // Stable scope order also makes creation ordinals reproducible on retries.
+  for (const key of Object.keys(collections).sort()) {
+    const intent = collections[key]!;
     const binding = bindings.get(key) ?? invalid('Related collection is not writable.');
     const { source, relationship, policy } = binding;
+    if (relationship.references.objectKey !== ownerKey)
+      invalid('Invalid related collection owner.');
     const service = serviceFor(source);
     const existing = members(store, binding, owner);
     const delegated = isOwnerCollectionWriteBinding(binding);
@@ -260,6 +331,19 @@ export async function saveRelatedCollections(
         actor,
         {
           authorizeRead: (record) => authorize('read', metadata, record as unknown as Row),
+          // A private child must remain admitted at the actual ordinary write
+          // boundary, including the normalized server-managed endpoint.
+          ...(policy.kind === 'children' && policy.authority === 'owner'
+            ? {
+                authorizeWrite: (before, baseValues) =>
+                  access.authorize(
+                    before ? 'update' : 'create',
+                    metadata.key,
+                    before ?? undefined,
+                    baseValues,
+                  ),
+              }
+            : {}),
           ...(inverseWriter ? { inverseWriter } : {}),
           authorizeReference: (targetKey, record) => access.authorize('read', targetKey, record),
           ...(access.persist
@@ -274,11 +358,8 @@ export async function saveRelatedCollections(
         normalizedInput,
       );
       if (!current)
-        createdRecords.set(
-          savingDeleteKey({ objectKey: metadata.key, id: write.saved.id }),
-          createdRecords.size,
-        );
-      confirmations.push(async () => {
+        registerSavingCreation(effects, { objectKey: metadata.key, id: write.saved.id });
+      effects.confirmations.push(async () => {
         await write.confirm();
       });
       return write.saved;
@@ -287,16 +368,12 @@ export async function saveRelatedCollections(
     const desired = new Set<string>();
     const remove = (row: Row) => {
       const id = String(row.id);
-      deletions.push({
-        objectKey: source.key,
-        id,
-        authorizeRemoval: async () => {
-          const current = rowById(store, source, id);
-          if (!current || !relationshipCandidateMatches(binding, 'inverse', owner, current))
-            invalid('Related deletion membership changed.');
-          await authorize('read', source, current);
-          await authorize('delete', source, current);
-        },
+      registerSavingRemoval(effects, { objectKey: source.key, id }, async () => {
+        const current = rowById(store, source, id);
+        if (!current || !relationshipCandidateMatches(binding, 'inverse', owner, current))
+          invalid('Related deletion membership changed.');
+        await authorize('read', source, current);
+        await authorize('delete', source, current);
       });
     };
     if (policy.kind === 'children') {
@@ -321,6 +398,21 @@ export async function saveRelatedCollections(
           invalid('Related record belongs to another owner.');
         if (id && desired.has(id)) invalid('Duplicate related record.');
         if (before) await authorize('read', source, before);
+        // Retaining an already owned child is membership, not a record mutation.
+        // Do not demand Update authority or rewrite its audit/revision Fields.
+        // An attachment, a Field edit or an operation still follows the normal Save path.
+        if (
+          before &&
+          id &&
+          ownIds.has(before.id) &&
+          !Object.keys(raw).length &&
+          operations === undefined
+        ) {
+          if (!relationshipCandidateMatches(binding, 'inverse', owner, before))
+            invalid('Related record membership changed.');
+          desired.add(id);
+          continue;
+        }
         const current = before ? await service.get(String(before.id)) : null;
         if (before && !current) throw new NotFoundError('Related record', String(before.id));
         await authorize(
@@ -469,7 +561,7 @@ export async function saveRelatedCollections(
         remove(link);
       }
     }
-    confirmations.push(async () => {
+    effects.confirmations.push(async () => {
       const ownerMetadata = metadataFor(ownerKey) ?? invalid();
       const finalOwner = rowById(store, ownerMetadata, String(owner.id));
       if (!finalOwner) invalid('Related collection owner is missing.');
@@ -480,20 +572,62 @@ export async function saveRelatedCollections(
         invalid('Related collection was not persisted.');
     });
   }
-  for (const deletion of deletions) await deletion.authorizeRemoval();
+}
+
+/** Resolve one physical closure, check one token, and confirm the accumulated
+ * writes against the complete aggregate. Ordinary collections and private
+ * owned scopes do not create independent transactions or confirmation tokens. */
+export async function finalizeSavingEffects(
+  store: InMemoryDataStore,
+  ownerKey: string,
+  owner: Row,
+  actor: AuditActor,
+  access: RecordSavingCollectionAccess,
+  payload: RecordSavingPayload,
+  effects: SavingEffects,
+  refreshOwner?: () => Promise<void> | undefined,
+): Promise<void> {
+  for (const deletion of effects.deletions.values()) await deletion.authorizeRemoval();
   await executeSavingDeletes(
     store,
     ownerKey,
     owner,
-    deletions,
+    [...effects.deletions.values()],
     actor,
     access,
     payload,
-    createdRecords,
+    effects,
   );
+  await confirmSavingEffects(access, effects, refreshOwner);
+}
+
+/** Complete the same calculation and confirmation boundary for Save and Delete. */
+export async function confirmSavingEffects(
+  access: RecordDeletionAccess,
+  effects: SavingEffects,
+  refreshOwner?: () => Promise<void> | undefined,
+): Promise<void> {
+  // Refresh whole affected collections first (notably deletions), then
+  // precise surviving dependent owners. The existing calculation service
+  // schedules cross-Entity dependencies in their declared order.
+  for (const [key, ids] of effects.calculationRefreshes) {
+    if (ids === null) {
+      const service =
+        access.services.get(key) ?? invalid('Related calculation service unavailable.');
+      await service.refreshSavingCalculations();
+    }
+  }
+  for (const [key, ids] of effects.calculationRefreshes) {
+    if (ids !== null) {
+      const service =
+        access.services.get(key) ?? invalid('Related calculation service unavailable.');
+      for (const id of ids) await service.refreshSavingCalculations(id);
+    }
+  }
+  await refreshOwner?.();
   // Another collection may have touched an earlier child or its inverse owner.
-  // Confirm every intended Field and membership against the final aggregate.
-  for (const confirm of confirmations) await confirm();
+  // Confirm all intended Fields and memberships after every dependent write.
+  for (const confirm of effects.confirmations) await confirm();
 }
 
 /** Apply only metadata-derived consequences after independent authorization.
@@ -507,8 +641,9 @@ async function executeSavingDeletes(
   actor: AuditActor,
   access: RecordSavingCollectionAccess,
   payload: RecordSavingPayload,
-  createdRecords: ReadonlyMap<string, number>,
+  effects: SavingEffects,
 ): Promise<void> {
+  const { createdRecords } = effects;
   if (!roots.length) {
     if (payload.deletionConfirmation) invalid('Deletion confirmation no longer applies.');
     return;
@@ -521,6 +656,78 @@ async function executeSavingDeletes(
     invalid('Related deletion would delete the owning record.');
   if ([...deletedKeys].some((key) => createdRecords.has(key)))
     invalid('Related deletion conflicts with a newly created record.');
+  await stagePlannedRecordDeletion(store, plan, rootKeys, actor, access, effects, (required) => {
+    if (required.length) {
+      // A confirmation is tied to the exact intended aggregate and concrete
+      // effects. It is not authorization, and no record values are disclosed.
+      // A rolled-back attempt may allocate new GUIDs on retry. Their creation
+      // position within the same immutable intent is the stable identity here.
+      const confirmationIdentity = (record: SavingDeleteRecord) => {
+        if (payload.recordId === null && record.objectKey === ownerKey && record.id === owner.id)
+          return `${ownerKey}:new:owner`;
+        const key = savingDeleteKey(record);
+        const position = createdRecords.get(key);
+        return position === undefined ? key : `${record.objectKey}:new:${position}`;
+      };
+      const consequences = plan.effects
+        .map((effect) => [
+          confirmationIdentity(effect.target),
+          confirmationIdentity(effect.source),
+          effect.relationship.key,
+          effect.action,
+          effect.confirmation,
+          effect.relationship.relationship.fields,
+        ])
+        .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+      const token = recordSavingRevision(ownerKey, apiContextRuntime.currentPlatformId(), {
+        actor: actor.userId,
+        id: payload.recordId,
+        submissionId: payload.submissionId,
+        revision: payload.revision,
+        record: payload.record,
+        relatedCollections: payload.relatedCollections,
+        // Preserve the existing root-only token shape when these capabilities
+        // are absent; when present they are part of the immutable Save intent.
+        ...(payload.ownedRecords && Object.keys(payload.ownedRecords).length
+          ? { ownedRecords: payload.ownedRecords }
+          : {}),
+        ...(payload.operations && Object.keys(payload.operations).length
+          ? { operations: payload.operations }
+          : {}),
+        ...(plan.ownedEdges.length
+          ? {
+              ownedEdges: plan.ownedEdges
+                .map((edge) => [
+                  confirmationIdentity(edge.owner),
+                  confirmationIdentity(edge.target),
+                  edge.relationship.key,
+                ])
+                .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
+            }
+          : {}),
+        consequences,
+        deletions: [...deletedKeys].sort(),
+      });
+      if (payload.deletionConfirmation !== token)
+        throw new RecordSavingDeletionConfirmationRequired({ token, impacts: required });
+    } else if (payload.deletionConfirmation) invalid('Deletion confirmation no longer applies.');
+  });
+}
+
+/** Execute the already planned closure inside the caller's transaction.
+ * Exact owned cleanup targets require no independent grant; ordinary
+ * dependents and surviving updates retain normal authorization. */
+export async function stagePlannedRecordDeletion(
+  store: InMemoryDataStore,
+  plan: SavingDeletePlan,
+  rootKeys: ReadonlySet<string>,
+  actor: AuditActor,
+  access: RecordDeletionAccess,
+  effects: SavingEffects,
+  authorizeConfirmation?: (required: RecordSavingDeletionConfirmation['impacts']) => void,
+): Promise<void> {
+  const integrity = new RelationshipIntegrityService(store);
+  const deletedKeys = new Set(plan.records.map(savingDeleteKey));
   const serviceFor = (key: string) =>
     access.services.get(key) ?? invalid('Related deletion service unavailable.');
   const read = async (target: SavingDeleteRecord) => {
@@ -529,15 +736,17 @@ async function executeSavingDeletes(
     await access.authorize('read', target.objectKey, record);
     return record;
   };
-  const calculations = new Set<string>();
   for (const target of plan.records) {
     const service = serviceFor(target.objectKey);
-    if (!rootKeys.has(savingDeleteKey(target))) {
+    if (
+      !rootKeys.has(savingDeleteKey(target)) &&
+      !plan.ownedCleanupKeys.has(savingDeleteKey(target))
+    ) {
       const record = await read(target);
       await access.authorize('delete', target.objectKey, record);
     }
     service.assertSavingDeletionAvailable(target.id);
-    calculations.add(target.objectKey);
+    registerSavingRefresh(effects, target.objectKey);
   }
   const updates = new Map<
     string,
@@ -548,7 +757,7 @@ async function executeSavingDeletes(
   for (const effect of plan.effects) {
     if (effect.action === 'restrict') continue;
     const removed = deletedKeys.has(savingDeleteKey(effect.source));
-    if (effect.confirmation === 'confirm') {
+    if (authorizeConfirmation && effect.confirmation === 'confirm') {
       // Do not expose counts of otherwise unreadable dependent records.
       await read(effect.source);
       const impact = {
@@ -587,7 +796,7 @@ async function executeSavingDeletes(
         invalid('Invalid relationship deletion Field.');
       // Persisted calculations are recalculated, never forcibly overwritten.
       if (field.calculation?.persisted) {
-        calculations.add(metadata.key);
+        registerSavingRefresh(effects, metadata.key);
         continue;
       }
       if (field.required || field.nullable === false)
@@ -599,41 +808,7 @@ async function executeSavingDeletes(
     const record = await read(target);
     await access.authorize('update', target.objectKey, record, changes);
   }
-  if (required.length) {
-    // A confirmation is tied to the exact intended aggregate and concrete
-    // effects. It is not authorization, and no record values are disclosed.
-    // A rolled-back attempt may allocate new GUIDs on retry. Their creation
-    // position within the same immutable intent is the stable identity here.
-    const confirmationIdentity = (record: SavingDeleteRecord) => {
-      if (payload.recordId === null && record.objectKey === ownerKey && record.id === owner.id)
-        return `${ownerKey}:new:owner`;
-      const key = savingDeleteKey(record);
-      const position = createdRecords.get(key);
-      return position === undefined ? key : `${record.objectKey}:new:${position}`;
-    };
-    const consequences = plan.effects
-      .map((effect) => [
-        confirmationIdentity(effect.target),
-        confirmationIdentity(effect.source),
-        effect.relationship.key,
-        effect.action,
-        effect.confirmation,
-        effect.relationship.relationship.fields,
-      ])
-      .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
-    const token = recordSavingRevision(ownerKey, apiContextRuntime.currentPlatformId(), {
-      actor: actor.userId,
-      id: payload.recordId,
-      submissionId: payload.submissionId,
-      revision: payload.revision,
-      record: payload.record,
-      relatedCollections: payload.relatedCollections,
-      consequences,
-      deletions: [...deletedKeys].sort(),
-    });
-    if (payload.deletionConfirmation !== token)
-      throw new RecordSavingDeletionConfirmationRequired({ token, impacts: required });
-  } else if (payload.deletionConfirmation) invalid('Deletion confirmation no longer applies.');
+  authorizeConfirmation?.(required);
   // Snapshot deleted endpoints before any updates can alter their values.
   const endpoints = plan.records.map((target) => ({
     target,
@@ -646,7 +821,6 @@ async function executeSavingDeletes(
       ),
     ),
   }));
-  const confirmedUpdates: Array<() => Promise<unknown>> = [];
   for (const { target, changes } of updates.values()) {
     if (!Object.keys(changes).length) continue;
     const service = serviceFor(target.objectKey);
@@ -659,14 +833,46 @@ async function executeSavingDeletes(
         ? { persist: (before, values) => access.persist!(target.objectKey, before, values, actor) }
         : {}),
     });
-    confirmedUpdates.push(write.confirm);
+    effects.confirmations.push(write.confirm);
+  }
+  // A dependent update can execute domain logic. Recheck owned membership
+  // before removal so that no newly attached private target is orphaned.
+  if (updates.size) {
+    const current = integrity.planSavingDeletes(
+      plan.records.filter((row) => rootKeys.has(savingDeleteKey(row))),
+    );
+    if (plan.ownedEdges.length || current.ownedEdges.length) {
+      const edges = (value: SavingDeletePlan) =>
+        value.ownedEdges
+          .map((edge) =>
+            JSON.stringify([
+              savingDeleteKey(edge.owner),
+              edge.relationship.key,
+              savingDeleteKey(edge.target),
+            ]),
+          )
+          .sort();
+      if (
+        current.records.length !== plan.records.length ||
+        current.records.some((row) => !deletedKeys.has(savingDeleteKey(row))) ||
+        JSON.stringify(edges(current)) !== JSON.stringify(edges(plan))
+      )
+        invalid('Owned record deletion membership changed.');
+    }
   }
   // The closure has already passed restrict, confirmation and authorization
   // checks. Every deletion goes through the audited repository boundary once.
   for (const target of plan.records)
     await serviceFor(target.objectKey).deleteSavingRecord(target.id, actor);
-  for (const key of calculations) await serviceFor(key).refreshSavingCalculations();
-  for (const confirm of confirmedUpdates) await confirm();
-  // Verify surviving affected relationships, including calculated endpoints.
-  for (const { target, row } of endpoints) integrity.assertSavingDeletionComplete(target, row);
+  // Verify after the whole aggregate's calculation refresh, not against an
+  // intermediate state. Also prove that each physical removal survived.
+  effects.confirmations.push(async () => {
+    for (const { target, row } of endpoints) {
+      const rows =
+        store.collectionForObjectKey(target.objectKey) ??
+        invalid('Related deletion storage unavailable.');
+      if (rows.has(target.id)) invalid('Related record was not deleted.');
+      integrity.assertSavingDeletionComplete(target, row);
+    }
+  });
 }

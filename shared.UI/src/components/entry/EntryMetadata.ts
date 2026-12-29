@@ -21,9 +21,10 @@ import {
   type UiCanonicalPathReader,
 } from '../../runtime/reactivity.js';
 import { createUiFieldBehavior } from '../fields/registry.js';
-import { localizeUiFieldIssue } from '../fields/field-types.js';
+import { localizeUiFieldIssue, uiProjectedEntryLink } from '../fields/field-types.js';
 import { uiStatusToneIcon } from '../fields/StatusPresentation.js';
 import { uiLocalTemporalText } from '../fields/temporal-display.js';
+import type { UiReadonlyJsonValue } from './ReadonlyJson.js';
 import {
   allSysBOMetadata,
   type ExpressionEvaluationCaller,
@@ -205,6 +206,7 @@ function entryLayoutStructure(
           ...identity,
           component: item.component.key,
           sourceKey: item.component.options?.['sourceKey'],
+          relationship: item.component.options?.['relationship'],
           ...(item.component.key === 'org' ? { options: item.component.options } : {}),
         };
       case 'action':
@@ -372,6 +374,7 @@ const ENTRY_UNDER_CONSTRUCTION_TITLES: Readonly<Record<string, string>> = {
   'provider-credentials': 'EntryComponentProviderCredentials',
   'workflow-input': 'EntryComponentProviderCredentials',
   'collection-editor': 'EntryComponentContactEditor',
+  availability: 'EntryComponentAvailability',
 };
 
 /** Human-facing title for a declared unfinished component, without fabricating behavior. */
@@ -486,6 +489,11 @@ export function uiEntryResolveLayout(
       // Retain the original metadata (including its options) for its later implementation.
       if (!Object.hasOwn(ENTRY_UNDER_CONSTRUCTION_TITLES, item.component.key))
         throw new Error(`Unregistered Entry component '${item.component.key}' at ${path}.`);
+      if (item.component.key === 'availability') {
+        const relationship = item.component.options?.['relationship'];
+        if (typeof relationship !== 'string' || !/^[A-Za-z][A-Za-z0-9]*$/.test(relationship))
+          throw new Error(`Missing availability relationship at ${path}.`);
+      }
       if (item.component.key === 'collection-editor') {
         const source = item.component.options?.['sourceKey'];
         if (typeof source !== 'string' || !source.trim())
@@ -1375,6 +1383,7 @@ export function uiEntryReadOnlyRepresentation(
 ): Readonly<{
   kind: SysBOUIFieldRepresentation;
   text: string;
+  json?: UiReadonlyJsonValue;
   navigation?: Readonly<{ entityKey: string; id: string }>;
   imageUrl?: string;
   tone?: string;
@@ -1428,6 +1437,7 @@ export function uiEntryReadOnlyRepresentation(
       ? resolveSysBOUIView(uiMetadata, viewKey).metadata.record.fieldOverrides?.[field.field]
           ?.presentation
       : undefined);
+  const projectedLink = uiProjectedEntryLink(presentation?.entryLink, record, authorizedReferences);
   const scope = entryEvaluationScope(record ?? {}, 'view', {}, {}, metadata?.fieldDefinition);
   const resolveDecoration = (source: unknown): string | undefined => {
     if (typeof source === 'string') return source;
@@ -1476,6 +1486,7 @@ export function uiEntryReadOnlyRepresentation(
   // entity catalogue; never search unrelated references or issue a hidden request.
   const isNameFormattedGuid =
     presentation?.format === 'name' &&
+    !presentation.entryLink &&
     typeof raw === 'string' &&
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(raw);
   let resolvedName: string | undefined;
@@ -1514,7 +1525,7 @@ export function uiEntryReadOnlyRepresentation(
     record !== null &&
     Object.hasOwn(record, field.field) &&
     record[field.field] === raw;
-  const displayedText = hasEmptyCaption
+  let displayedText = hasEmptyCaption
     ? resolveMetadataText(emptyCaption, field.language)
     : field.type === 'datetime' && typeof raw === 'string'
       ? uiLocalTemporalText(
@@ -1525,7 +1536,22 @@ export function uiEntryReadOnlyRepresentation(
       : isNameFormattedGuid
         ? (resolvedName ?? resolveMetadataText('@CM.Unknown', field.language))
         : text;
-  const semanticKind = requested === 'summary' && tone ? 'badge' : kind;
+  let json: UiReadonlyJsonValue | undefined;
+  if (requested === 'json' && typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw) as UiReadonlyJsonValue;
+      displayedText = JSON.stringify(parsed, null, 2);
+      json = parsed;
+    } catch {
+      // Older or malformed stored content remains inspectable as plain text.
+      displayedText = raw;
+    }
+  }
+  const semanticKind = projectedLink
+    ? 'entry-link'
+    : requested === 'summary' && tone
+      ? 'badge'
+      : kind;
   const candidateIcon = resolveDecoration(presentation?.icon) ?? enumOption?.icon;
   const icon =
     candidateIcon && /^[a-z][a-z0-9-]*$/.test(candidateIcon)
@@ -1536,7 +1562,8 @@ export function uiEntryReadOnlyRepresentation(
   const valueIcon = icon;
   let linkIcons: readonly string[] = [];
   if (semanticKind === 'entry-link') {
-    if (field.type === 'reference') linkIcons = field.relatedIcons ?? [];
+    if (projectedLink) linkIcons = icon ? [icon] : [];
+    else if (field.type === 'reference') linkIcons = field.relatedIcons ?? [];
     else if (record && metadata) {
       try {
         linkIcons = prepareEntryRepresentation(
@@ -1554,8 +1581,9 @@ export function uiEntryReadOnlyRepresentation(
   return {
     kind: semanticKind,
     text: displayedText,
+    ...(json !== undefined ? { json } : {}),
     ...(semanticKind === 'badge' && tone ? { tone } : {}),
-    ...(valueIcon ? { icon: valueIcon } : {}),
+    ...(valueIcon && !projectedLink ? { icon: valueIcon } : {}),
     ...(linkIcons.length ? { linkIcons } : {}),
     ...(requested === 'summary' && field.type === 'guid' && !isNameFormattedGuid
       ? { auditKind: 'id' as const }
@@ -1563,13 +1591,17 @@ export function uiEntryReadOnlyRepresentation(
         ? { auditKind: 'actor' as const }
         : {}),
     ...(kind === 'portrait' && field.imageUrl ? { imageUrl: field.imageUrl } : {}),
-    ...(semanticKind === 'entry-link' &&
-    identity &&
-    entity &&
-    (field.type === 'reference' ? field.canViewRelated === true : field.canViewOwning === true) &&
-    /^[a-zA-Z][a-zA-Z0-9-]*$/.test(entity)
-      ? { navigation: { entityKey: entity, id: identity } }
-      : {}),
+    ...(projectedLink
+      ? { navigation: projectedLink }
+      : semanticKind === 'entry-link' &&
+          identity &&
+          entity &&
+          (field.type === 'reference'
+            ? field.canViewRelated === true
+            : field.canViewOwning === true) &&
+          /^[a-zA-Z][a-zA-Z0-9-]*$/.test(entity)
+        ? { navigation: { entityKey: entity, id: identity } }
+        : {}),
   };
 }
 
@@ -1749,9 +1781,9 @@ export function uiEntryFooterActions(
   const ui = context.runtime
     ? context.runtime.entityUIMetadata(entityKey)
     : allSysBOUIMetadata[entityKey as keyof typeof allSysBOUIMetadata];
-  if (!ui || context.mode === 'view' || !context.record) return [];
+  if (!ui || !context.record) return [];
   const record = resolveSysBOUIView(ui, context.viewKey).metadata.record;
-  if (record.readOnly === true) return [];
+  const readOnly = context.mode === 'view' || record.readOnly === true;
   // Authorization returns a sparse capability map. Missing grants are false,
   // not unresolved variables which would abort a policy's other branches.
   const entity = context.runtime
@@ -1795,6 +1827,7 @@ export function uiEntryFooterActions(
     ([, a], [, b]) => (a.order ?? 0) - (b.order ?? 0),
   )) {
     if (action.kind !== 'save' && action.kind !== 'command' && action.kind !== 'delete') continue;
+    if (readOnly && (action.kind !== 'delete' || action.allowInView !== true)) continue;
     if (action.kind !== 'save' && (context.mode === 'create' || !context.record.id)) continue;
     if (action.kind === 'command' && !action.command) continue;
     const path = `entry.${entityKey}.actions.${key}`;
@@ -1831,7 +1864,7 @@ export function uiEntryFooterCommandsReady(
 ): boolean {
   return (
     !!state &&
-    state.mode === 'edit' &&
+    (state.mode === 'edit' || (state.mode === 'view' && state.permissions.delete === true)) &&
     !state.loading &&
     !state.saving &&
     !state.switching &&

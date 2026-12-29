@@ -14,6 +14,7 @@ import {
   uiEntryFooterActions,
   uiEntryFooterCommandsReady,
   confirmEntryFooterAction,
+  confirmAvailabilityRemoval,
   type UiSurfaceManager,
   uiEntryExitCaption,
   uiIsValueObject,
@@ -330,7 +331,7 @@ function mountOwnedEntryPageHost(
   const overlays = EjsTransientMenus.forDocument(element.ownerDocument);
   const closeSaveMenu = (): void => {
     const panel = overlays.panelFor(element, '[data-entry-save-menu]');
-    if (panel && overlays.isOpen(panel)) overlays.close();
+    if (panel && overlays.isOpen(panel)) overlays.close(panel);
   };
   const expressionContext: UiEntryPresentationExpressionContext =
     runtime.presentationExpressionContext;
@@ -410,11 +411,24 @@ function mountOwnedEntryPageHost(
   };
   const collectionEditorPort = (
     locale: MetadataLanguage,
-  ): import('./EntryCollectionEditor.js').EjsCollectionEditorPort => ({
-    presentation: (item) =>
-      stillOwned() ? runtime.collectionEditorPresentation(item, locale) : null,
-    action: (item, key, action) =>
-      stillOwned() && runtime.performCollectionEditorAction(item.layoutId, key, action),
+  ): import('./EntryAvailability.js').EjsAvailabilityPort => ({
+    presentation: (item, relationship) =>
+      stillOwned() ? runtime.collectionEditorPresentation(item, locale, relationship) : null,
+    action: (item, key, action, relationship) =>
+      stillOwned() &&
+      runtime.performCollectionEditorAction(item.layoutId, key, action, relationship),
+    availability: (item) => (stillOwned() ? runtime.availabilityPresentation(item, locale) : null),
+    setPresent: (item, relationship, present) =>
+      stillOwned()
+        ? runtime.setAvailabilityPresent(
+            item.layoutId,
+            relationship,
+            present,
+            options.actionSurfaces
+              ? () => confirmAvailabilityRemoval(options.actionSurfaces!)
+              : undefined,
+          )
+        : Promise.resolve(false),
     dispatch: dispatchFieldControl,
   });
   try {
@@ -990,7 +1004,7 @@ function mountOwnedEntryPageHost(
         if (action.disabled) return;
         const panel = overlays.panelFor(element, '[data-entry-save-menu]');
         if (!panel) return;
-        if (overlays.isOpen(panel)) overlays.close();
+        if (overlays.isOpen(panel)) overlays.close(panel);
         else {
           action.setAttribute('aria-expanded', 'true');
           overlays.open(panel, action, element, () =>
@@ -1129,7 +1143,8 @@ function mountOwnedEntryPageHost(
     if (!related || (options.canReadEntity && !options.canReadEntity(related))) return;
     const owner = Array.from(element.querySelectorAll<HTMLElement>('[data-entry-field]')).find(
       (node) =>
-        !node.closest('[data-entry-collection-editor]') && node.dataset['entryField'] === field,
+        !node.closest('[data-entry-collection-editor], [data-entry-availability]') &&
+        node.dataset['entryField'] === field,
     );
     const panel = owner ? overlays.panelFor(owner, '[data-entry-reference-selector]') : null;
     if (panel && (panel.hidden || panel.dataset['referenceSelecting'] === 'true')) return;
@@ -1260,7 +1275,8 @@ function mountOwnedEntryPageHost(
       return;
     const owner = Array.from(element.querySelectorAll<HTMLElement>('[data-entry-field]')).find(
       (node) =>
-        !node.closest('[data-entry-collection-editor]') && node.dataset['entryField'] === field,
+        !node.closest('[data-entry-collection-editor], [data-entry-availability]') &&
+        node.dataset['entryField'] === field,
     );
     const panel = owner ? overlays.panelFor(owner, '[data-entry-reference-selector]') : null;
     if (!panel || panel.hidden || panel.dataset['referenceSelecting'] === 'true') return;
@@ -1282,7 +1298,7 @@ function mountOwnedEntryPageHost(
       .then((accepted) => {
         if (!canCommit()) return;
         if (accepted) {
-          if (overlays.isOpen(panel)) overlays.close();
+          if (overlays.isOpen(panel)) overlays.close(panel);
           else panel.hidden = true;
           owner?.querySelector<HTMLButtonElement>('[data-entry-reference-open]')?.focus();
         } else if (status) {

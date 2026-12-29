@@ -13,6 +13,10 @@ import {
   isOwnerCollectionWriteBinding,
   type SysBOMetadata,
   type SysBOEntity,
+  type OwnedRecordBinding,
+  type OwnedRecordProjection,
+  type RecordRelatedCollectionProjection,
+  ownedRecordForeignKeys,
   inverseRelationshipCardinality,
   isRecordSavingField,
   isPermissionExplanations,
@@ -32,6 +36,7 @@ import { apiContextRuntime } from '../../context/api-context-runtime.js';
 import type { ReferenceRecordReader } from './reference-resolution.js';
 import type { ReferenceTargetReader } from './reference-policy.js';
 import { storedSavingPictures } from './record-saving-pictures.js';
+import { ownedRecordCollectionBindings } from './owned-record-ownership.js';
 
 export interface AuthorizedRelatedRow {
   /** Raw authorized source or target record, never transmitted without projection. */
@@ -63,16 +68,7 @@ export type RelatedCollectionReader = (
   query: RelatedCollectionQuery,
 ) => Promise<RelatedCollectionPage>;
 
-export interface RelatedCollectionResult {
-  readonly rows: readonly Readonly<Record<string, unknown>>[];
-  readonly references: Readonly<Record<string, readonly Readonly<Record<string, unknown>>[]>>;
-  readonly total: number | null;
-  readonly complete: boolean;
-  readonly writeAllowed?: boolean;
-  readonly error: string | null;
-  readonly errorCode?: 'COLLECTION_UNAVAILABLE' | 'COLLECTION_TOO_LARGE';
-  readonly retryable?: boolean;
-}
+export type RelatedCollectionResult = RecordRelatedCollectionProjection;
 
 /** Operational safety bound, not a pagination cutoff: fail explicitly before
  * returning a partial dataset. Supports deployments with larger collections via configuration. */
@@ -342,11 +338,12 @@ function permittedFields(
   // Ordinary entities expose non-sensitive declared Fields. Picture descriptors
   // are included only for writable child collections; specialized allowlists stay stricter.
   const keys = policy ?? new Set(Object.keys(metadata.fieldDefinition));
+  const ownedFields = ownedRecordForeignKeys(metadata);
   return new Set(
     [...keys].filter((key) => {
       if (key === 'id') return true;
       const field = metadata.fieldDefinition[key];
-      if (!field || field.sensitive) return false;
+      if (!field || field.sensitive || ownedFields.has(key)) return false;
       return (
         (field.type !== 'picture' && field.type !== 'pictures') ||
         (editableChildren && isRecordSavingField(field))
@@ -534,6 +531,7 @@ export async function resolveRelatedCollections(
   authorization?: AuthorizationService,
   readTarget?: ReferenceRecordReader,
   readBridgeTarget?: ReferenceTargetReader,
+  ownedScope?: OwnedRecordBinding,
 ): Promise<Record<string, RelatedCollectionResult>> {
   if (requested === undefined) return {};
   const assertCurrent = authorization?.beginCommittedRead();
@@ -545,6 +543,13 @@ export async function resolveRelatedCollections(
   const available = ui
     ? declaredRelatedCollections(ui)
     : new Map<string, SysBOUIRelatedCollectionMetadata>();
+  if (ownedScope) {
+    if (ownedScope.target.key !== ownerKey)
+      throw new ValidationAppError('Invalid owned-record collection scope.');
+    const bindings = ownedRecordCollectionBindings(ownedScope, available);
+    for (const key of available.keys()) if (!bindings.has(key)) available.delete(key);
+    if (requested === 'all' && !available.size) return {};
+  }
   const names =
     requested === 'all'
       ? [...available.keys()]
@@ -568,6 +573,13 @@ export async function resolveRelatedCollections(
         ) as unknown as ManatOSObjectMetadata<Record<string, unknown>> | null;
         const sortType = object?.fieldDefinition[sort]?.type ?? 'string';
         try {
+          const collectionPolicy = binding?.relationship.policies?.collectionWrite;
+          if (
+            !ownedScope &&
+            collectionPolicy?.kind === 'children' &&
+            collectionPolicy.authority === 'owner'
+          )
+            throw new Error('Private collections require their owning Entry scope.');
           // A related target must belong to this request's selected platform,
           // including embedded value objects and bridged presentation targets.
           if (!object || !apiContextRuntime.entityMetadata(collection.entityKey))
@@ -647,7 +659,7 @@ export async function resolveRelatedCollections(
               },
             });
           }
-          if (page.total !== page.rows.length)
+          if (page.total !== page.rows.length || (ownedScope && page.allMembersVisible !== true))
             throw new Error('Incomplete authorized collection result.');
           const editableChildren =
             presentationKey === collection.entityKey &&
@@ -730,6 +742,8 @@ export async function resolveRelatedCollections(
 export function fitRichResponseBudget(
   payload: Readonly<Record<string, unknown>>,
   collections: Record<string, RelatedCollectionResult>,
+  owned?: Record<string, OwnedRecordProjection>,
+  requiredOwned: ReadonlySet<string> = new Set(),
 ): boolean {
   const responseBytes = (): number =>
     Buffer.byteLength(JSON.stringify({ success: true, data: payload }), 'utf8');
@@ -751,6 +765,18 @@ export function fitRichResponseBudget(
       errorCode: 'COLLECTION_TOO_LARGE',
       retryable: false,
     };
+    if (responseBytes() <= MAX_RELATED_RESPONSE_BYTES) return true;
+  }
+  // Omit an oversized private aggregate as one unavailable resource, not a
+  // partially returned membership. A submitted Save scope is never omitted.
+  for (const [key] of Object.entries(owned ?? {})
+    .filter(([key, projection]) => projection.status === 'ready' && !requiredOwned.has(key))
+    .sort(
+      ([, left], [, right]) =>
+        Buffer.byteLength(JSON.stringify(right), 'utf8') -
+        Buffer.byteLength(JSON.stringify(left), 'utf8'),
+    )) {
+    owned![key] = { status: 'unavailable', writeAllowed: false };
     if (responseBytes() <= MAX_RELATED_RESPONSE_BYTES) return true;
   }
   return responseBytes() <= MAX_RELATED_RESPONSE_BYTES;

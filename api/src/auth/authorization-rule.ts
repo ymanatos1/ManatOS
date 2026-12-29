@@ -23,6 +23,7 @@ type DenialReason =
   | 'platformDenied'
   | 'roleCreateDenied'
   | 'collectionGrantDenied'
+  | 'favoredListPlatformRequired'
   | 'panoptesContractorCreateRequired'
   | 'panoptesGuardAccessDenied'
   | 'panoptesOrganizationUnavailable';

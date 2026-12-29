@@ -13,6 +13,8 @@ export interface RdbmsDesiredColumn {
   fieldType: SysBOFieldType;
   required: boolean;
   maxLength?: number;
+  /** Time values allow 1440 only for an explicitly admitted end boundary. */
+  allowEndOfDay?: boolean;
   /** Canonical semantic uniqueness requirement; physical realization is adapter strategy. */
   unique?: boolean;
   /** Canonical referenced BO key; physical FK realization is adapter strategy. */
@@ -55,7 +57,12 @@ function column(
     name: field.key,
     fieldType: field.type,
     required: field.required === true && field.nullable !== true,
-    ...(typeof field.maxLength === 'number' ? { maxLength: field.maxLength } : {}),
+    ...(field.type === 'weekdays'
+      ? { maxLength: 7 }
+      : typeof field.maxLength === 'number'
+        ? { maxLength: field.maxLength }
+        : {}),
+    ...(field.type === 'time' ? { allowEndOfDay: field.allowEndOfDay === true } : {}),
     ...(field.unique === true ? { unique: true } : {}),
     ...(relationship
       ? { referencedObjectKey: relationship.relationship.references.objectKey }

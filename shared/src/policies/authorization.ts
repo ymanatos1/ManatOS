@@ -75,6 +75,11 @@ const permissionNoteCodeList = [
   'dataIntegrityChecked',
   'sharedValueIndependent',
   'scopeDetailsWithheld',
+  'favoredListAdminInspection',
+  'favoredListApply',
+  'favoredListCompanyPublish',
+  'favoredListProjectPublish',
+  'favoredListProjectUse',
 ] as const;
 
 /** Presentation-only explanations emitted by the same rule as its scope.
@@ -87,6 +92,13 @@ export const permissionExplanationCodes = Object.freeze([
   'selfRead',
   'selfUpdate',
   'creator',
+  'favoredListPublic',
+  'favoredListOwn',
+  'favoredListPlatformRequired',
+  'favoredListTarget',
+  'favoredListModeration',
+  'favoredListCompany',
+  'favoredListProject',
   'lastUpdater',
   'selfDeleteDenied',
   'allExceptSelf',
@@ -572,14 +584,19 @@ export function consistentPermissionOperationMaps(
   );
 }
 
-/** The permission catalogue includes internal supporting Entities. This is
- * metadata applicability, not a grant or a standalone navigation catalogue. */
+/** Report direct operations and supporting collection paths. Dedicated internal
+ * storage has no direct public operation to report. Its internal grants are
+ * still resolved where an owning operation uses them. */
 export function permissionContextEntityKeys(platform: SysPlatform | null): Set<string> {
   const keys = effectiveObjectKeys(MANATOS_COMPANY, platform);
   for (const key of keys) {
+    const declaration = Object.hasOwn(allManatOSEntityDeclarations, key)
+      ? allManatOSEntityDeclarations[key]
+      : undefined;
     const owner = objectSubsystemOwner(key);
     if (
-      !Object.hasOwn(allManatOSEntityDeclarations, key) ||
+      !declaration ||
+      (declaration.metadata.exposure === 'internal' && declaration.apiResource === 'dedicated') ||
       !owner ||
       (owner.kind === 'platform' && owner.platformId !== platform?.id)
     )

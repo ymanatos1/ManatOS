@@ -23,6 +23,7 @@ import type { GenericSysBOService } from '../../services/sysbo/generic-service.j
 import type { InMemoryDataStore } from '../../storage/in-memory-data-store.js';
 import { sendCommand } from '../response.js';
 import { sanitize } from '../../services/sysbo/public-record.js';
+import { assertNoOwnedRecordInputs } from '../../services/sysbo/owned-record-ownership.js';
 import {
   assertReadableReferenceTargets,
   type ReferenceTargetReader,
@@ -301,6 +302,13 @@ export function createWorkspaceCommitRouter(
         const source = operation.current ?? {};
         const selectedKeys =
           operation.kind === 'update' ? operation.changedFields : Object.keys(source);
+        assertNoOwnedRecordInputs(
+          service.metadata,
+          Object.fromEntries([
+            ...selectedKeys.map((key) => [key, source[key]]),
+            ...(operation.references ?? []).map(({ key }) => [key, undefined]),
+          ]),
+        );
         for (const key of selectedKeys) {
           const field = metadata.fieldDefinition[key];
           if (!field) continue;
@@ -324,8 +332,20 @@ export function createWorkspaceCommitRouter(
         const operationStartedAt = performance.now();
         const original = originalByOperationId.get(operation.operationId);
         if (operation.kind === 'delete') {
-          await service.delete(operation.identity, actor, (root) =>
-            authorization.creatorDeletionEffects(subject, operation.entityKey, root),
+          await service.delete(
+            operation.identity,
+            actor,
+            async (root) => {
+              await authorization.assertCan('delete', subject, operation.entityKey, root);
+              return authorization.creatorDeletionEffects(subject, operation.entityKey, root);
+            },
+            {
+              services,
+              authorize: (action, key, record, changes) =>
+                action === 'update' && record && changes
+                  ? authorization.assertCanUpdate(subject, key, record, changes)
+                  : authorization.assertCan(action, subject, key, record),
+            },
           );
           if (transactionId) {
             logTransactionWorkspaceOperationCompleted(transactionId, {
@@ -385,6 +405,8 @@ export function createWorkspaceCommitRouter(
           const resolved = idMap[`${operation.entityKey}:${value}`];
           if (resolved) values[key] = resolved;
         }
+
+        assertNoOwnedRecordInputs(service.metadata, values);
 
         // Use the same authorized target predicate as ordinary CRUD. Workspace IDs
         // must be resolved first so a reference to a preceding create is checked

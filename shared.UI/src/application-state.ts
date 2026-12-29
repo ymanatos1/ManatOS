@@ -1,6 +1,5 @@
 import {
   ContextTreeRuntime,
-  MANATOS_COMPANY,
   createEffectiveRuntimeContext,
   createHostSystemContext,
   createRuntimeCompanyContext,
@@ -14,6 +13,7 @@ import {
   type RuntimeSemanticProjection,
   type SysPlatform,
 } from '@manatos/shared';
+import { MANATOS_COMPANY } from '@manatos/shared/domain/company-platform';
 
 import {
   runtimeUserFromAuthorization,

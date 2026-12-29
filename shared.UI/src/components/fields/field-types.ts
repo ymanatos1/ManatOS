@@ -5,6 +5,7 @@ import {
   type MetadataLanguage,
   type SysBOFieldMetadata,
   type SysBOFieldType,
+  type SysBOUIFieldPresentationMetadata,
   type SysBOUIMetadata,
   type PreparedEntryRepresentation,
   type ResolvedEntryRepresentation,
@@ -34,6 +35,23 @@ export interface UiFieldMetadataContext {
 export type UiFieldReferences = Readonly<
   Record<string, readonly Readonly<Record<string, unknown>>[]>
 >;
+
+/** A display-only Link needs a reference admitted by the same API catalogue as real references. */
+export function uiProjectedEntryLink(
+  link: SysBOUIFieldPresentationMetadata['entryLink'],
+  row: Readonly<Record<string, unknown>> | null | undefined,
+  references?: UiFieldReferences,
+): Readonly<{ entityKey: string; id: string }> | undefined {
+  if (!link || !/^[a-z][a-z0-9-]*$/.test(link.entityKey)) return undefined;
+  const id = row?.[link.idField];
+  if (!isCanonicalGuidFieldValue(id)) return undefined;
+  const resolved = references?.[link.entityKey]?.find(
+    (target) => typeof target.id === 'string' && target.id.toLowerCase() === id.toLowerCase(),
+  );
+  return resolved && typeof resolved.id === 'string'
+    ? { entityKey: link.entityKey, id: resolved.id }
+    : undefined;
+}
 
 /**
  * Per-type Field contract used by semantic, NG and EJS components.
@@ -100,6 +118,8 @@ export interface UiFieldBehavior extends UiFieldPolicy {
   prepare(context: UiFieldMetadataContext): void;
   /** Plain text for editable/read-only form controls; never HTML. */
   formatText(value: unknown, language: MetadataLanguage): string;
+  /** Plain localized display for compact read-only summaries; never markup. */
+  formatDisplayText(value: unknown, language: MetadataLanguage): string;
   formatHtml(
     value: unknown,
     language: MetadataLanguage,
@@ -170,6 +190,8 @@ const fieldIssueTextKeys: Readonly<Record<string, string>> = {
   'Invalid option': 'FieldInvalidOption',
   'Unavailable declared enum': 'FieldUnavailableOptions',
   'Invalid duration': 'FieldInvalidDuration',
+  'Invalid weekdays': 'FieldInvalidWeekdays',
+  'Invalid time': 'FieldInvalidTime',
   'Invalid date': 'FieldInvalidDate',
   'Invalid or ambiguous date/time': 'FieldInvalidDateTime',
   'Fixed invocation value does not match': 'FieldFixedValueMismatch',
@@ -303,6 +325,10 @@ export abstract class UiSimpleFieldBehavior implements UiFieldBehavior {
     void language;
     if (value === null || value === undefined) return '';
     return typeof value === 'object' ? JSON.stringify(value) : String(value);
+  }
+
+  formatDisplayText(value: unknown, language: MetadataLanguage): string {
+    return this.formatText(value, language);
   }
 
   /** Preserve the field's rich presentation and primary-record prefix without links. */

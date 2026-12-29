@@ -1,5 +1,6 @@
 import { resolveMetadataText, type MetadataLanguage } from '@manatos/shared/modern';
 import {
+  renderUiListSuperFilterGroups,
   uiListHasActiveSuperFilters,
   uiListSuperFilterPresentation,
   uiListSuperFiltersHelp,
@@ -50,42 +51,15 @@ export function updateListSuperFilters(
     })),
   });
   if (region.dataset['superFilterSignature'] !== signature) {
-    const document = region.ownerDocument;
-    const help = document.createElement('p');
-    help.className = 'manatos-list-panel-help';
-    help.textContent = helpText;
     region.replaceChildren(
-      help,
-      ...groups.map((group) => {
-        const container = document.createElement('div');
-        container.className = 'manatos-list-super-filter-group';
-        container.dataset['listSuperFilterGroup'] = group.id;
-        container.setAttribute('role', 'group');
-        container.setAttribute('aria-label', group.label);
-        const label = document.createElement('span');
-        label.className = 'manatos-list-super-filter-label';
-        label.textContent = group.label;
-        container.append(label);
-        for (const option of group.options) {
-          const button = document.createElement('button');
-          button.type = 'button';
-          button.className = 'manatos-list-btn manatos-list-super-filter';
-          button.dataset['listSuperFilterAction'] = option.action;
-          button.title = option.label;
-          button.setAttribute('aria-label', option.label);
-          const icon = document.createElement('i');
-          icon.className = option.icon;
-          icon.setAttribute('aria-hidden', 'true');
-          button.append(icon);
-          if (group.showOptionLabels) {
-            const caption = document.createElement('span');
-            caption.textContent = option.label;
-            button.append(caption);
-          }
-          container.append(button);
-        }
-        return container;
-      }),
+      ...renderUiListSuperFilterGroups(
+        region.ownerDocument,
+        groups,
+        helpText,
+        (button, _group, _index, action) => {
+          button.dataset['listSuperFilterAction'] = action;
+        },
+      ),
     );
     region.dataset['superFilterSignature'] = signature;
   }

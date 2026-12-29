@@ -1,4 +1,5 @@
 import {
+  ownedRecordForeignKeys,
   sysBOUsersMetadata,
   projectCalculatedRecord,
   evaluateExpressionScoped as evaluateExpression,
@@ -52,8 +53,15 @@ export function sanitize<T extends SysBOEntity>(
         .sort((left, right) => left.order - right.order)
     : Object.values(metadata.fieldDefinition).sort((left, right) => left.order - right.order);
 
+  // Private endpoints are lifecycle infrastructure, not public Field values.
+  // Their authorized projection is carried separately by Rich Entry loading.
+  const ownedFields = ownedRecordForeignKeys(metadata);
   for (const field of fields) {
-    if (field.sensitive || (omitPictures && field.type === 'pictures')) {
+    if (
+      field.sensitive ||
+      ownedFields.has(field.key) ||
+      (omitPictures && field.type === 'pictures')
+    ) {
       continue;
     }
 

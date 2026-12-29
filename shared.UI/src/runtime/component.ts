@@ -141,7 +141,7 @@ export interface UiEmbeddedControlEvent {
   readonly type: 'control-input';
   /** A change without a preceding input also completes the edit. */
   readonly completed?: boolean;
-  readonly control: 'checkbox' | 'number' | 'select' | 'text' | 'duration';
+  readonly control: 'checkbox' | 'number' | 'select' | 'text' | 'duration' | 'weekdays' | 'time';
   readonly value: string;
   readonly checked?: boolean;
   /** Semantic field identity supplied by the adapter; never a DOM element. */

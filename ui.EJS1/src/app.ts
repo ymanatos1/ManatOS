@@ -27,7 +27,6 @@ import {
   uiPageStylesheetUrl,
   uiPageTitle,
   getUiPlatforms,
-  uiFieldBehavior,
   resolveUiPlatformIdentity,
 } from '@manatos/shared-ui';
 import {
@@ -40,6 +39,7 @@ import {
   renderPageHost,
   renderListPageHost,
   renderEntryPageHost,
+  ejsEntryFieldTemplateNames,
   renderConfigurationPageHost,
   renderStoragePageHost,
   renderPlatformSelector,
@@ -440,9 +440,7 @@ export function createUiApp(
         fieldTemplateRoot: fileURLToPath(
           new URL('../../shared.UI.EJS/src/components/entry/fields/types/', import.meta.url),
         ),
-        fieldTemplateNames: [...uiFieldBehavior.keys()].map((type) =>
-          type === 'string' ? 'TextField' : `${type.charAt(0).toUpperCase()}${type.slice(1)}Field`,
-        ),
+        fieldTemplateNames: ejsEntryFieldTemplateNames(),
       });
     } finally {
       state.destroy();

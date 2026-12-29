@@ -164,7 +164,14 @@ export interface SysBOUIComponentMetadata {
 }
 
 export type SysBOUIFieldRepresentation =
-  'default' | 'summary' | 'readonly-control' | 'portrait' | 'entry-link' | 'badge' | 'period';
+  | 'default'
+  | 'summary'
+  | 'readonly-control'
+  | 'portrait'
+  | 'entry-link'
+  | 'badge'
+  | 'period'
+  | 'json';
 
 export type SysBOUITabContentMetadata =
   | Readonly<{
@@ -349,6 +356,8 @@ export interface SysBOUIFieldPresentationMetadata {
   format?: SysBOUIValueFormat;
   /** Explicit entity catalogue for resolving a name-formatted identifier; permission remains host-owned. */
   nameEntityKey?: string;
+  /** Link a stored display value using a separately projected, authorized identity. */
+  entryLink?: Readonly<{ entityKey: string; idField: string }>;
   emptyText?: string;
   /** Localized empty caption for modern summaries; emptyText remains the legacy literal fallback. */
   emptyTextKey?: string;
@@ -426,6 +435,8 @@ export type SysBOUIEntryActionPlacement = 'footer-leading' | 'footer-trailing';
 export interface SysBOUIEntryActionMetadata {
   /** The parent Record key is the stable action identifier. */
   kind: SysBOUIEntryActionKind;
+  /** An explicitly opted-in Delete may open its normal confirmation from a read-only Entry. */
+  allowInView?: true;
 
   /** Stable ordering inside the action region; parent Record key remains identity. */
   order?: number;
@@ -707,6 +718,10 @@ export interface SysBOUISuperFilterCondition {
 
 export interface SysBOUIMetadata {
   key: string;
+  /** Hide the bookmark tools for Lists whose queries cannot be bookmarked. */
+  bookmarks?: false;
+  /** Cross-platform Lists can start with every authorized Platform selected. */
+  platformSuperFilterDefault?: 'all';
   /** Ordered entity-wide List super-filter Fields (currently persistent Enum Fields). */
   superFilters?: readonly (string | { field: string; activeWhen: SysBOUISuperFilterCondition })[];
   /** Keyed entity-list UI views. `main` is the canonical/default list presentation. */

@@ -256,7 +256,10 @@ export class InMemoryRepository<T extends SysBOEntity> {
      * ensureUnique() only needs a property bag, so no unsafe generic
      * Partial<T> assignment is required.
      */
-    const audit = auditService.createStamp(actor);
+    const audit = auditService.createStamp(
+      actor,
+      Object.hasOwn(this.metadata.fieldDefinition, 'updatedById'),
+    );
 
     const candidate = {
       ...input,
@@ -322,8 +325,12 @@ export class InMemoryRepository<T extends SysBOEntity> {
 
     delete safeChanges.updatedAt;
     delete safeChanges.updatedBy;
+    delete safeChanges.updatedById;
 
-    const audit = auditService.updateStamp(actor);
+    const audit = auditService.updateStamp(
+      actor,
+      Object.hasOwn(this.metadata.fieldDefinition, 'updatedById'),
+    );
 
     const candidate = {
       ...existing,

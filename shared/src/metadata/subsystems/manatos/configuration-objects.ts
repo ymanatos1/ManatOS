@@ -2,5 +2,5 @@
 import { sysBOConfigurationsMetadata } from '../../bo/manatos/configuration/bo-configurations.js';
 
 export const CONFIGURATION_OBJECTS = [
-  { kind: 'entity' as const, metadata: sysBOConfigurationsMetadata },
+  { kind: 'entity', metadata: sysBOConfigurationsMetadata, apiResource: 'dedicated' },
 ] as const;

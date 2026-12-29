@@ -190,6 +190,16 @@ export const CM_TEXT = {
     EN: 'Options are unavailable.',
     EL: 'Οι επιλογές δεν είναι διαθέσιμες.',
   },
+  WeekdayMonday: { EN: 'Monday', EL: 'Δευτέρα' },
+  WeekdayTuesday: { EN: 'Tuesday', EL: 'Τρίτη' },
+  WeekdayWednesday: { EN: 'Wednesday', EL: 'Τετάρτη' },
+  WeekdayThursday: { EN: 'Thursday', EL: 'Πέμπτη' },
+  WeekdayFriday: { EN: 'Friday', EL: 'Παρασκευή' },
+  WeekdaySaturday: { EN: 'Saturday', EL: 'Σάββατο' },
+  WeekdaySunday: { EN: 'Sunday', EL: 'Κυριακή' },
+  WeekdaysNone: { EN: 'No weekdays', EL: 'Καμία ημέρα' },
+  FieldInvalidWeekdays: { EN: 'Invalid weekdays.', EL: 'Μη έγκυρες ημέρες εβδομάδας.' },
+  FieldInvalidTime: { EN: 'Invalid time.', EL: 'Μη έγκυρη ώρα.' },
   FieldInvalidDuration: { EN: 'Invalid duration.', EL: 'Μη έγκυρη διάρκεια.' },
   FieldInvalidDate: { EN: 'Invalid date.', EL: 'Μη έγκυρη ημερομηνία.' },
   FieldInvalidDateTime: {
@@ -737,11 +747,16 @@ export const CM_TEXT = {
   },
   RecoveryEntry: { EN: 'Entry', EL: 'Εγγραφή' },
   RecoveryPopup: { EN: 'Popup', EL: 'Αναδυόμενο παράθυρο' },
-  RecoveryChanged: { EN: 'Changed', EL: 'Με αλλαγές' },
-  RecoveryUnchanged: { EN: 'Unchanged', EL: 'Χωρίς αλλαγές' },
+  RecoveryChanged: { EN: 'Unsaved edits', EL: 'Μη αποθηκευμένες αλλαγές' },
+  RecoverySortOrder: { EN: 'Sort order', EL: 'Σειρά ταξινόμησης' },
+  RecoverySelectedRows: { EN: 'Selected rows', EL: 'Επιλεγμένες γραμμές' },
   RecoverySurfaceCount: {
-    EN: '{surfaces} surfaces, {changed} changed',
-    EL: '{surfaces} επιφάνειες, {changed} με αλλαγές',
+    EN: 'Saved pages and popups: {surfaces}. With unsaved edits: {changed}.',
+    EL: 'Αποθηκευμένες σελίδες και αναδυόμενα παράθυρα: {surfaces}. Με μη αποθηκευμένες αλλαγές: {changed}.',
+  },
+  RecoveryCleanSurfaceCount: {
+    EN: 'Saved pages and popups: {surfaces}. No unsaved edits.',
+    EL: 'Αποθηκευμένες σελίδες και αναδυόμενα παράθυρα: {surfaces}. Δεν υπάρχουν μη αποθηκευμένες αλλαγές.',
   },
   Notice: { EN: 'Notice', EL: 'Ειδοποίηση' },
   OperationDetails: { EN: 'Show operation details', EL: 'Προβολή λεπτομερειών ενέργειας' },
@@ -920,6 +935,54 @@ export const CM_TEXT = {
   'PermissionExplanation.creator': {
     EN: 'Records created by this user, subject to collection and platform access.',
     EL: 'Εγγραφές που δημιούργησε ο συγκεκριμένος χρήστης, με τους περιορισμούς πρόσβασης στη συλλογή και την πλατφόρμα.',
+  },
+  'PermissionExplanation.favoredListPublic': {
+    EN: 'Public bookmarks for lists you can read on this platform.',
+    EL: 'Δημόσιοι σελιδοδείκτες για λίστες που μπορείτε να προβάλετε στην πλατφόρμα.',
+  },
+  'PermissionExplanation.favoredListOwn': {
+    EN: 'Your own Online bookmarks, including Private bookmarks, for lists you can read on this platform.',
+    EL: 'Οι δικοί σας διαδικτυακοί σελιδοδείκτες, συμπεριλαμβανομένων των ιδιωτικών, για λίστες που μπορείτε να προβάλετε στην πλατφόρμα.',
+  },
+  'PermissionExplanation.favoredListPlatformRequired': {
+    EN: 'This bookmark operation requires an active authorized platform.',
+    EL: 'Αυτή η ενέργεια σελιδοδείκτη απαιτεί ενεργή πλατφόρμα στην οποία έχετε πρόσβαση.',
+  },
+  'PermissionExplanation.favoredListAdminInspection': {
+    EN: 'In Configuration, Admins can inspect all Online bookmarks, including Private bookmarks, across platforms.',
+    EL: 'Στη Διαμόρφωση, οι διαχειριστές μπορούν να επιθεωρούν όλους τους διαδικτυακούς σελιδοδείκτες, συμπεριλαμβανομένων των ιδιωτικών, σε όλες τις πλατφόρμες.',
+  },
+  'PermissionExplanation.favoredListApply': {
+    EN: 'Using a bookmark requires access to the target List and to any records referenced by its saved filters.',
+    EL: 'Η χρήση σελιδοδείκτη απαιτεί πρόσβαση στη λίστα προορισμού και στις εγγραφές στις οποίες παραπέμπουν τα αποθηκευμένα φίλτρα της.',
+  },
+  'PermissionExplanation.favoredListTarget': {
+    EN: 'Create bookmarks for lists that support bookmarks and that you can read on this platform.',
+    EL: 'Δημιουργία σελιδοδεικτών για λίστες που υποστηρίζουν σελιδοδείκτες και τις οποίες μπορείτε να προβάλετε σε αυτή την πλατφόρμα.',
+  },
+  'PermissionExplanation.favoredListModeration': {
+    EN: 'Admins can withdraw shared bookmarks across platforms from Configuration.',
+    EL: 'Οι διαχειριστές μπορούν να αποσύρουν κοινόχρηστους σελιδοδείκτες από όλες τις πλατφόρμες μέσω της Διαμόρφωσης.',
+  },
+  'PermissionExplanation.favoredListCompany': {
+    EN: 'Bookmarks shared with your company or an ancestor company.',
+    EL: 'Σελιδοδείκτες που κοινοποιήθηκαν στην εταιρεία σας ή σε προϊστάμενη εταιρεία.',
+  },
+  'PermissionExplanation.favoredListProject': {
+    EN: 'Bookmarks shared with a project that includes your company or an ancestor company.',
+    EL: 'Σελιδοδείκτες που κοινοποιήθηκαν σε έργο στο οποίο συμμετέχει η εταιρεία σας ή προϊστάμενη εταιρεία.',
+  },
+  'PermissionExplanation.favoredListCompanyPublish': {
+    EN: 'Company sharing requires an associated company and includes its subsidiaries.',
+    EL: 'Η εταιρική κοινοποίηση απαιτεί σύνδεση με εταιρεία και περιλαμβάνει τις θυγατρικές της.',
+  },
+  'PermissionExplanation.favoredListProjectPublish': {
+    EN: 'Project sharing requires selecting a project you can read in which your company or an ancestor company participates.',
+    EL: 'Η κοινοποίηση σε έργο απαιτεί επιλογή έργου που μπορείτε να προβάλετε και στο οποίο συμμετέχει η εταιρεία σας ή προϊστάμενη εταιρεία.',
+  },
+  'PermissionExplanation.favoredListProjectUse': {
+    EN: 'Viewing Project details or using a Project bookmark also requires access to the selected project record.',
+    EL: 'Η προβολή των στοιχείων του έργου ή η χρήση σελιδοδείκτη έργου απαιτεί επίσης πρόσβαση στην εγγραφή του επιλεγμένου έργου.',
   },
   'PermissionExplanation.lastUpdater': {
     EN: 'Records last updated by this user.',

@@ -38,8 +38,12 @@ export interface ManatOSSubsystemMetadata {
   label: string;
   description: string;
   owner: ManatOSSubsystemOwner;
+  /** Exclude this subsystem from the historical Shared entrypoint's company selection. */
+  modernOnly?: true;
   /** Canonical enums contributed by this subsystem. */
   enums?: Readonly<Record<string, ManatOSEnumMetadata>>;
+  /** New symbolic members of an enum supplied by another selected subsystem. */
+  enumValueAdditions?: Readonly<Record<string, Readonly<Record<string, ManatOSEnumValueMetadata>>>>;
   /** Overrides of symbolic members of an existing enum, selected with this subsystem. */
   enumValueOverrides?: Readonly<
     Record<string, Readonly<Record<string, Partial<ManatOSEnumValueMetadata>>>>

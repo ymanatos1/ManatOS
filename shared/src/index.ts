@@ -1,3 +1,17 @@
+import { MANATOS_COMPANY as canonicalCompany } from './domain/company-platform.js';
+import {
+  allManatOSSubsystemMetadata,
+  type ManatOSSubsystemKey,
+} from './metadata/subsystems/registry.js';
+
+/** EJS0 consumes the historical company selection through this entrypoint. */
+export const MANATOS_COMPANY = {
+  ...canonicalCompany,
+  subsystems: canonicalCompany.subsystems.filter(
+    ({ key }) => !allManatOSSubsystemMetadata[key as ManatOSSubsystemKey]?.modernOnly,
+  ),
+};
+
 export * from './domain/entities.js';
 
 export * from './metadata/bo/index.js';

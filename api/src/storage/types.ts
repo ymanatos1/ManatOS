@@ -2,6 +2,8 @@ import { allManatOSStoredObjectDeclarations } from '@manatos/shared/modern';
 
 import type {
   SysBOApplication,
+  SysBOAvailability,
+  SysBOAvailabilityException,
   SysBOGuard,
   SysBOProject,
   SysBOPost,
@@ -25,13 +27,14 @@ import type {
  *
  * Every business-object collection is keyed by the entity GUID.
  */
-/** Durable receipt for one independent Record Saving submission. No request values are stored. */
+/** Durable receipt for a transactional Save or bookmark transfer. No request values are stored. */
 export interface CommittedRecordSavingReceipt {
   readonly fingerprint: string;
   readonly recordId: string;
   readonly scope?: string;
   readonly revision?: string;
   readonly collectionKeys?: readonly string[];
+  readonly ownedKeys?: readonly string[];
   readonly notice?: string;
   readonly cancelled?: false;
 }
@@ -60,6 +63,9 @@ export interface DatabaseState {
   sysPrincipalTelephoneNumbers: Map<string, SysPrincipalTelephoneNumber>;
   sysAddresses: Map<string, SysAddress>;
   sysPrincipalAddresses: Map<string, SysPrincipalAddress>;
+
+  sysAvailabilities: Map<string, SysBOAvailability>;
+  sysAvailabilityExceptions: Map<string, SysBOAvailabilityException>;
 
   sysApplications: Map<string, SysBOApplication>;
   sysGuards: Map<string, SysBOGuard>;
@@ -119,6 +125,9 @@ export interface PersistedDatabaseState {
   sysPrincipalTelephoneNumbers: Record<string, PersistedEntity<SysPrincipalTelephoneNumber>>;
   sysAddresses: Record<string, PersistedEntity<SysAddress>>;
   sysPrincipalAddresses: Record<string, PersistedEntity<SysPrincipalAddress>>;
+
+  sysAvailabilities: Record<string, PersistedEntity<SysBOAvailability>>;
+  sysAvailabilityExceptions: Record<string, PersistedEntity<SysBOAvailabilityException>>;
 
   sysApplications: Record<string, PersistedEntity<SysBOApplication>>;
   sysGuards: Record<string, PersistedEntity<SysBOGuard>>;

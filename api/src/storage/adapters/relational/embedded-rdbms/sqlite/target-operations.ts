@@ -32,6 +32,10 @@ function quoteIdentifier(value: string): string {
 
 function sqliteType(column: RdbmsDesiredColumn): string {
   switch (column.fieldType) {
+    case 'time':
+      return 'INTEGER';
+    case 'weekdays':
+      return 'TEXT';
     case 'boolean':
     case 'number':
       return 'NUMERIC';
